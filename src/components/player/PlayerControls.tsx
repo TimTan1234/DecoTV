@@ -495,7 +495,8 @@ export default function PlayerControls({
           {episodes && episodes.total > 1 ? (
             <button
               type='button'
-              className='dp-btn dp-text'
+              // 窄屏（手机竖屏）页面下方已有「选集 · 换源」入口，这里隐藏以腾出空间
+              className='dp-btn dp-text dp-hide-sm'
               aria-expanded={panelButton('episodes')}
               data-panel-btn=''
               onClick={openEpisodes}

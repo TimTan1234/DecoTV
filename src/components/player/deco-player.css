@@ -220,6 +220,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  min-inline-size: 0;
 }
 .dp-spacer {
   flex: 1;
@@ -227,6 +228,7 @@
 .dp-btn {
   inline-size: 40px;
   block-size: 40px;
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   border-radius: 10px;
@@ -258,6 +260,9 @@
   color: rgb(255 255 255 / 0.9);
   padding-inline: 6px;
   white-space: nowrap;
+  /* 空间不够时先压缩时间文字，保证右侧按钮（尤其全屏键）不被挤出 */
+  min-inline-size: 0;
+  overflow: hidden;
 }
 
 /* 进度条 */
@@ -804,6 +809,19 @@
 @container (max-width: 560px) {
   .dp-hide-sm {
     display: none !important;
+  }
+  .dp-row {
+    gap: 0;
+  }
+  .dp-btn {
+    inline-size: 36px;
+  }
+  .dp-btn.dp-text {
+    padding-inline: 6px;
+  }
+  .dp-time {
+    font-size: 12px;
+    padding-inline: 2px;
   }
   .dp-chip,
   .dp-next-card {

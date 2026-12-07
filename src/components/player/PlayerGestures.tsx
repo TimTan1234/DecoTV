@@ -217,6 +217,8 @@ export default function PlayerGestures() {
         onPointerMove={onPointerMove}
         onPointerUp={endGesture}
         onPointerCancel={endGesture}
+        // 部分安卓浏览器会在没有 pointerup 的情况下释放捕获，兜底结束手势，避免提示卡在画面上
+        onLostPointerCapture={endGesture}
       />
       <div className='dp-ripple dp-l' ref={rippleL}>
         « 10 秒
