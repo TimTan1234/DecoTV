@@ -3,6 +3,7 @@
 const {
   buildHeartbeatUrl,
   DEFAULT_PRESET_VIDEO_SOURCES,
+  extractFirstM3u8UrlFromVodList,
   isHeartbeatDue,
   normalizeSourceHeartbeatConfig,
   rankSourcesByQuality,
@@ -165,6 +166,33 @@ describe('source-heartbeat', () => {
       's4',
       's3',
       's2',
+    ]);
+  });
+
+  it('extracts first m3u8 URL from vod list and prioritizes higher CDN speed', () => {
+    expect(
+      extractFirstM3u8UrlFromVodList([
+        { vod_play_url: 'HD$https://v.example.com/a/index.m3u8#BD$https://v.example.com/b.m3u8' },
+      ]),
+    ).toBe('https://v.example.com/a/index.m3u8');
+
+    const ranked = rankSourcesByQuality([
+      {
+        key: 'fast_api_slow_cdn',
+        lastHeartbeatStatus: 'valid',
+        lastHeartbeatLatencyMs: 100,
+        lastHeartbeatSpeedMbps: 2.0,
+      },
+      {
+        key: 'slower_api_fast_cdn',
+        lastHeartbeatStatus: 'valid',
+        lastHeartbeatLatencyMs: 400,
+        lastHeartbeatSpeedMbps: 8.5,
+      },
+    ]);
+    expect(ranked.map((s) => s.key)).toEqual([
+      'slower_api_fast_cdn',
+      'fast_api_slow_cdn',
     ]);
   });
 });

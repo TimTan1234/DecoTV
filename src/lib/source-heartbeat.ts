@@ -14,6 +14,7 @@ export interface SourceHeartbeatProbeResult {
   status: 'valid' | 'invalid' | 'skipped';
   message: string;
   latencyMs?: number;
+  speedMbps?: number;
 }
 
 export interface SourceHeartbeatRunResult {
@@ -27,6 +28,7 @@ export interface SourceHeartbeatRunResult {
 export type SourceProbeFn = (
   source: VideoSourceEntry,
   timeoutMs: number,
+  minSpeedMbps?: number,
 ) => Promise<SourceHeartbeatProbeResult>;
 
 const DEFAULT_HEARTBEAT_HEADERS: Record<string, string> = {
@@ -42,17 +44,27 @@ export const MAX_SEARCH_SOURCES = Math.max(
   Number(process.env.MAX_SEARCH_SOURCES) || 10,
 );
 
+export const DEFAULT_MIN_SPEED_MBPS = (() => {
+  const raw = Number(process.env.SOURCE_HEARTBEAT_MIN_MBPS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 1.5;
+})();
+
+const CDN_SAMPLE_TARGET_BYTES = 256 * 1024;
+const CDN_SAMPLE_MAX_BYTES = 512 * 1024;
+
 export interface QualityRankableSource {
   key: string;
   disabled?: boolean;
   lastHeartbeatStatus?: 'valid' | 'invalid';
   lastHeartbeatLatencyMs?: number;
+  lastHeartbeatSpeedMbps?: number;
 }
 
 /**
  * 按视频源质量排序（不修改原数组）：
  * 1. 心跳有效 > 未检测 > 心跳失效
- * 2. 同状态下延迟越低越靠前（未测延迟保持原相对顺序）
+ * 2. 同状态下视频 CDN 实测吞吐量越高越靠前
+ * 3. 吞吐量相同或未测时，API 延迟越低越靠前（未测保持原相对顺序）
  */
 export function rankSourcesByQuality<T extends QualityRankableSource>(
   sources: T[],
@@ -70,6 +82,18 @@ export function rankSourcesByQuality<T extends QualityRankableSource>(
         statusRank(a.source.lastHeartbeatStatus) -
         statusRank(b.source.lastHeartbeatStatus);
       if (statusDiff !== 0) return statusDiff;
+
+      const aSpeed =
+        typeof a.source.lastHeartbeatSpeedMbps === 'number' &&
+        Number.isFinite(a.source.lastHeartbeatSpeedMbps)
+          ? a.source.lastHeartbeatSpeedMbps
+          : -1;
+      const bSpeed =
+        typeof b.source.lastHeartbeatSpeedMbps === 'number' &&
+        Number.isFinite(b.source.lastHeartbeatSpeedMbps)
+          ? b.source.lastHeartbeatSpeedMbps
+          : -1;
+      if (aSpeed !== bSpeed) return bSpeed - aSpeed;
 
       const aLatency =
         typeof a.source.lastHeartbeatLatencyMs === 'number' &&
@@ -190,6 +214,7 @@ export function getDefaultSourceHeartbeatConfig(): SourceHeartbeatConfig {
     intervalMinutes: 60,
     minValidSources: 3,
     timeoutMs: 8000,
+    minSpeedMbps: DEFAULT_MIN_SPEED_MBPS,
   };
 }
 
@@ -204,6 +229,7 @@ export function normalizeSourceHeartbeatConfig(
   const intervalMinutes = Number(raw.intervalMinutes);
   const minValidSources = Number(raw.minValidSources);
   const timeoutMs = Number(raw.timeoutMs);
+  const minSpeedMbps = Number(raw.minSpeedMbps);
 
   const normalized: SourceHeartbeatConfig = {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
@@ -219,6 +245,10 @@ export function normalizeSourceHeartbeatConfig(
       Number.isFinite(timeoutMs) && timeoutMs >= 2000
         ? Math.min(30000, Math.round(timeoutMs))
         : defaults.timeoutMs,
+    minSpeedMbps:
+      Number.isFinite(minSpeedMbps) && minSpeedMbps >= 0
+        ? Math.min(50, Math.round(minSpeedMbps * 10) / 10)
+        : defaults.minSpeedMbps,
   };
 
   if (typeof raw.lastRunAt === 'string' && raw.lastRunAt) {
@@ -259,9 +289,125 @@ export function isHeartbeatDue(
   return nowMs - lastRunMs >= heartbeatConfig.intervalMinutes * 60 * 1000;
 }
 
+/** 从苹果 CMS V10 list 响应中提取第一条可测速的 .m3u8 播放地址 */
+export function extractFirstM3u8UrlFromVodList(list: unknown[]): string | null {
+  for (const item of list.slice(0, 5)) {
+    const playUrl = (item as { vod_play_url?: unknown })?.vod_play_url;
+    if (typeof playUrl !== 'string' || !playUrl) continue;
+    const match = playUrl.match(/https?:\/\/[^#$'"\s]+?\.m3u8(?:\?[^#$'"\s]*)?/i);
+    if (match?.[0]) return match[0];
+  }
+  return null;
+}
+
+/** 抽测 m3u8 首个媒体分片前 256KB 的真实下载吞吐量（Mbps） */
+async function probeM3u8Throughput(
+  m3u8Url: string,
+  timeoutMs: number,
+): Promise<{ ok: boolean; speedMbps?: number; message?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const mediaHeaders = {
+    'User-Agent': DEFAULT_HEARTBEAT_HEADERS['User-Agent'],
+    Accept: '*/*',
+  };
+
+  try {
+    let playlistUrl = m3u8Url;
+    let playlistResp = await fetch(playlistUrl, {
+      cache: 'no-store',
+      headers: mediaHeaders,
+      signal: controller.signal,
+    });
+    if (!playlistResp.ok) {
+      return { ok: false, message: `m3u8 HTTP ${playlistResp.status}` };
+    }
+
+    let lines = (await playlistResp.text())
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    // Master playlist: 跟进首个子 m3u8
+    const variantLine = lines.find(
+      (l) => !l.startsWith('#') && /\.m3u8(\?|$)/i.test(l),
+    );
+    if (variantLine) {
+      playlistUrl = new URL(variantLine, playlistUrl).toString();
+      playlistResp = await fetch(playlistUrl, {
+        cache: 'no-store',
+        headers: mediaHeaders,
+        signal: controller.signal,
+      });
+      if (!playlistResp.ok) {
+        return { ok: false, message: `子 m3u8 HTTP ${playlistResp.status}` };
+      }
+      lines = (await playlistResp.text())
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+    }
+
+    const firstSegLine = lines.find((l) => !l.startsWith('#'));
+    if (!firstSegLine) {
+      return { ok: false, message: 'm3u8 无可用分片' };
+    }
+
+    const segUrl = new URL(firstSegLine, playlistUrl).toString();
+    const segStart = Date.now();
+    const segResp = await fetch(segUrl, {
+      cache: 'no-store',
+      headers: {
+        ...mediaHeaders,
+        Range: `bytes=0-${CDN_SAMPLE_TARGET_BYTES - 1}`,
+      },
+      signal: controller.signal,
+    });
+    if (!segResp.ok) {
+      return { ok: false, message: `分片 HTTP ${segResp.status}` };
+    }
+
+    let bytesRead = 0;
+    if (segResp.body && typeof segResp.body.getReader === 'function') {
+      const reader = segResp.body.getReader();
+      try {
+        while (bytesRead < CDN_SAMPLE_TARGET_BYTES) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bytesRead += value?.byteLength || 0;
+          if (bytesRead >= CDN_SAMPLE_MAX_BYTES) break;
+        }
+      } finally {
+        reader.cancel().catch(() => {});
+      }
+    } else {
+      const buf = await segResp.arrayBuffer();
+      bytesRead = buf.byteLength;
+    }
+
+    const elapsedSec = Math.max(0.05, (Date.now() - segStart) / 1000);
+    const speedMbps =
+      Math.round(((bytesRead * 8) / 1_000_000 / elapsedSec) * 100) / 100;
+    return { ok: true, speedMbps };
+  } catch (error) {
+    const err = error as { name?: string; code?: number; message?: string };
+    const isAbort =
+      err?.name === 'AbortError' ||
+      err?.code === 20 ||
+      Boolean(err?.message?.includes('aborted'));
+    return {
+      ok: false,
+      message: isAbort ? '视频 CDN 测速超时' : err?.message || '视频 CDN 不可达',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function probeVideoSource(
   source: VideoSourceEntry,
   timeoutMs = 8000,
+  minSpeedMbps = DEFAULT_MIN_SPEED_MBPS,
 ): Promise<SourceHeartbeatProbeResult> {
   if (!isHttpSourceApi(source.api)) {
     return {
@@ -331,6 +477,44 @@ export async function probeVideoSource(
         status: 'invalid',
         message: 'list 字段缺失或为空',
         latencyMs,
+      };
+    }
+
+    const sampleM3u8 = extractFirstM3u8UrlFromVodList(data.list);
+    if (sampleM3u8 && minSpeedMbps > 0) {
+      const cdn = await probeM3u8Throughput(
+        sampleM3u8,
+        Math.max(timeoutMs, 8000),
+      );
+      if (!cdn.ok) {
+        return {
+          key: source.key,
+          name: source.name,
+          valid: false,
+          status: 'invalid',
+          message: cdn.message || '视频 CDN 不可用',
+          latencyMs,
+        };
+      }
+      if (typeof cdn.speedMbps === 'number' && cdn.speedMbps < minSpeedMbps) {
+        return {
+          key: source.key,
+          name: source.name,
+          valid: false,
+          status: 'invalid',
+          message: `视频 CDN 过慢 (${cdn.speedMbps} Mbps < ${minSpeedMbps} Mbps)`,
+          latencyMs,
+          speedMbps: cdn.speedMbps,
+        };
+      }
+      return {
+        key: source.key,
+        name: source.name,
+        valid: true,
+        status: 'valid',
+        message: `正常 (${cdn.speedMbps ?? '-'} Mbps, ${latencyMs}ms)`,
+        latencyMs,
+        speedMbps: cdn.speedMbps,
       };
     }
 
@@ -415,7 +599,11 @@ export async function runSourceHeartbeat(
   const enabledKeys: string[] = [];
 
   await runWithConcurrency(targets, concurrency, async (source) => {
-    const result = await probeFn(source, heartbeatConfig.timeoutMs);
+    const result = await probeFn(
+      source,
+      heartbeatConfig.timeoutMs,
+      heartbeatConfig.minSpeedMbps,
+    );
     results.push(result);
 
     if (result.skipped) {
@@ -430,6 +618,10 @@ export async function runSourceHeartbeat(
     source.lastHeartbeatLatencyMs =
       result.valid && typeof result.latencyMs === 'number'
         ? result.latencyMs
+        : undefined;
+    source.lastHeartbeatSpeedMbps =
+      result.valid && typeof result.speedMbps === 'number'
+        ? result.speedMbps
         : undefined;
 
     if (result.valid) {

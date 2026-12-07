@@ -30,8 +30,8 @@ const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
-const FETCH_TIMEOUT_MS = 8000;
-const FETCH_RETRY_TIMEOUT_MS = 5000;
+const FETCH_TIMEOUT_MS = 10000;
+const FETCH_RETRY_TIMEOUT_MS = 6000;
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const MAX_UPSTREAM_ATTEMPTS = 6;

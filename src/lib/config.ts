@@ -19,6 +19,7 @@ export interface ApiSite {
   disable_ad_filter?: boolean; // 该源不走 m3u8 广告过滤代理
   lastHeartbeatStatus?: 'valid' | 'invalid';
   lastHeartbeatLatencyMs?: number;
+  lastHeartbeatSpeedMbps?: number;
 }
 
 interface ConfigFileStruct {
@@ -642,6 +643,7 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
     disable_ad_filter: s.disable_ad_filter,
     lastHeartbeatStatus: s.lastHeartbeatStatus,
     lastHeartbeatLatencyMs: s.lastHeartbeatLatencyMs,
+    lastHeartbeatSpeedMbps: s.lastHeartbeatSpeedMbps,
   });
   const allApiSites = rankSourcesByQuality(
     config.SourceConfig.filter((s) => !s.disabled),

@@ -15,6 +15,7 @@ export interface SourceHeartbeatConfig {
   intervalMinutes: number;
   minValidSources: number;
   timeoutMs: number;
+  minSpeedMbps?: number;
   lastRunAt?: string;
   lastSummary?: SourceHeartbeatSummary;
 }
@@ -72,6 +73,7 @@ export interface AdminConfig {
     lastHeartbeatStatus?: 'valid' | 'invalid';
     lastHeartbeatMessage?: string;
     lastHeartbeatLatencyMs?: number;
+    lastHeartbeatSpeedMbps?: number;
     is_adult?: boolean;
     disable_ad_filter?: boolean;
   }[];
