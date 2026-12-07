@@ -9,6 +9,10 @@ import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
 import { rankSearchResults } from '@/lib/search-ranking';
 import {
+  MAX_SEARCH_SOURCES,
+  selectTopQualitySources,
+} from '@/lib/source-heartbeat';
+import {
   buildResolutionFilterFromSearchParams,
   filterSearchResultsByResolution,
   formatResolutionLabel,
@@ -43,7 +47,10 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const apiSites = await getAvailableApiSites(username);
+  const apiSites = selectTopQualitySources(
+    await getAvailableApiSites(username),
+    MAX_SEARCH_SOURCES,
+  );
 
   // 将搜索关键词规范化为简体中文
   let normalizedQuery = query;

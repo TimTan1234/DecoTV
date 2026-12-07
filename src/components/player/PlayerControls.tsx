@@ -9,7 +9,6 @@ import {
   useRef,
 } from 'react';
 
-import type { DanmukuSettings } from '@/lib/player/danmaku-settings';
 import { formatPlayerTime } from '@/lib/player/player-logic';
 
 import { type PlayerPanel, usePlayerUi } from './PlayerContext';
@@ -22,30 +21,6 @@ import type {
 } from './types';
 
 export const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
-
-const DANMAKU_AREA_LABELS: Record<number, string> = {
-  0.25: '1/4 屏',
-  0.5: '半屏',
-  0.75: '3/4 屏',
-  1: '全屏',
-};
-
-const DANMAKU_MODE_LABELS = [
-  { mode: 0 as const, label: '滚动' },
-  { mode: 1 as const, label: '顶部' },
-  { mode: 2 as const, label: '底部' },
-];
-
-function areaFromMargin(margin: DanmukuSettings['margin']): number {
-  const bottom = margin[1];
-  if (typeof bottom === 'string') {
-    const pct = parseFloat(bottom);
-    if (Number.isFinite(pct)) {
-      return Math.min(1, Math.max(0.25, 1 - pct / 100));
-    }
-  }
-  return 1;
-}
 
 function IconButton({
   icon,
@@ -186,117 +161,6 @@ function ProgressBar({
   );
 }
 
-// ---------- 弹幕设置面板 ----------
-
-function DanmakuPanel({
-  settings,
-  onChange,
-}: {
-  settings: DanmukuSettings;
-  onChange: (partial: Partial<DanmukuSettings>) => void;
-}) {
-  const area = areaFromMargin(settings.margin);
-  const toggleMode = (mode: 0 | 1 | 2) => {
-    const has = settings.modes.includes(mode);
-    const next = has
-      ? settings.modes.filter((m) => m !== mode)
-      : [...settings.modes, mode];
-    // 至少保留一种弹幕类型
-    if (next.length > 0) onChange({ modes: next });
-  };
-
-  return (
-    <div className='dp-panel' data-open='' aria-label='弹幕设置'>
-      <label>
-        <span>
-          不透明度 <output>{Math.round(settings.opacity * 100)}%</output>
-        </span>
-        <input
-          type='range'
-          min={0.2}
-          max={1}
-          step={0.05}
-          value={settings.opacity}
-          onChange={(e) => onChange({ opacity: Number(e.target.value) })}
-        />
-      </label>
-      <label>
-        <span>
-          密度 <output>{Math.round(settings.density * 100)}%</output>
-        </span>
-        <input
-          type='range'
-          min={0.1}
-          max={1}
-          step={0.05}
-          value={settings.density}
-          onChange={(e) => onChange({ density: Number(e.target.value) })}
-        />
-      </label>
-      <label>
-        <span>
-          显示区域 <output>{DANMAKU_AREA_LABELS[area] ?? ''}</output>
-        </span>
-        <input
-          type='range'
-          min={0.25}
-          max={1}
-          step={0.25}
-          value={area}
-          onChange={(e) =>
-            onChange({
-              margin: [
-                settings.margin[0],
-                `${Math.round((1 - Number(e.target.value)) * 100)}%`,
-              ],
-            })
-          }
-        />
-      </label>
-      <label>
-        <span>
-          字号 <output>{settings.fontSize}px</output>
-        </span>
-        <input
-          type='range'
-          min={14}
-          max={40}
-          step={1}
-          value={settings.fontSize}
-          onChange={(e) => onChange({ fontSize: Number(e.target.value) })}
-        />
-      </label>
-      <label>
-        <span>
-          速度 <output>{settings.speed}s</output>
-        </span>
-        {/* 数值越小越快：弹幕穿过屏幕的秒数 */}
-        <input
-          type='range'
-          min={2}
-          max={10}
-          step={1}
-          value={settings.speed}
-          onChange={(e) => onChange({ speed: Number(e.target.value) })}
-        />
-      </label>
-      <div className='dp-chips'>
-        {DANMAKU_MODE_LABELS.map(({ mode, label }) => (
-          <button
-            key={mode}
-            type='button'
-            className='dp-opt-chip'
-            aria-pressed={settings.modes.includes(mode)}
-            onClick={() => toggleMode(mode)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 // ---------- 控制栏 ----------
 
 interface PlayerControlsProps {
@@ -304,9 +168,6 @@ interface PlayerControlsProps {
   introEnd: number;
   hasNext: boolean;
   onNext?: () => void;
-  danmakuEnabled: boolean;
-  danmakuSettings: DanmukuSettings;
-  onDanmakuSettingsChange: (partial: Partial<DanmukuSettings>) => void;
   episodes?: PlayerEpisodes;
   onOpenEpisodes?: () => void;
   settingItems?: PlayerSettingItem[];
@@ -321,9 +182,6 @@ export default function PlayerControls({
   introEnd,
   hasNext,
   onNext,
-  danmakuEnabled,
-  danmakuSettings,
-  onDanmakuSettingsChange,
   episodes,
   onOpenEpisodes,
   settingItems,
@@ -461,28 +319,6 @@ export default function PlayerControls({
               <PlayerIcon name='cast' />
             </button>
           ) : null}
-          {danmakuEnabled ? (
-            <>
-              <IconButton
-                icon='dm'
-                label='弹幕开关'
-                pressed={danmakuSettings.visible}
-                onClick={() => {
-                  const visible = !danmakuSettings.visible;
-                  onDanmakuSettingsChange({ visible });
-                  hud.current?.show(visible ? '弹幕已开启' : '弹幕已关闭');
-                }}
-              />
-              <IconButton
-                icon='gear'
-                label='弹幕设置'
-                className='dp-hide-touch'
-                expanded={panelButton('danmaku')}
-                panelButton
-                onClick={() => togglePanel('danmaku')}
-              />
-            </>
-          ) : null}
           {settingItems && settingItems.length > 0 ? (
             <IconButton
               icon='list'
@@ -559,13 +395,6 @@ export default function PlayerControls({
             </button>
           ))}
         </div>
-      ) : null}
-
-      {openPanel === 'danmaku' ? (
-        <DanmakuPanel
-          settings={danmakuSettings}
-          onChange={onDanmakuSettingsChange}
-        />
       ) : null}
 
       {openPanel === 'settings' && settingItems ? (

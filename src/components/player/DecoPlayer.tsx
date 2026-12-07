@@ -23,19 +23,13 @@ import {
 import './deco-player.css';
 
 import {
-  type DanmukuSettings,
-  DEFAULT_DANMUKU_SETTINGS,
-  loadDanmukuSettings,
-  saveDanmukuSettings,
-} from '@/lib/player/danmaku-settings';
-import {
   createAdFilterLoader,
   getHlsBufferConfig,
+  getHlsStabilityConfig,
 } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { formatPlayerTime, stepRate } from '@/lib/player/player-logic';
 
-import DanmakuLayer from './DanmakuLayer';
 import { type PlayerPanel, PlayerUiProvider } from './PlayerContext';
 import PlayerControls, { LockButton, PLAYBACK_RATES } from './PlayerControls';
 import PlayerGestures from './PlayerGestures';
@@ -101,7 +95,6 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
       introEnd = 0,
       hasNext = false,
       nextTitle,
-      danmaku,
       episodes,
       settingItems,
       audioTracks,
@@ -127,12 +120,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
     const [openPanel, setOpenPanel] = useState<PlayerPanel | null>(null);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const [resumeText, setResumeText] = useState<string | null>(null);
-    const [danmakuSettings, setDanmakuSettings] = useState<DanmukuSettings>(
-      DEFAULT_DANMUKU_SETTINGS,
-    );
 
-    const danmakuSettingsRef = useRef(danmakuSettings);
-    danmakuSettingsRef.current = danmakuSettings;
     const openPanelRef = useRef(openPanel);
     openPanelRef.current = openPanel;
     const theaterRef = useRef(theater);
@@ -255,19 +243,6 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
       else player.pause();
     }, []);
 
-    // ---------- 弹幕设置 ----------
-    useEffect(() => {
-      setDanmakuSettings(loadDanmukuSettings());
-    }, []);
-
-    const updateDanmakuSettings = useCallback(
-      (partial: Partial<DanmukuSettings>) => {
-        setDanmakuSettings((prev) => ({ ...prev, ...partial }));
-        saveDanmukuSettings(partial);
-      },
-      [],
-    );
-
     // ---------- 换源时重置每集状态 ----------
     useEffect(() => {
       nextFlow.current = { shown: false, dismissed: false };
@@ -336,11 +311,6 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
             const { hasNext: next, onNext } = latest.current;
             if (next) onNext?.();
           },
-          d: () => {
-            const visible = !danmakuSettingsRef.current.visible;
-            updateDanmakuSettings({ visible });
-            hudRef.current?.show(visible ? '弹幕已开启' : '弹幕已关闭');
-          },
           ']': () => {
             const r = stepRate(PLAYBACK_RATES, player.playbackRate, 1);
             player.playbackRate = r;
@@ -378,13 +348,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         document.removeEventListener('keydown', onKeyDown);
         document.removeEventListener('keyup', onKeyUp);
       };
-    }, [
-      showUI,
-      toggleFullscreen,
-      togglePlay,
-      toggleTheater,
-      updateDanmakuSettings,
-    ]);
+    }, [showUI, toggleFullscreen, togglePlay, toggleTheater]);
 
     const isFullNow = useCallback(
       () => Boolean(playerRef.current?.state.fullscreen) || theaterRef.current,
@@ -503,6 +467,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         enableWorker: true, // WebWorker 解码，降低主线程压力
         lowLatencyMode: false, // 点播场景关闭 LL-HLS，减少小分片调度抖动
         ...getHlsBufferConfig(),
+        ...getHlsStabilityConfig(),
         loader: createAdFilterLoader(
           Hls,
           () => latest.current.getBlockAd?.() ?? true,
@@ -596,9 +561,6 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
               <Poster className='dp-poster' src={poster} alt='' />
             ) : null}
 
-            {danmaku ? (
-              <DanmakuLayer items={danmaku} settings={danmakuSettings} />
-            ) : null}
             <PlayerGestures />
             <PlayerHud ref={hudRef} />
             <LoadingOverlay forcedText={loadingText} />
@@ -625,9 +587,6 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
               introEnd={introEnd}
               hasNext={hasNext}
               onNext={props.onNext}
-              danmakuEnabled={Boolean(danmaku)}
-              danmakuSettings={danmakuSettings}
-              onDanmakuSettingsChange={updateDanmakuSettings}
               episodes={episodes}
               onOpenEpisodes={props.onOpenEpisodes}
               settingItems={settingItems}

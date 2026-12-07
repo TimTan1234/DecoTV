@@ -22,7 +22,6 @@ export const SHORTCUTS_DATA: ShortcutEntry[] = [
       { keys: 'F', description: '切换全屏' },
       { keys: 'T', description: '切换网页全屏' },
       { keys: 'M', description: '静音 / 取消静音' },
-      { keys: 'D', description: '开关弹幕' },
       { keys: 'Esc', description: '关闭面板 / 退出网页全屏' },
       { keys: '?', description: '显示快捷键帮助' },
     ],

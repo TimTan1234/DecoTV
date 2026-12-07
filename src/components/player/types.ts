@@ -1,9 +1,7 @@
 import type Hls from 'hls.js';
 import type { ReactNode } from 'react';
 
-import type { DanmuItem } from '@/hooks/useDanmu';
-
-/** 对外暴露的命令式接口，命名和语义贴近原来的 Artplayer 实例 */
+/** 对外暴露的命令式接口 */
 export interface DecoPlayerHandle {
   currentTime: number;
   readonly duration: number;
@@ -78,9 +76,6 @@ export interface DecoPlayerProps {
   hasNext?: boolean;
   nextTitle?: string;
   onNext?: () => void;
-
-  /** 弹幕数据，传入（即使为空数组）才会显示弹幕开关 */
-  danmaku?: DanmuItem[];
 
   episodes?: PlayerEpisodes;
   /** 提供时，非全屏下点「选集」调用它（例如手机上打开底部面板），否则打开播放器内的抽屉 */

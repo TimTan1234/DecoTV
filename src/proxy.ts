@@ -132,10 +132,7 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     '/search',
     '/douban',
     '/play',
-    '/live',
     '/source-browser',
-    '/netdisk',
-    '/my-library',
   ];
 
   if (
@@ -159,13 +156,9 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     '/api/douban',
     '/api/image-proxy',
     '/api/proxy',
-    '/api/live',
-    '/api/pansou',
     '/api/playback',
     '/api/tmdb',
-    '/api/private-library',
     '/api/source-browser',
-    '/api/danmu-external',
   ];
 
   return publicApis.some((path) => pathname.startsWith(path));
@@ -252,11 +245,6 @@ function shouldSkipAuth(pathname: string): boolean {
     '/icons/',
     '/logo.png',
     '/screenshot.png',
-    '/api/tvbox/config',
-    '/api/tvbox/diagnose',
-    '/api/tvbox/douban',
-    '/api/tvbox/search',
-    '/api/proxy/spider.jar',
     '/api/proxy/m3u8-filter',
     '/api/proxy/m3u8-asset',
     '/register', // 允许访问注册页面
@@ -279,8 +267,6 @@ function shouldSkipAuth(pathname: string): boolean {
       '/api/admin/site',
       '/api/admin/source',
       '/api/admin/category',
-      '/api/admin/pansou',
-      '/api/admin/live',
       '/api/admin/user',
       '/api/admin/config_file',
       '/api/admin/reset',

@@ -7,6 +7,49 @@ export interface HlsBufferConfig {
   maxBufferSize: number;
 }
 
+/** 弱网与抗卡顿运行时参数：缩短死分片超时、跳过时间戳空洞、快速退避重试 */
+export function getHlsStabilityConfig(): Record<string, any> {
+  return {
+    maxBufferHole: 0.5,
+    nudgeOffset: 0.2,
+    nudgeMaxRetry: 5,
+    maxFragLookUpTolerance: 0.25,
+    startFragPrefetch: true,
+    manifestLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 10000,
+        maxLoadTimeMs: 12000,
+        timeoutRetry: {
+          maxNumRetry: 2,
+          retryDelayMs: 500,
+          maxRetryDelayMs: 2000,
+        },
+        errorRetry: {
+          maxNumRetry: 2,
+          retryDelayMs: 600,
+          maxRetryDelayMs: 2500,
+        },
+      },
+    },
+    fragLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 10000,
+        maxLoadTimeMs: 15000,
+        timeoutRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 500,
+          maxRetryDelayMs: 3000,
+        },
+        errorRetry: {
+          maxNumRetry: 3,
+          retryDelayMs: 600,
+          maxRetryDelayMs: 3000,
+        },
+      },
+    },
+  };
+}
+
 /** 根据用户设置的缓冲模式（localStorage: playerBufferMode）返回 hls.js 缓冲参数 */
 export function getHlsBufferConfig(): HlsBufferConfig {
   const mode =

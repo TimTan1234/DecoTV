@@ -22,22 +22,19 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   Check,
   CheckCircle,
   ChevronDown,
   ChevronUp,
-  Cloud,
   Database,
   Download,
   ExternalLink,
   FileText,
   FolderOpen,
-  MessageSquareText,
-  Package,
   Settings,
-  Tv,
   Upload,
   Users,
   Video,
@@ -45,29 +42,34 @@ import {
 import { GripVertical } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 import {
   AdminConfig,
-  DanmuCustomNode,
-  PrivateLibraryConnector,
   SearchResultLoadMode,
+  SourceHeartbeatConfig,
 } from '@/lib/admin.types';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
-import { DEFAULT_PANSOU_SERVER_URL } from '@/lib/pansou';
+import {
+  cloneDefaultPresetVideoSources,
+  isHeartbeatDue,
+  normalizeSourceHeartbeatConfig,
+} from '@/lib/source-heartbeat';
 
 import DataMigration from '@/components/DataMigration';
 import type { ImportExportModalProps } from '@/components/ImportExportModal';
 import PageLayout from '@/components/PageLayout';
-import type { PanSouConfigPanelProps } from '@/components/PanSouConfigPanel';
 
 const ImportExportModal = dynamic<ImportExportModalProps>(
   () => import('../../components/ImportExportModal').then((mod) => mod.default),
-  { ssr: false },
-);
-const PanSouConfigPanel = dynamic<PanSouConfigPanelProps>(
-  () => import('../../components/PanSouConfigPanel').then((mod) => mod.default),
   { ssr: false },
 );
 
@@ -372,20 +374,12 @@ interface DataSource {
   api: string;
   detail?: string;
   disabled?: boolean;
+  disabledByHeartbeat?: boolean;
+  lastHeartbeatAt?: string;
+  lastHeartbeatStatus?: 'valid' | 'invalid';
+  lastHeartbeatMessage?: string;
   is_adult?: boolean; // 标记是否为成人资源
   disable_ad_filter?: boolean; // 该源不走 m3u8 广告过滤代理
-  from: 'config' | 'custom';
-}
-
-// 直播源数据类型
-interface LiveDataSource {
-  name: string;
-  key: string;
-  url: string;
-  ua?: string;
-  epg?: string;
-  channelNumber?: number;
-  disabled?: boolean;
   from: 'config' | 'custom';
 }
 
@@ -2852,6 +2846,12 @@ const VideoSourceConfig = ({
     }),
   );
 
+  // 心跳检测配置与状态
+  const [heartbeatConfig, setHeartbeatConfig] = useState<SourceHeartbeatConfig>(
+    () => normalizeSourceHeartbeatConfig(config?.SourceHeartbeatConfig),
+  );
+  const [isRunningHeartbeat, setIsRunningHeartbeat] = useState(false);
+
   // 初始化
   useEffect(() => {
     if (config?.SourceConfig) {
@@ -2860,6 +2860,11 @@ const VideoSourceConfig = ({
       setOrderChanged(false);
       // 重置选择状态
       setSelectedSources(new Set());
+    }
+    if (config) {
+      setHeartbeatConfig(
+        normalizeSourceHeartbeatConfig(config.SourceHeartbeatConfig),
+      );
     }
   }, [config]);
 
@@ -2893,12 +2898,18 @@ const VideoSourceConfig = ({
         }
         case 'enable': {
           const source = sources.find((s) => s.key === payload.key);
-          if (source) source.disabled = false;
+          if (source) {
+            source.disabled = false;
+            source.disabledByHeartbeat = false;
+          }
           break;
         }
         case 'disable': {
           const source = sources.find((s) => s.key === payload.key);
-          if (source) source.disabled = true;
+          if (source) {
+            source.disabled = true;
+            source.disabledByHeartbeat = false;
+          }
           break;
         }
         case 'update_adult': {
@@ -2922,14 +2933,20 @@ const VideoSourceConfig = ({
         case 'batch_enable': {
           payload.keys?.forEach((key: string) => {
             const source = sources.find((s) => s.key === key);
-            if (source) source.disabled = false;
+            if (source) {
+              source.disabled = false;
+              source.disabledByHeartbeat = false;
+            }
           });
           break;
         }
         case 'batch_disable': {
           payload.keys?.forEach((key: string) => {
             const source = sources.find((s) => s.key === key);
-            if (source) source.disabled = true;
+            if (source) {
+              source.disabled = true;
+              source.disabledByHeartbeat = false;
+            }
           });
           break;
         }
@@ -2938,6 +2955,16 @@ const VideoSourceConfig = ({
             const idx = sources.findIndex((s) => s.key === key);
             if (idx !== -1) sources.splice(idx, 1);
           });
+          break;
+        }
+        case 'import_presets': {
+          const existingKeys = new Set(sources.map((s) => s.key));
+          for (const preset of cloneDefaultPresetVideoSources()) {
+            if (!existingKeys.has(preset.key)) {
+              sources.push(preset);
+              existingKeys.add(preset.key);
+            }
+          }
           break;
         }
       }
@@ -3338,46 +3365,163 @@ const VideoSourceConfig = ({
     ).length;
   }, [validationResults]);
 
-  // 一键插入CSP模板
-  const handleInsertCspTemplate = async () => {
-    const cspTemplate = {
-      name: 'CSP示例源（影视仓兼容）',
-      key: `csp_demo_${Date.now()}`, // 使用时间戳避免重复key
-      api: 'csp_AppYsV2',
-      detail: JSON.stringify({
-        jar: 'https://raw.githubusercontent.com/FongMi/CatVodSpider/main/jar/custom_spider.jar;md5;a8b9c1d2e3f4',
-        ext: 'https://raw.githubusercontent.com/FongMi/CatVodSpider/main/json/config.json',
-        type: 3,
-        searchable: 1,
-        quickSearch: 1,
-        filterable: 1,
-      }),
-      disabled: false,
-      from: 'config',
-    };
-
+  // 保存视频源心跳配置
+  const handleSaveHeartbeatConfig = async () => {
+    const normalized = normalizeSourceHeartbeatConfig(heartbeatConfig);
     try {
-      await withLoading('insertCspTemplate', async () => {
-        await callSourceApi({
-          action: 'add',
-          key: cspTemplate.key,
-          name: cspTemplate.name,
-          api: cspTemplate.api,
-          detail: cspTemplate.detail,
+      await withLoading('saveHeartbeatConfig', async () => {
+        if (storageMode === 'local') {
+          updateConfig((prev) =>
+            prev ? { ...prev, SourceHeartbeatConfig: normalized } : prev,
+          );
+          setHeartbeatConfig(normalized);
+          return;
+        }
+        const resp = await fetch('/api/admin/source/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update_config',
+            config: normalized,
+          }),
         });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.error || '保存心跳配置失败');
+        }
+        setHeartbeatConfig(
+          normalizeSourceHeartbeatConfig(data.heartbeatConfig),
+        );
+        await refreshConfig();
       });
-
       showAlert({
         type: 'success',
-        title: 'CSP模板插入成功',
-        message: '已成功插入CSP示例源，可用于验证CSP/jar功能',
+        title: '心跳配置已保存',
+        message: normalized.enabled
+          ? `已启用自动心跳（间隔 ${normalized.intervalMinutes} 分钟，低源告警阈值 < ${normalized.minValidSources}）`
+          : '已关闭自动心跳检测',
+        timer: 2500,
+      });
+    } catch (err) {
+      showAlert({
+        type: 'error',
+        title: '保存失败',
+        message: err instanceof Error ? err.message : '保存心跳配置失败',
+      });
+    }
+  };
+
+  // 执行视频源心跳检测
+  const handleRunHeartbeat = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      if (isRunningHeartbeat) return;
+      setIsRunningHeartbeat(true);
+      try {
+        const resp = await fetch('/api/admin/source/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'run',
+            ...(storageMode === 'local'
+              ? { sources, heartbeatConfig }
+              : {}),
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.error || '心跳检测失败');
+        }
+
+        if (storageMode === 'local') {
+          updateConfig((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  SourceConfig: data.sources || prev.SourceConfig,
+                  SourceHeartbeatConfig:
+                    data.heartbeatConfig || prev.SourceHeartbeatConfig,
+                }
+              : prev,
+          );
+        } else {
+          await refreshConfig();
+        }
+
+        if (data.heartbeatConfig) {
+          setHeartbeatConfig(
+            normalizeSourceHeartbeatConfig(data.heartbeatConfig),
+          );
+        }
+
+        const summary = data.summary;
+        const threshold =
+          data.heartbeatConfig?.minValidSources ??
+          heartbeatConfig.minValidSources;
+        if (data.lowSourceWarning) {
+          showAlert({
+            type: 'warning',
+            title: '⚠️ 有效视频源数量偏低',
+            message: `心跳检测完成：当前仅剩 ${data.activeValidCount} 个有效视频源（低于告警阈值 ${threshold} 个）。本次自动禁用 ${summary?.disabledKeys?.length || 0} 个、自动恢复 ${summary?.enabledKeys?.length || 0} 个，请及时补充或检查可用视频源。`,
+          });
+        } else if (!options.silent) {
+          showAlert({
+            type: 'success',
+            title: '心跳检测完成',
+            message: `已检测 ${summary?.checked || 0} 个源：有效 ${summary?.valid || 0}，失效 ${summary?.invalid || 0}，自动禁用 ${summary?.disabledKeys?.length || 0}，自动恢复 ${summary?.enabledKeys?.length || 0}，当前启用 ${data.activeValidCount} 个。`,
+            timer: 4000,
+          });
+        }
+      } catch (err) {
+        if (!options.silent) {
+          showAlert({
+            type: 'error',
+            title: '心跳检测失败',
+            message: err instanceof Error ? err.message : '网络错误',
+          });
+        }
+      } finally {
+        setIsRunningHeartbeat(false);
+      }
+    },
+    [
+      heartbeatConfig,
+      isRunningHeartbeat,
+      refreshConfig,
+      showAlert,
+      sources,
+      storageMode,
+      updateConfig,
+    ],
+  );
+
+  // 本地模式下的前端定时心跳触发
+  useEffect(() => {
+    if (storageMode !== 'local' || !heartbeatConfig.enabled) return;
+    const timer = setInterval(() => {
+      if (isHeartbeatDue(heartbeatConfig)) {
+        void handleRunHeartbeat({ silent: true });
+      }
+    }, 60 * 1000);
+    return () => clearInterval(timer);
+  }, [storageMode, heartbeatConfig, handleRunHeartbeat]);
+
+  // 一键导入预设影视源（8 个苹果 CMS V10 源，去重追加）
+  const handleImportPresetSources = async () => {
+    try {
+      await withLoading('importPresetSources', async () => {
+        await callSourceApi({ action: 'import_presets' });
+      });
+      showAlert({
+        type: 'success',
+        title: '预设视频源已导入',
+        message: '已合并内置 8 个常用苹果 CMS V10 影视源（已存在的源自动跳过）',
         timer: 3000,
       });
     } catch (err) {
       showAlert({
         type: 'error',
-        title: 'CSP模板插入失败',
-        message: err instanceof Error ? err.message : '插入失败',
+        title: '导入失败',
+        message: err instanceof Error ? err.message : '导入预设视频源失败',
       });
     }
   };
@@ -3704,10 +3848,21 @@ const VideoSourceConfig = ({
             className={`px-2 py-1 text-xs rounded-full ${
               !source.disabled
                 ? 'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
-                : 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
+                : source.disabledByHeartbeat
+                  ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300'
+                  : 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
             }`}
+            title={
+              source.disabled && source.disabledByHeartbeat
+                ? `由心跳自动禁用：${source.lastHeartbeatMessage || '接口失效'}`
+                : undefined
+            }
           >
-            {!source.disabled ? '启用中' : '已禁用'}
+            {!source.disabled
+              ? '启用中'
+              : source.disabledByHeartbeat
+                ? '心跳禁用'
+                : '已禁用'}
           </span>
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
@@ -3762,6 +3917,26 @@ const VideoSourceConfig = ({
           {(() => {
             const status = getValidationStatus(source.key);
             if (!status) {
+              if (source.lastHeartbeatStatus === 'valid') {
+                return (
+                  <span
+                    className='px-2 py-1 text-xs rounded-full bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
+                    title={source.lastHeartbeatMessage || '最近一次心跳正常'}
+                  >
+                    💓 心跳正常
+                  </span>
+                );
+              }
+              if (source.lastHeartbeatStatus === 'invalid') {
+                return (
+                  <span
+                    className='px-2 py-1 text-xs rounded-full bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
+                    title={source.lastHeartbeatMessage || '最近一次心跳失效'}
+                  >
+                    💔 心跳失效
+                  </span>
+                );
+              }
               return (
                 <span className='px-2 py-1 text-xs rounded-full bg-gray-100 dark:bg-gray-900/20 text-gray-600 dark:text-gray-400'>
                   未检测
@@ -4018,6 +4193,140 @@ const VideoSourceConfig = ({
         </div>
       )}
 
+      {/* 视频源心跳测活面板 */}
+      <div className='p-4 bg-gray-50 dark:bg-gray-900/60 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3'>
+        <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3'>
+          <div className='flex items-center gap-2'>
+            <Activity className='w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0' />
+            <h4 className='text-sm font-medium text-gray-900 dark:text-gray-100'>
+              视频源自动心跳测活
+            </h4>
+            <span className='text-xs text-gray-500 dark:text-gray-400'>
+              （检测 ?ac=videolist&amp;pg=1，失效自动禁用，恢复自动启用）
+            </span>
+          </div>
+          <div className='flex flex-wrap items-center gap-2'>
+            <button
+              onClick={() => handleRunHeartbeat()}
+              disabled={isRunningHeartbeat}
+              className={`px-3 py-1.5 text-xs rounded-lg transition-colors flex items-center gap-1.5 ${
+                isRunningHeartbeat
+                  ? buttonStyles.disabled
+                  : buttonStyles.primary
+              }`}
+            >
+              {isRunningHeartbeat ? (
+                <>
+                  <div className='w-3 h-3 border border-white border-t-transparent rounded-full animate-spin'></div>
+                  <span>心跳检测中...</span>
+                </>
+              ) : (
+                <>
+                  <Activity className='w-3.5 h-3.5' />
+                  <span>立即心跳检测</span>
+                </>
+              )}
+            </button>
+            <button
+              onClick={handleImportPresetSources}
+              disabled={isLoading('importPresetSources')}
+              className={`px-3 py-1.5 text-xs rounded-lg transition-colors ${
+                isLoading('importPresetSources')
+                  ? buttonStyles.disabled
+                  : buttonStyles.secondary
+              }`}
+              title='合并导入内置的 8 个常用苹果 CMS V10 影视源'
+            >
+              {isLoading('importPresetSources') ? '导入中...' : '导入预设源'}
+            </button>
+          </div>
+        </div>
+
+        <div className='flex flex-wrap items-center gap-4 text-xs text-gray-700 dark:text-gray-300'>
+          <label className='inline-flex items-center gap-2 cursor-pointer'>
+            <input
+              type='checkbox'
+              checked={heartbeatConfig.enabled}
+              onChange={(e) =>
+                setHeartbeatConfig((prev) => ({
+                  ...prev,
+                  enabled: e.target.checked,
+                }))
+              }
+              className='rounded border-gray-300 text-blue-600 focus:ring-blue-500'
+            />
+            <span>启用自动心跳</span>
+          </label>
+
+          <label className='inline-flex items-center gap-1.5'>
+            <span>检测间隔(分钟):</span>
+            <input
+              type='number'
+              min={5}
+              max={1440}
+              value={heartbeatConfig.intervalMinutes}
+              onChange={(e) =>
+                setHeartbeatConfig((prev) => ({
+                  ...prev,
+                  intervalMinutes: Number(e.target.value) || 60,
+                }))
+              }
+              className='w-20 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+            />
+          </label>
+
+          <label className='inline-flex items-center gap-1.5'>
+            <span>低源告警阈值(&lt;):</span>
+            <input
+              type='number'
+              min={1}
+              max={100}
+              value={heartbeatConfig.minValidSources}
+              onChange={(e) =>
+                setHeartbeatConfig((prev) => ({
+                  ...prev,
+                  minValidSources: Number(e.target.value) || 3,
+                }))
+              }
+              className='w-16 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+            />
+          </label>
+
+          <button
+            onClick={handleSaveHeartbeatConfig}
+            disabled={isLoading('saveHeartbeatConfig')}
+            className={`px-3 py-1 text-xs rounded-md transition-colors ${
+              isLoading('saveHeartbeatConfig')
+                ? buttonStyles.disabled
+                : buttonStyles.success
+            }`}
+          >
+            {isLoading('saveHeartbeatConfig') ? '保存中...' : '保存心跳设置'}
+          </button>
+        </div>
+
+        {heartbeatConfig.lastRunAt && heartbeatConfig.lastSummary && (
+          <div className='text-xs text-gray-500 dark:text-gray-400 flex flex-wrap gap-x-4 gap-y-1'>
+            <span>
+              上次心跳：{new Date(heartbeatConfig.lastRunAt).toLocaleString()}
+            </span>
+            <span>
+              有效/已检：{heartbeatConfig.lastSummary.valid}/
+              {heartbeatConfig.lastSummary.checked}
+            </span>
+            <span>
+              当前启用：{heartbeatConfig.lastSummary.activeValidCount} 个
+            </span>
+            <span>
+              自动禁用：{heartbeatConfig.lastSummary.disabledKeys.length} 个
+            </span>
+            <span>
+              自动恢复：{heartbeatConfig.lastSummary.enabledKeys.length} 个
+            </span>
+          </div>
+        )}
+      </div>
+
       {/* 添加视频源表单 */}
       <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4'>
         <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
@@ -4179,28 +4488,6 @@ const VideoSourceConfig = ({
                 <span className='sm:hidden'>{invalidSourceCount}</span>
               </button>
             )}
-            <button
-              onClick={handleInsertCspTemplate}
-              disabled={isLoading('insertCspTemplate')}
-              className={`px-3 py-1 text-sm rounded-lg transition-colors flex items-center space-x-1 ${
-                isLoading('insertCspTemplate')
-                  ? buttonStyles.disabled
-                  : buttonStyles.roundedPurple.replace(
-                      'inline-flex items-center px-3 py-1.5 rounded-full text-xs',
-                      'px-3 py-1 text-sm rounded-lg',
-                    )
-              }`}
-              title='一键插入CSP模板源，用于快速验证CSP/jar功能'
-            >
-              {isLoading('insertCspTemplate') ? (
-                <>
-                  <div className='w-3 h-3 border border-white border-t-transparent rounded-full animate-spin'></div>
-                  <span>插入中...</span>
-                </>
-              ) : (
-                '插入CSP模板'
-              )}
-            </button>
             <button
               onClick={() => setShowAddForm(!showAddForm)}
               className={
@@ -5038,9 +5325,6 @@ const ConfigFileComponent = ({
         type: 'movie' | 'tv';
         query: string;
       }[];
-      lives?: {
-        [key: string]: { name: string; url: string; ua?: string; epg?: string };
-      };
     }
 
     let parsed: ConfigFileStruct = {};
@@ -5061,9 +5345,6 @@ const ConfigFileComponent = ({
       );
       const customCategories = (prev.CustomCategories || []).filter(
         (c) => c.from !== 'config',
-      );
-      const customLives = (prev.LiveConfig || []).filter(
-        (l) => l.from !== 'config',
       );
 
       // 从配置文件解析新的预设源
@@ -5087,19 +5368,6 @@ const ConfigFileComponent = ({
         disabled: false,
       }));
 
-      const configLives = Object.entries(parsed.lives || {}).map(
-        ([key, live]) => ({
-          key,
-          name: live.name,
-          url: live.url,
-          ua: live.ua,
-          epg: live.epg,
-          channelNumber: 0,
-          from: 'config' as const,
-          disabled: false,
-        }),
-      );
-
       return {
         ...prev,
         ConfigFile: configFileContent,
@@ -5110,7 +5378,6 @@ const ConfigFileComponent = ({
         },
         SourceConfig: [...configSources, ...customSources],
         CustomCategories: [...configCategories, ...customCategories],
-        LiveConfig: [...configLives, ...customLives],
       };
     });
   };
@@ -6265,3561 +6532,6 @@ const SiteConfigComponent = ({
   );
 };
 
-// 直播源配置组件
-const LiveSourceConfig = ({
-  config,
-  refreshConfig,
-  storageMode,
-  updateConfig,
-}: {
-  config: AdminConfig | null;
-  refreshConfig: () => Promise<void>;
-  storageMode: 'cloud' | 'local';
-  updateConfig: (
-    updater: (prev: AdminConfig | null) => AdminConfig | null,
-  ) => void;
-}) => {
-  const { alertModal, showAlert, hideAlert } = useAlertModal();
-  const { isLoading, withLoading } = useLoadingState();
-  const [liveSources, setLiveSources] = useState<LiveDataSource[]>([]);
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [editingLiveSource, setEditingLiveSource] =
-    useState<LiveDataSource | null>(null);
-  const [orderChanged, setOrderChanged] = useState(false);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [newLiveSource, setNewLiveSource] = useState<LiveDataSource>({
-    name: '',
-    key: '',
-    url: '',
-    ua: '',
-    epg: '',
-    disabled: false,
-    from: 'custom',
-  });
-  const [importExportModal, setImportExportModal] = useState<{
-    isOpen: boolean;
-    mode: 'import' | 'export' | 'result';
-    result?: {
-      success: number;
-      failed: number;
-      skipped: number;
-      details: Array<{
-        name: string;
-        key: string;
-        status: 'success' | 'failed' | 'skipped';
-        reason?: string;
-      }>;
-    };
-  }>({
-    isOpen: false,
-    mode: 'import',
-  });
-
-  // dnd-kit 传感器
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 5, // 轻微位移即可触发
-      },
-    }),
-    useSensor(TouchSensor, {
-      activationConstraint: {
-        delay: 150, // 长按 150ms 后触发，避免与滚动冲突
-        tolerance: 5,
-      },
-    }),
-  );
-
-  // 初始化
-  useEffect(() => {
-    if (config?.LiveConfig) {
-      setLiveSources(config.LiveConfig);
-      // 进入时重置 orderChanged
-      setOrderChanged(false);
-    }
-  }, [config]);
-
-  // 本地模式下直接更新配置
-  const updateLiveConfigLocally = (
-    action: string,
-    payload: Record<string, any>,
-  ) => {
-    updateConfig((prev) => {
-      if (!prev) return prev;
-      const sources = [...(prev.LiveConfig || [])];
-
-      switch (action) {
-        case 'add': {
-          const newSource: LiveDataSource = {
-            key: payload.key,
-            name: payload.name,
-            url: payload.url,
-            ua: payload.ua || '',
-            epg: payload.epg || '',
-            disabled: false,
-            from: 'custom',
-            channelNumber: 0,
-          };
-          sources.push(newSource);
-          break;
-        }
-        case 'delete': {
-          const idx = sources.findIndex((s) => s.key === payload.key);
-          if (idx !== -1) sources.splice(idx, 1);
-          break;
-        }
-        case 'enable': {
-          const source = sources.find((s) => s.key === payload.key);
-          if (source) source.disabled = false;
-          break;
-        }
-        case 'disable': {
-          const source = sources.find((s) => s.key === payload.key);
-          if (source) source.disabled = true;
-          break;
-        }
-        case 'update': {
-          const source = sources.find((s) => s.key === payload.key);
-          if (source) {
-            source.name = payload.name ?? source.name;
-            source.url = payload.url ?? source.url;
-            source.ua = payload.ua ?? source.ua;
-            source.epg = payload.epg ?? source.epg;
-          }
-          break;
-        }
-        case 'sort': {
-          if (payload.order && Array.isArray(payload.order)) {
-            const orderMap = new Map(
-              payload.order.map((key: string, idx: number) => [key, idx]),
-            );
-            sources.sort((a, b) => {
-              const aIdx = orderMap.get(a.key) ?? 999;
-              const bIdx = orderMap.get(b.key) ?? 999;
-              return aIdx - bIdx;
-            });
-          }
-          break;
-        }
-      }
-
-      return { ...prev, LiveConfig: sources };
-    });
-  };
-
-  // 通用 API 请求
-  const callLiveSourceApi = async (
-    body: Record<string, any>,
-    options?: {
-      skipRefresh?: boolean;
-      skipLocalSuccessToast?: boolean;
-    },
-  ) => {
-    // 本地模式：直接更新配置，不调用 API
-    if (storageMode === 'local') {
-      updateLiveConfigLocally(body.action, body);
-      if (!options?.skipLocalSuccessToast) {
-        showAlert({
-          type: 'success',
-          title: '操作成功',
-          message: '配置已保存到本地',
-          timer: 2000,
-        });
-      }
-      return;
-    }
-
-    try {
-      const resp = await fetch('/api/admin/live', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...body }),
-      });
-
-      if (!resp.ok) {
-        const data = await resp.json().catch(() => ({}));
-        throw new Error(data.error || `操作失败: ${resp.status}`);
-      }
-
-      // 成功后刷新配置
-      if (!options?.skipRefresh) {
-        await refreshConfig();
-      }
-    } catch (err) {
-      showError(err instanceof Error ? err.message : '操作失败', showAlert);
-      throw err; // 向上抛出方便调用处判断
-    }
-  };
-
-  const handleToggleEnable = (key: string) => {
-    const target = liveSources.find((s) => s.key === key);
-    if (!target) return;
-    const action = target.disabled ? 'enable' : 'disable';
-    withLoading(`toggleLiveSource_${key}`, () =>
-      callLiveSourceApi({ action, key }),
-    ).catch(() => {
-      console.error('操作失败', action, key);
-    });
-  };
-
-  const handleDelete = (key: string) => {
-    withLoading(`deleteLiveSource_${key}`, () =>
-      callLiveSourceApi({ action: 'delete', key }),
-    ).catch(() => {
-      console.error('操作失败', 'delete', key);
-    });
-  };
-
-  // 刷新直播源
-  const handleRefreshLiveSources = async () => {
-    if (isRefreshing) return;
-
-    await withLoading('refreshLiveSources', async () => {
-      setIsRefreshing(true);
-      try {
-        const response = await fetch('/api/admin/live/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-        });
-
-        if (!response.ok) {
-          const data = await response.json().catch(() => ({}));
-          throw new Error(data.error || `刷新失败: ${response.status}`);
-        }
-
-        // 刷新成功后重新获取配置
-        await refreshConfig();
-        showAlert({
-          type: 'success',
-          title: '刷新成功',
-          message: '直播源已刷新',
-          timer: 2000,
-        });
-      } catch (err) {
-        showError(err instanceof Error ? err.message : '刷新失败', showAlert);
-        throw err;
-      } finally {
-        setIsRefreshing(false);
-      }
-    });
-  };
-
-  const handleAddLiveSource = () => {
-    if (!newLiveSource.name || !newLiveSource.key || !newLiveSource.url) return;
-    withLoading('addLiveSource', async () => {
-      await callLiveSourceApi({
-        action: 'add',
-        key: newLiveSource.key,
-        name: newLiveSource.name,
-        url: newLiveSource.url,
-        ua: newLiveSource.ua,
-        epg: newLiveSource.epg,
-      });
-      setNewLiveSource({
-        name: '',
-        key: '',
-        url: '',
-        epg: '',
-        ua: '',
-        disabled: false,
-        from: 'custom',
-      });
-      setShowAddForm(false);
-    }).catch(() => {
-      console.error('操作失败', 'add', newLiveSource);
-    });
-  };
-
-  const handleEditLiveSource = () => {
-    if (!editingLiveSource || !editingLiveSource.name || !editingLiveSource.url)
-      return;
-    withLoading('editLiveSource', async () => {
-      await callLiveSourceApi({
-        action: 'edit',
-        key: editingLiveSource.key,
-        name: editingLiveSource.name,
-        url: editingLiveSource.url,
-        ua: editingLiveSource.ua,
-        epg: editingLiveSource.epg,
-      });
-      setEditingLiveSource(null);
-    }).catch(() => {
-      console.error('操作失败', 'edit', editingLiveSource);
-    });
-  };
-
-  const handleCancelEdit = () => {
-    setEditingLiveSource(null);
-  };
-
-  const handleDragEnd = (event: any) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIndex = liveSources.findIndex((s) => s.key === active.id);
-    const newIndex = liveSources.findIndex((s) => s.key === over.id);
-    setLiveSources((prev) => arrayMove(prev, oldIndex, newIndex));
-    setOrderChanged(true);
-  };
-
-  const handleSaveOrder = () => {
-    const order = liveSources.map((s) => s.key);
-    withLoading('saveLiveSourceOrder', () =>
-      callLiveSourceApi({ action: 'sort', order }),
-    )
-      .then(() => {
-        setOrderChanged(false);
-      })
-      .catch(() => {
-        console.error('操作失败', 'sort', order);
-      });
-  };
-
-  const normalizeLiveImportData = (importData: unknown) => {
-    if (Array.isArray(importData)) {
-      return importData;
-    }
-
-    if (importData && typeof importData === 'object') {
-      const record = importData as Record<string, unknown>;
-      const liveMap =
-        record.lives &&
-        typeof record.lives === 'object' &&
-        !Array.isArray(record.lives)
-          ? (record.lives as Record<string, unknown>)
-          : record;
-
-      const items = Object.entries(liveMap)
-        .filter(([, value]) => value && typeof value === 'object')
-        .map(([key, value]) => ({
-          key,
-          ...(value as Record<string, unknown>),
-        }))
-        .filter((item) => 'name' in item || 'url' in item);
-
-      if (items.length > 0) {
-        return items;
-      }
-    }
-
-    throw new Error(
-      'JSON 格式错误：请使用数组格式，或配置文件格式 {"lives": {...}}',
-    );
-  };
-
-  const handleExportLiveSources = (
-    exportFormat: 'array' | 'config' = 'array',
-  ) => {
-    try {
-      if (liveSources.length === 0) {
-        showAlert({
-          type: 'warning',
-          title: '没有可导出的直播源',
-          message: '请先添加直播源后再导出',
-        });
-        return;
-      }
-
-      const now = new Date();
-      const timestamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      let exportData: any;
-      let filename: string;
-
-      if (exportFormat === 'config') {
-        const lives: Record<
-          string,
-          {
-            name: string;
-            url: string;
-            ua?: string;
-            epg?: string;
-          }
-        > = {};
-
-        liveSources.forEach((source) => {
-          const liveItem: {
-            name: string;
-            url: string;
-            ua?: string;
-            epg?: string;
-          } = {
-            name: source.name,
-            url: source.url,
-          };
-          if (source.ua) {
-            liveItem.ua = source.ua;
-          }
-          if (source.epg) {
-            liveItem.epg = source.epg;
-          }
-          lives[source.key] = liveItem;
-        });
-
-        exportData = { lives };
-        filename = `live_config_${timestamp}.json`;
-      } else {
-        exportData = liveSources.map((source) => ({
-          name: source.name,
-          key: source.key,
-          url: source.url,
-          epg: source.epg || '',
-          ua: source.ua || '',
-          disabled: source.disabled || false,
-        }));
-        filename = `live_sources_${timestamp}.json`;
-      }
-
-      const blob = new Blob([JSON.stringify(exportData, null, 2)], {
-        type: 'application/json',
-      });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
-
-      const formatText =
-        exportFormat === 'config' ? '配置文件格式' : '数组格式';
-      showAlert({
-        type: 'success',
-        title: '导出成功',
-        message: `已导出 ${liveSources.length} 个直播源（${formatText}）到 ${filename}`,
-        timer: 3000,
-      });
-
-      setImportExportModal({ isOpen: false, mode: 'export' });
-    } catch (err) {
-      showAlert({
-        type: 'error',
-        title: '导出失败',
-        message: err instanceof Error ? err.message : '未知错误',
-      });
-    }
-  };
-
-  const handleImportLiveSources = async (
-    file: File,
-    onProgress?: (current: number, total: number) => void,
-  ) => {
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const importItems = normalizeLiveImportData(parsed);
-
-      if (importItems.length === 0) {
-        throw new Error('文件中没有可导入的直播源数据');
-      }
-
-      const result = {
-        success: 0,
-        failed: 0,
-        skipped: 0,
-        details: [] as Array<{
-          name: string;
-          key: string;
-          status: 'success' | 'failed' | 'skipped';
-          reason?: string;
-        }>,
-      };
-
-      const existingKeys = new Set(liveSources.map((source) => source.key));
-      const total = importItems.length;
-
-      for (let i = 0; i < importItems.length; i++) {
-        const rawItem = importItems[i] as Record<string, unknown>;
-        if (onProgress) {
-          onProgress(i + 1, total);
-        }
-
-        const key = typeof rawItem.key === 'string' ? rawItem.key.trim() : '';
-        const name =
-          typeof rawItem.name === 'string' ? rawItem.name.trim() : '';
-        const url = typeof rawItem.url === 'string' ? rawItem.url.trim() : '';
-        const ua = typeof rawItem.ua === 'string' ? rawItem.ua.trim() : '';
-        const epg = typeof rawItem.epg === 'string' ? rawItem.epg.trim() : '';
-
-        if (!name || !key || !url) {
-          result.failed++;
-          result.details.push({
-            name: name || '未知',
-            key: key || '未知',
-            status: 'failed',
-            reason: '缺少必要字段（name、key 或 url）',
-          });
-          continue;
-        }
-
-        if (existingKeys.has(key)) {
-          result.skipped++;
-          result.details.push({
-            name,
-            key,
-            status: 'skipped',
-            reason: '该 key 已存在，跳过导入',
-          });
-          continue;
-        }
-
-        try {
-          await callLiveSourceApi(
-            {
-              action: 'add',
-              key,
-              name,
-              url,
-              ua,
-              epg,
-            },
-            {
-              skipRefresh: true,
-              skipLocalSuccessToast: true,
-            },
-          );
-
-          existingKeys.add(key);
-          result.success++;
-          result.details.push({
-            name,
-            key,
-            status: 'success',
-          });
-        } catch (err) {
-          result.failed++;
-          result.details.push({
-            name,
-            key,
-            status: 'failed',
-            reason: err instanceof Error ? err.message : '导入失败',
-          });
-        }
-      }
-
-      setImportExportModal({
-        isOpen: true,
-        mode: 'result',
-        result,
-      });
-
-      if (result.success > 0 && storageMode !== 'local') {
-        await refreshConfig();
-      }
-
-      return result;
-    } catch (err) {
-      showAlert({
-        type: 'error',
-        title: '导入失败',
-        message: err instanceof Error ? err.message : '文件解析失败',
-      });
-      setImportExportModal({ isOpen: false, mode: 'import' });
-      return {
-        success: 0,
-        failed: 0,
-        skipped: 0,
-        details: [],
-      };
-    }
-  };
-
-  // 可拖拽行封装 (dnd-kit)
-  const DraggableRow = ({ liveSource }: { liveSource: LiveDataSource }) => {
-    const { attributes, listeners, setNodeRef, transform, transition } =
-      useSortable({ id: liveSource.key });
-
-    const style = {
-      transform: CSS.Transform.toString(transform),
-      transition,
-    } as React.CSSProperties;
-
-    return (
-      <tr
-        ref={setNodeRef}
-        style={style}
-        className='hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors select-none'
-      >
-        <td
-          className='px-2 py-4 cursor-grab text-gray-400'
-          style={{ touchAction: 'none' }}
-          {...attributes}
-          {...listeners}
-        >
-          <GripVertical size={16} />
-        </td>
-        <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100'>
-          {liveSource.name}
-        </td>
-        <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100'>
-          {liveSource.key}
-        </td>
-        <td
-          className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-48 truncate'
-          title={liveSource.url}
-        >
-          {liveSource.url}
-        </td>
-        <td
-          className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-32 truncate'
-          title={liveSource.epg || '-'}
-        >
-          {liveSource.epg || '-'}
-        </td>
-        <td
-          className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-32 truncate'
-          title={liveSource.ua || '-'}
-        >
-          {liveSource.ua || '-'}
-        </td>
-        <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 text-center'>
-          {liveSource.channelNumber && liveSource.channelNumber > 0
-            ? liveSource.channelNumber
-            : '-'}
-        </td>
-        <td className='px-6 py-4 whitespace-nowrap max-w-4'>
-          <span
-            className={`px-2 py-1 text-xs rounded-full ${
-              !liveSource.disabled
-                ? 'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
-                : 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
-            }`}
-          >
-            {!liveSource.disabled ? '启用中' : '已禁用'}
-          </span>
-        </td>
-        <td className='px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2'>
-          <button
-            onClick={() => handleToggleEnable(liveSource.key)}
-            disabled={isLoading(`toggleLiveSource_${liveSource.key}`)}
-            className={`inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium ${
-              !liveSource.disabled
-                ? buttonStyles.roundedDanger
-                : buttonStyles.roundedSuccess
-            } transition-colors ${
-              isLoading(`toggleLiveSource_${liveSource.key}`)
-                ? 'opacity-50 cursor-not-allowed'
-                : ''
-            }`}
-          >
-            {!liveSource.disabled ? '禁用' : '启用'}
-          </button>
-          {liveSource.from !== 'config' && (
-            <>
-              <button
-                onClick={() => setEditingLiveSource(liveSource)}
-                disabled={isLoading(`editLiveSource_${liveSource.key}`)}
-                className={`${buttonStyles.roundedPrimary} ${
-                  isLoading(`editLiveSource_${liveSource.key}`)
-                    ? 'opacity-50 cursor-not-allowed'
-                    : ''
-                }`}
-              >
-                编辑
-              </button>
-              <button
-                onClick={() => handleDelete(liveSource.key)}
-                disabled={isLoading(`deleteLiveSource_${liveSource.key}`)}
-                className={`${buttonStyles.roundedSecondary} ${
-                  isLoading(`deleteLiveSource_${liveSource.key}`)
-                    ? 'opacity-50 cursor-not-allowed'
-                    : ''
-                }`}
-              >
-                删除
-              </button>
-            </>
-          )}
-        </td>
-      </tr>
-    );
-  };
-
-  if (!config) {
-    return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
-    );
-  }
-
-  return (
-    <div className='space-y-6'>
-      {/* 添加直播源表单 */}
-      <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4'>
-        <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-          直播源列表
-        </h4>
-        <div className='flex flex-wrap items-center gap-2'>
-          <button
-            onClick={() =>
-              setImportExportModal({ isOpen: true, mode: 'import' })
-            }
-            className='px-3 py-1 text-sm rounded-lg transition-colors flex items-center space-x-1 bg-linear-to-r from-blue-600 to-cyan-500 hover:from-blue-700 hover:to-cyan-600 text-white'
-            title='从 JSON 文件导入直播源'
-          >
-            <Upload className='w-4 h-4' />
-            <span className='hidden sm:inline'>导入直播源</span>
-            <span className='sm:hidden'>导入</span>
-          </button>
-          <button
-            onClick={() =>
-              setImportExportModal({ isOpen: true, mode: 'export' })
-            }
-            className='px-3 py-1 text-sm rounded-lg transition-colors flex items-center space-x-1 bg-linear-to-r from-green-600 to-emerald-500 hover:from-green-700 hover:to-emerald-600 text-white'
-            title='导出所有直播源'
-          >
-            <Download className='w-4 h-4' />
-            <span className='hidden sm:inline'>导出直播源</span>
-            <span className='sm:hidden'>导出</span>
-          </button>
-          <button
-            onClick={handleRefreshLiveSources}
-            disabled={isRefreshing || isLoading('refreshLiveSources')}
-            className={`px-3 py-1.5 text-sm font-medium flex items-center space-x-2 ${
-              isRefreshing || isLoading('refreshLiveSources')
-                ? 'bg-gray-400 dark:bg-gray-600 cursor-not-allowed text-white rounded-lg'
-                : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-700 text-white rounded-lg transition-colors'
-            }`}
-          >
-            <span>
-              {isRefreshing || isLoading('refreshLiveSources')
-                ? '刷新中...'
-                : '刷新直播源'}
-            </span>
-          </button>
-          <button
-            onClick={() => setShowAddForm(!showAddForm)}
-            className={
-              showAddForm ? buttonStyles.secondary : buttonStyles.success
-            }
-          >
-            {showAddForm ? '取消' : '添加直播源'}
-          </button>
-        </div>
-      </div>
-
-      {showAddForm && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
-          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-            <input
-              type='text'
-              placeholder='名称'
-              value={newLiveSource.name}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, name: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='Key'
-              value={newLiveSource.key}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, key: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='M3U 地址'
-              value={newLiveSource.url}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, url: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='节目单地址（选填）'
-              value={newLiveSource.epg}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, epg: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='自定义 UA（选填）'
-              value={newLiveSource.ua}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, ua: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-          </div>
-          <div className='flex justify-end'>
-            <button
-              onClick={handleAddLiveSource}
-              disabled={
-                !newLiveSource.name ||
-                !newLiveSource.key ||
-                !newLiveSource.url ||
-                isLoading('addLiveSource')
-              }
-              className={`w-full sm:w-auto px-4 py-2 ${
-                !newLiveSource.name ||
-                !newLiveSource.key ||
-                !newLiveSource.url ||
-                isLoading('addLiveSource')
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }`}
-            >
-              {isLoading('addLiveSource') ? '添加中...' : '添加'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 编辑直播源表单 */}
-      {editingLiveSource && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
-          <div className='flex items-center justify-between'>
-            <h5 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-              编辑直播源: {editingLiveSource.name}
-            </h5>
-            <button
-              onClick={handleCancelEdit}
-              className='text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-            >
-              ✕
-            </button>
-          </div>
-          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                名称
-              </label>
-              <input
-                type='text'
-                value={editingLiveSource.name}
-                onChange={(e) =>
-                  setEditingLiveSource((prev) =>
-                    prev ? { ...prev, name: e.target.value } : null,
-                  )
-                }
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              />
-            </div>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                Key (不可编辑)
-              </label>
-              <input
-                type='text'
-                value={editingLiveSource.key}
-                disabled
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 cursor-not-allowed'
-              />
-            </div>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                M3U 地址
-              </label>
-              <input
-                type='text'
-                value={editingLiveSource.url}
-                onChange={(e) =>
-                  setEditingLiveSource((prev) =>
-                    prev ? { ...prev, url: e.target.value } : null,
-                  )
-                }
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              />
-            </div>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                节目单地址（选填）
-              </label>
-              <input
-                type='text'
-                value={editingLiveSource.epg}
-                onChange={(e) =>
-                  setEditingLiveSource((prev) =>
-                    prev ? { ...prev, epg: e.target.value } : null,
-                  )
-                }
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              />
-            </div>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                自定义 UA（选填）
-              </label>
-              <input
-                type='text'
-                value={editingLiveSource.ua}
-                onChange={(e) =>
-                  setEditingLiveSource((prev) =>
-                    prev ? { ...prev, ua: e.target.value } : null,
-                  )
-                }
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              />
-            </div>
-          </div>
-          <div className='flex justify-end space-x-2'>
-            <button
-              onClick={handleCancelEdit}
-              className={buttonStyles.secondary}
-            >
-              取消
-            </button>
-            <button
-              onClick={handleEditLiveSource}
-              disabled={
-                !editingLiveSource.name ||
-                !editingLiveSource.url ||
-                isLoading('editLiveSource')
-              }
-              className={`${
-                !editingLiveSource.name ||
-                !editingLiveSource.url ||
-                isLoading('editLiveSource')
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }`}
-            >
-              {isLoading('editLiveSource') ? '保存中...' : '保存'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 直播源表格 */}
-      <div
-        className='border border-gray-200 dark:border-gray-700 rounded-lg max-h-112 overflow-y-auto overflow-x-auto relative'
-        data-table='live-source-list'
-      >
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragEnd={handleDragEnd}
-          autoScroll={false}
-          modifiers={[restrictToVerticalAxis, restrictToParentElement]}
-        >
-          <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
-            <thead className='bg-gray-50 dark:bg-gray-900 sticky top-0 z-10'>
-              <tr>
-                <th className='w-8' />
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  名称
-                </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  Key
-                </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  M3U 地址
-                </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  节目单地址
-                </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  自定义 UA
-                </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  频道数
-                </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  状态
-                </th>
-                <th className='px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                  操作
-                </th>
-              </tr>
-            </thead>
-            <SortableContext
-              items={liveSources.map((s) => s.key)}
-              strategy={verticalListSortingStrategy}
-            >
-              <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
-                {liveSources.map((liveSource) => (
-                  <DraggableRow key={liveSource.key} liveSource={liveSource} />
-                ))}
-              </tbody>
-            </SortableContext>
-          </table>
-        </DndContext>
-      </div>
-
-      {/* 保存排序按钮 */}
-      {orderChanged && (
-        <div className='flex justify-end'>
-          <button
-            onClick={handleSaveOrder}
-            disabled={isLoading('saveLiveSourceOrder')}
-            className={`px-3 py-1.5 text-sm ${
-              isLoading('saveLiveSourceOrder')
-                ? buttonStyles.disabled
-                : buttonStyles.primary
-            }`}
-          >
-            {isLoading('saveLiveSourceOrder') ? '保存中...' : '保存排序'}
-          </button>
-        </div>
-      )}
-
-      {/* 通用弹窗组件 */}
-      <AlertModal
-        isOpen={alertModal.isOpen}
-        onClose={hideAlert}
-        type={alertModal.type}
-        title={alertModal.title}
-        message={alertModal.message}
-        timer={alertModal.timer}
-        showConfirm={alertModal.showConfirm}
-      />
-
-      {importExportModal.isOpen && (
-        <ImportExportModal
-          isOpen={importExportModal.isOpen}
-          mode={importExportModal.mode}
-          onClose={() =>
-            setImportExportModal({ isOpen: false, mode: 'import' })
-          }
-          onImport={handleImportLiveSources}
-          onExport={handleExportLiveSources}
-          result={importExportModal.result}
-          entityName='直播源'
-          arrayFormatDescription='用于"直播源配置"卡片的导入功能,支持批量导入直播源'
-          configFormatDescription='用于"配置文件"卡片,可直接粘贴到配置文件编辑器中的 lives 字段'
-          configFormatExample='{"lives": {...}}'
-          arrayFilenameHint='live_sources_YYYYMMDD_HHMMSS.json'
-          configFilenameHint='live_config_YYYYMMDD_HHMMSS.json'
-        />
-      )}
-    </div>
-  );
-};
-
-// 弹幕配置组件
-interface DanmuConfigProps {
-  config: AdminConfig | null;
-  refreshConfig: () => Promise<void>;
-}
-
-interface DanmuNodeFormState {
-  name: string;
-  url: string;
-  token: string;
-}
-
-interface DanmuNodeHealthState {
-  status: 'idle' | 'testing' | 'ok' | 'error';
-  latency?: number;
-  error?: string;
-}
-
-interface DanmuSettingsState {
-  enabled: boolean;
-  serverUrl: string;
-  token: string;
-  platform: string;
-  sourceOrder: string;
-  mergeSourcePairs: string;
-  bilibiliCookie: string;
-  convertTopBottomToScroll: boolean;
-  convertColor: 'default' | 'white' | 'color';
-  danmuLimit: number;
-  blockedWords: string;
-  danmuOutputFormat: 'json' | 'xml';
-  simplifiedTraditional: 'default' | 'simplified' | 'traditional';
-  customNodes: DanmuCustomNode[];
-}
-
-const DANMU_CUSTOM_NODE_STORAGE_KEY = 'decotv:danmu:custom-nodes';
-const MAX_CUSTOM_DANMU_NODE_COUNT = 64;
-
-const RECOMMENDED_DANMU_SERVER = {
-  name: '官方推荐/稳定节点',
-  url: 'https://danmu.katelya.eu.org',
-  token: 'decotv',
-  badge: '官方推荐',
-};
-
-const DEPLOYMENT_GUIDE_URL = 'https://github.com/huangxd-/danmu_api';
-
-const DEMO_DANMU_SERVERS = [RECOMMENDED_DANMU_SERVER];
-
-const SOURCE_OPTIONS = [
-  { value: '360', label: '360搜索' },
-  { value: 'vod', label: 'VOD采集' },
-  { value: 'tmdb', label: 'TMDB' },
-  { value: 'douban', label: '豆瓣' },
-  { value: 'tencent', label: '腾讯视频' },
-  { value: 'youku', label: '优酷' },
-  { value: 'iqiyi', label: '爱奇艺' },
-  { value: 'imgo', label: '芒果TV' },
-  { value: 'bilibili', label: '哔哩哔哩' },
-  { value: 'migu', label: '咪咕视频' },
-  { value: 'sohu', label: '搜狐视频' },
-  { value: 'leshi', label: '乐视' },
-  { value: 'xigua', label: '西瓜视频' },
-  { value: 'renren', label: '人人视频' },
-  { value: 'hanjutv', label: '韩剧TV' },
-  { value: 'bahamut', label: '巴哈姆特' },
-  { value: 'dandan', label: '弹弹play' },
-  { value: 'animeko', label: 'Animeko' },
-  { value: 'custom', label: '自定义源' },
-];
-
-const PLATFORM_OPTIONS = [
-  { value: 'qiyi', label: '爱奇艺' },
-  { value: 'bilibili1', label: '哔哩哔哩' },
-  { value: 'imgo', label: '芒果TV' },
-  { value: 'youku', label: '优酷' },
-  { value: 'qq', label: '腾讯视频' },
-  { value: 'migu', label: '咪咕' },
-  { value: 'sohu', label: '搜狐' },
-  { value: 'leshi', label: '乐视' },
-  { value: 'xigua', label: '西瓜' },
-  { value: 'renren', label: '人人' },
-  { value: 'hanjutv', label: '韩剧TV' },
-  { value: 'bahamut', label: '巴哈姆特' },
-  { value: 'dandan', label: '弹弹play' },
-  { value: 'animeko', label: 'Animeko' },
-  { value: 'custom', label: '自定义' },
-];
-
-const DanmuConfigComponent = ({ config, refreshConfig }: DanmuConfigProps) => {
-  const { alertModal, showAlert, hideAlert } = useAlertModal();
-  const { isLoading, withLoading } = useLoadingState();
-
-  const [danmuSettings, setDanmuSettings] = useState<DanmuSettingsState>({
-    enabled: false,
-    serverUrl: RECOMMENDED_DANMU_SERVER.url,
-    token: RECOMMENDED_DANMU_SERVER.token,
-    platform: '',
-    sourceOrder: '',
-    mergeSourcePairs: '',
-    bilibiliCookie: '',
-    convertTopBottomToScroll: false,
-    convertColor: 'default' as 'default' | 'white' | 'color',
-    danmuLimit: 0,
-    blockedWords: '',
-    danmuOutputFormat: 'json' as 'json' | 'xml',
-    simplifiedTraditional: 'default' as
-      | 'default'
-      | 'simplified'
-      | 'traditional',
-    customNodes: [],
-  });
-
-  const [testResult, setTestResult] = useState<{
-    success?: boolean;
-    latency?: number;
-    searchAvailable?: boolean;
-    searchResultCount?: number;
-    error?: string;
-  } | null>(null);
-
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [isNodeModalOpen, setIsNodeModalOpen] = useState(false);
-  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
-  const [nodeForm, setNodeForm] = useState<DanmuNodeFormState>({
-    name: '',
-    url: '',
-    token: '',
-  });
-  const [nodeHealthMap, setNodeHealthMap] = useState<
-    Record<string, DanmuNodeHealthState>
-  >({});
-
-  const normalizeServerUrl = useCallback((value: string) => {
-    return value.trim().replace(/\/+$/, '');
-  }, []);
-
-  const createNodeId = useCallback(() => {
-    if (
-      typeof crypto !== 'undefined' &&
-      typeof crypto.randomUUID === 'function'
-    ) {
-      return crypto.randomUUID();
-    }
-    return `node_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
-  }, []);
-
-  // 统一过滤与规范化节点数据，避免脏数据写入配置。
-  const sanitizeCustomNodes = useCallback(
-    (value: unknown): DanmuCustomNode[] => {
-      if (!Array.isArray(value)) {
-        return [];
-      }
-
-      const now = Date.now();
-      const nodes: DanmuCustomNode[] = [];
-      for (const item of value) {
-        if (!item || typeof item !== 'object') {
-          continue;
-        }
-
-        const raw = item as Partial<DanmuCustomNode>;
-        const name = typeof raw.name === 'string' ? raw.name.trim() : '';
-        const url =
-          typeof raw.url === 'string' ? normalizeServerUrl(raw.url) : '';
-        if (!name || !url) {
-          continue;
-        }
-
-        const token = typeof raw.token === 'string' ? raw.token.trim() : '';
-        const createdAt =
-          typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
-            ? raw.createdAt
-            : now;
-        const updatedAt =
-          typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
-            ? raw.updatedAt
-            : now;
-        const id =
-          typeof raw.id === 'string' && raw.id.trim()
-            ? raw.id.trim()
-            : `node_${createdAt}_${nodes.length}`;
-
-        nodes.push({ id, name, url, token, createdAt, updatedAt });
-        if (nodes.length >= MAX_CUSTOM_DANMU_NODE_COUNT) {
-          break;
-        }
-      }
-
-      return nodes;
-    },
-    [normalizeServerUrl],
-  );
-
-  const loadCustomNodesFromStorage = useCallback((): DanmuCustomNode[] => {
-    if (typeof window === 'undefined') {
-      return [];
-    }
-    try {
-      const raw = window.localStorage.getItem(DANMU_CUSTOM_NODE_STORAGE_KEY);
-      if (!raw) {
-        return [];
-      }
-      return sanitizeCustomNodes(JSON.parse(raw));
-    } catch {
-      return [];
-    }
-  }, [sanitizeCustomNodes]);
-
-  const persistCustomNodesToStorage = useCallback(
-    (nodes: DanmuCustomNode[]) => {
-      if (typeof window === 'undefined') {
-        return;
-      }
-      try {
-        window.localStorage.setItem(
-          DANMU_CUSTOM_NODE_STORAGE_KEY,
-          JSON.stringify(nodes),
-        );
-      } catch {
-        // localStorage 异常不影响主流程。
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (config?.DanmuConfig) {
-      const configCustomNodes = sanitizeCustomNodes(
-        config.DanmuConfig.customNodes,
-      );
-      const customNodes =
-        configCustomNodes.length > 0
-          ? configCustomNodes
-          : loadCustomNodesFromStorage();
-      setDanmuSettings({
-        enabled: config.DanmuConfig.enabled ?? false,
-        serverUrl: normalizeServerUrl(config.DanmuConfig.serverUrl ?? ''),
-        token: config.DanmuConfig.token ?? '',
-        platform: config.DanmuConfig.platform ?? '',
-        sourceOrder: config.DanmuConfig.sourceOrder ?? '',
-        mergeSourcePairs: config.DanmuConfig.mergeSourcePairs ?? '',
-        bilibiliCookie: config.DanmuConfig.bilibiliCookie ?? '',
-        convertTopBottomToScroll:
-          config.DanmuConfig.convertTopBottomToScroll ?? false,
-        convertColor: config.DanmuConfig.convertColor ?? 'default',
-        danmuLimit: config.DanmuConfig.danmuLimit ?? 0,
-        blockedWords: config.DanmuConfig.blockedWords ?? '',
-        danmuOutputFormat: config.DanmuConfig.danmuOutputFormat ?? 'json',
-        simplifiedTraditional:
-          config.DanmuConfig.simplifiedTraditional ?? 'default',
-        customNodes,
-      });
-      return;
-    }
-    const fallbackNodes = loadCustomNodesFromStorage();
-    if (fallbackNodes.length > 0) {
-      setDanmuSettings((prev) => ({
-        ...prev,
-        customNodes: fallbackNodes,
-      }));
-    }
-  }, [
-    config,
-    loadCustomNodesFromStorage,
-    normalizeServerUrl,
-    sanitizeCustomNodes,
-  ]);
-
-  useEffect(() => {
-    persistCustomNodesToStorage(danmuSettings.customNodes);
-  }, [danmuSettings.customNodes, persistCustomNodesToStorage]);
-
-  // 构建实际 API 地址（baseUrl + token 拼接）
-  const getFullServerUrl = (
-    serverUrl = danmuSettings.serverUrl,
-    token = danmuSettings.token,
-  ) => {
-    const base = normalizeServerUrl(serverUrl);
-    if (!base) return '';
-    const safeToken = token.trim();
-    if (safeToken) {
-      return `${base}/${safeToken}`;
-    }
-    return base;
-  };
-
-  const persistDanmuSettings = useCallback(
-    async (nextSettings: DanmuSettingsState, successMessage: string) => {
-      const resp = await fetch('/api/admin/danmu', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(nextSettings),
-      });
-      if (!resp.ok) {
-        const data = (await resp.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        throw new Error(data.error || '保存失败');
-      }
-      persistCustomNodesToStorage(nextSettings.customNodes);
-      await refreshConfig();
-      setDanmuSettings(nextSettings);
-      showSuccess(successMessage, showAlert);
-    },
-    [persistCustomNodesToStorage, refreshConfig, showAlert],
-  );
-
-  const handleSave = async () => {
-    await withLoading('saveDanmuConfig', async () => {
-      try {
-        await persistDanmuSettings(danmuSettings, '弹幕配置保存成功');
-      } catch (err) {
-        showError(`保存弹幕配置失败: ${(err as Error).message}`, showAlert);
-      }
-    });
-  };
-
-  const handleTest = async () => {
-    const url = getFullServerUrl();
-    if (!url) {
-      showError('请先填写弹幕服务器地址', showAlert);
-      return;
-    }
-    setTestResult(null);
-    await withLoading('testDanmuServer', async () => {
-      try {
-        const resp = await fetch('/api/admin/danmu/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ serverUrl: url }),
-        });
-        const data = await resp.json();
-        setTestResult(data);
-      } catch (err) {
-        setTestResult({
-          success: false,
-          error: (err as Error).message,
-        });
-      }
-    });
-  };
-
-  const handleSelectDemoServer = (server: { url: string; token?: string }) => {
-    setDanmuSettings((prev) => ({
-      ...prev,
-      serverUrl: normalizeServerUrl(server.url),
-      token: server.token ?? prev.token,
-    }));
-    setTestResult(null);
-  };
-
-  const isNodeSelected = (node: DanmuCustomNode) => {
-    return (
-      normalizeServerUrl(danmuSettings.serverUrl) ===
-        normalizeServerUrl(node.url) &&
-      danmuSettings.token.trim() === node.token.trim()
-    );
-  };
-
-  const openAddNodeModal = () => {
-    setEditingNodeId(null);
-    setNodeForm({ name: '', url: '', token: '' });
-    setIsNodeModalOpen(true);
-  };
-
-  const openEditNodeModal = (node: DanmuCustomNode) => {
-    setEditingNodeId(node.id);
-    setNodeForm({
-      name: node.name,
-      url: node.url,
-      token: node.token,
-    });
-    setIsNodeModalOpen(true);
-  };
-
-  const closeNodeModal = () => {
-    setIsNodeModalOpen(false);
-    setEditingNodeId(null);
-    setNodeForm({ name: '', url: '', token: '' });
-  };
-
-  const handleSubmitNode = () => {
-    const name = nodeForm.name.trim();
-    const url = normalizeServerUrl(nodeForm.url);
-    const token = nodeForm.token.trim();
-
-    if (!name || !url) {
-      showError('节点名称和服务地址不能为空', showAlert);
-      return;
-    }
-
-    if (
-      !editingNodeId &&
-      danmuSettings.customNodes.length >= MAX_CUSTOM_DANMU_NODE_COUNT
-    ) {
-      showError(
-        `最多仅支持 ${MAX_CUSTOM_DANMU_NODE_COUNT} 个自定义节点`,
-        showAlert,
-      );
-      return;
-    }
-
-    const now = Date.now();
-    setDanmuSettings((prev) => {
-      if (editingNodeId) {
-        return {
-          ...prev,
-          customNodes: prev.customNodes.map((item) =>
-            item.id === editingNodeId
-              ? { ...item, name, url, token, updatedAt: now }
-              : item,
-          ),
-        };
-      }
-
-      const nextNode: DanmuCustomNode = {
-        id: createNodeId(),
-        name,
-        url,
-        token,
-        createdAt: now,
-        updatedAt: now,
-      };
-      return {
-        ...prev,
-        customNodes: [nextNode, ...prev.customNodes],
-      };
-    });
-
-    if (editingNodeId) {
-      setNodeHealthMap((prev) => {
-        const next = { ...prev };
-        delete next[editingNodeId];
-        return next;
-      });
-    }
-
-    setTestResult(null);
-    closeNodeModal();
-    showSuccess(editingNodeId ? '节点更新成功' : '节点添加成功', showAlert);
-  };
-
-  const handleDeleteNode = (node: DanmuCustomNode) => {
-    if (!window.confirm(`确认删除节点「${node.name}」吗？`)) {
-      return;
-    }
-
-    setDanmuSettings((prev) => ({
-      ...prev,
-      customNodes: prev.customNodes.filter((item) => item.id !== node.id),
-    }));
-    setNodeHealthMap((prev) => {
-      const next = { ...prev };
-      delete next[node.id];
-      return next;
-    });
-    showSuccess('节点已删除', showAlert);
-  };
-
-  const handleApplyNode = async (node: DanmuCustomNode) => {
-    const nextSettings: DanmuSettingsState = {
-      ...danmuSettings,
-      enabled: true,
-      serverUrl: node.url,
-      token: node.token,
-    };
-
-    await withLoading(`applyDanmuNode_${node.id}`, async () => {
-      try {
-        await persistDanmuSettings(nextSettings, `已应用节点：${node.name}`);
-        setTestResult(null);
-      } catch (err) {
-        showError(`应用节点失败: ${(err as Error).message}`, showAlert);
-      }
-    });
-  };
-
-  const handleTestNode = async (node: DanmuCustomNode) => {
-    const fullUrl = getFullServerUrl(node.url, node.token);
-    if (!fullUrl) {
-      showError('节点地址不合法', showAlert);
-      return;
-    }
-
-    setNodeHealthMap((prev) => ({
-      ...prev,
-      [node.id]: { status: 'testing' },
-    }));
-
-    await withLoading(`testDanmuNode_${node.id}`, async () => {
-      try {
-        const resp = await fetch('/api/admin/danmu/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ serverUrl: fullUrl }),
-        });
-        const data = (await resp.json()) as {
-          success?: boolean;
-          latency?: number;
-          error?: string;
-        };
-
-        if (data.success) {
-          setNodeHealthMap((prev) => ({
-            ...prev,
-            [node.id]: {
-              status: 'ok',
-              latency:
-                typeof data.latency === 'number' &&
-                Number.isFinite(data.latency)
-                  ? data.latency
-                  : undefined,
-            },
-          }));
-          return;
-        }
-
-        setNodeHealthMap((prev) => ({
-          ...prev,
-          [node.id]: {
-            status: 'error',
-            error: data.error || '连接失败',
-          },
-        }));
-      } catch (err) {
-        setNodeHealthMap((prev) => ({
-          ...prev,
-          [node.id]: {
-            status: 'error',
-            error: (err as Error).message || '连接失败',
-          },
-        }));
-      }
-    });
-  };
-
-  const toggleSourceOrder = (source: string) => {
-    setDanmuSettings((prev) => {
-      const current = prev.sourceOrder
-        ? prev.sourceOrder
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-      const idx = current.indexOf(source);
-      if (idx >= 0) {
-        current.splice(idx, 1);
-      } else {
-        current.push(source);
-      }
-      return { ...prev, sourceOrder: current.join(',') };
-    });
-  };
-
-  const togglePlatform = (platform: string) => {
-    setDanmuSettings((prev) => {
-      const current = prev.platform
-        ? prev.platform
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-      const idx = current.indexOf(platform);
-      if (idx >= 0) {
-        current.splice(idx, 1);
-      } else {
-        current.push(platform);
-      }
-      return { ...prev, platform: current.join(',') };
-    });
-  };
-
-  const selectedSources = danmuSettings.sourceOrder
-    ? danmuSettings.sourceOrder
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
-  const selectedPlatforms = danmuSettings.platform
-    ? danmuSettings.platform
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
-  const customNodes = danmuSettings.customNodes;
-
-  const getNodeHealthView = (nodeId: string) => {
-    const health = nodeHealthMap[nodeId];
-    if (!health || health.status === 'idle') {
-      return (
-        <span className='inline-flex rounded-full bg-gray-100 dark:bg-gray-700/40 text-gray-600 dark:text-gray-300 px-2 py-0.5 text-[11px]'>
-          未测试
-        </span>
-      );
-    }
-    if (health.status === 'testing') {
-      return (
-        <span className='inline-flex rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 px-2 py-0.5 text-[11px]'>
-          测试中...
-        </span>
-      );
-    }
-    if (health.status === 'ok') {
-      return (
-        <span className='inline-flex rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[11px]'>
-          {typeof health.latency === 'number' ? `${health.latency}ms` : '可用'}
-        </span>
-      );
-    }
-    return (
-      <span
-        className='inline-flex rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 px-2 py-0.5 text-[11px]'
-        title={health.error || '连接失败'}
-      >
-        不可用
-      </span>
-    );
-  };
-
-  return (
-    <div className='space-y-6'>
-      {/* 顶部状态提示 */}
-      <div
-        className={`rounded-lg border p-4 ${
-          danmuSettings.enabled
-            ? 'bg-emerald-50 dark:bg-emerald-900/10 border-emerald-200 dark:border-emerald-800'
-            : 'bg-gray-50 dark:bg-gray-800/50 border-gray-200 dark:border-gray-700'
-        }`}
-      >
-        <div className='flex items-center justify-between'>
-          <div className='flex items-center gap-3'>
-            <div
-              className={`w-2.5 h-2.5 rounded-full ${
-                danmuSettings.enabled
-                  ? 'bg-emerald-500 animate-pulse'
-                  : 'bg-gray-400'
-              }`}
-            />
-            <div>
-              <p className='text-sm font-medium text-gray-900 dark:text-gray-100'>
-                {danmuSettings.enabled
-                  ? '自定义弹幕服务已启用'
-                  : '弹弹play官方弹幕链路'}
-              </p>
-              <p className='text-xs text-gray-500 dark:text-gray-400 mt-0.5'>
-                {danmuSettings.enabled
-                  ? danmuSettings.serverUrl
-                    ? `服务器: ${getFullServerUrl()}`
-                    : '请配置弹幕服务器地址'
-                  : 'Vercel 可回退托管中继；Docker 需自有凭证或显式中继'}
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={() =>
-              setDanmuSettings((prev) => ({ ...prev, enabled: !prev.enabled }))
-            }
-            className={`relative inline-flex h-7 w-13 items-center rounded-full transition-colors ${
-              danmuSettings.enabled
-                ? buttonStyles.toggleOn
-                : buttonStyles.toggleOff
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 transform rounded-full transition-transform ${
-                buttonStyles.toggleThumb
-              } ${
-                danmuSettings.enabled
-                  ? buttonStyles.toggleThumbOn
-                  : buttonStyles.toggleThumbOff
-              }`}
-            />
-          </button>
-        </div>
-      </div>
-
-      {/* 服务器配置区域 */}
-      {danmuSettings.enabled && (
-        <div className='space-y-6'>
-          {/* 仅当使用内置演示站（或未配置自定义地址）时显示警告 */}
-          {(!danmuSettings.serverUrl ||
-            DEMO_DANMU_SERVERS.some(
-              (s) =>
-                normalizeServerUrl(s.url) ===
-                normalizeServerUrl(danmuSettings.serverUrl),
-            )) && (
-            <div className='rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/15 p-4'>
-              <div className='flex items-start gap-2'>
-                <AlertTriangle className='w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5' />
-                <div className='space-y-1'>
-                  <p className='text-sm font-medium text-amber-900 dark:text-amber-200'>
-                    内置演示站仅供测试，极其不稳定，强烈建议用户自行部署。
-                  </p>
-                  <p className='text-xs text-amber-700 dark:text-amber-300 flex flex-wrap items-center gap-1.5'>
-                    自部署教程:
-                    <a
-                      href={DEPLOYMENT_GUIDE_URL}
-                      target='_blank'
-                      rel='noopener noreferrer'
-                      className='inline-flex items-center gap-1 font-medium underline hover:text-amber-900 dark:hover:text-amber-100'
-                    >
-                      huangxd-/danmu_api
-                      <ExternalLink className='w-3 h-3' />
-                    </a>
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 服务器地址 & Token */}
-          <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-            <div className='p-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50'>
-              <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-                <span className='w-1 h-4 bg-blue-500 rounded-full'></span>
-                服务器连接
-              </h4>
-              <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                配置 LogVar 弹幕 API 服务器地址和访问令牌
-              </p>
-            </div>
-            <div className='p-4 space-y-4'>
-              {/* 服务器地址 */}
-              <div>
-                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                  服务器地址
-                </label>
-                <div className='flex gap-2'>
-                  <input
-                    type='text'
-                    value={danmuSettings.serverUrl}
-                    onChange={(e) =>
-                      setDanmuSettings((prev) => ({
-                        ...prev,
-                        serverUrl: e.target.value,
-                      }))
-                    }
-                    placeholder='如 http://192.168.1.7:9321 或 https://your-domain.com'
-                    className='flex-1 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all placeholder-gray-400 dark:placeholder-gray-500'
-                  />
-                  <button
-                    onClick={handleTest}
-                    disabled={
-                      isLoading('testDanmuServer') || !danmuSettings.serverUrl
-                    }
-                    className={`shrink-0 px-4 py-2 text-sm font-medium rounded-lg transition-all flex items-center gap-1.5 ${
-                      isLoading('testDanmuServer') || !danmuSettings.serverUrl
-                        ? buttonStyles.disabled
-                        : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm hover:shadow-md'
-                    }`}
-                  >
-                    {isLoading('testDanmuServer') ? (
-                      <svg
-                        className='w-4 h-4 animate-spin'
-                        viewBox='0 0 24 24'
-                        fill='none'
-                      >
-                        <circle
-                          className='opacity-25'
-                          cx='12'
-                          cy='12'
-                          r='10'
-                          stroke='currentColor'
-                          strokeWidth='4'
-                        />
-                        <path
-                          className='opacity-75'
-                          fill='currentColor'
-                          d='M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z'
-                        />
-                      </svg>
-                    ) : (
-                      <svg
-                        className='w-4 h-4'
-                        fill='none'
-                        stroke='currentColor'
-                        viewBox='0 0 24 24'
-                      >
-                        <path
-                          strokeLinecap='round'
-                          strokeLinejoin='round'
-                          strokeWidth='2'
-                          d='M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'
-                        />
-                      </svg>
-                    )}
-                    {isLoading('testDanmuServer') ? '测试中...' : '连通测试'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Token */}
-              <div>
-                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                  API Token
-                  <span className='text-xs text-gray-400 dark:text-gray-500 font-normal ml-2'>
-                    官方稳定节点默认 decotv，留空则不携带 token
-                  </span>
-                </label>
-                <input
-                  type='text'
-                  value={danmuSettings.token}
-                  onChange={(e) =>
-                    setDanmuSettings((prev) => ({
-                      ...prev,
-                      token: e.target.value,
-                    }))
-                  }
-                  placeholder='decotv'
-                  className='w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-mono placeholder-gray-400 dark:placeholder-gray-500'
-                />
-              </div>
-
-              {/* 拼接后完整地址显示 */}
-              {danmuSettings.serverUrl && (
-                <div className='bg-gray-50 dark:bg-gray-900/30 rounded-lg p-3 border border-gray-100 dark:border-gray-700/50'>
-                  <p className='text-xs text-gray-500 dark:text-gray-400 mb-1'>
-                    完整 API 端点
-                  </p>
-                  <p className='text-sm font-mono text-gray-700 dark:text-gray-300 break-all'>
-                    {getFullServerUrl()}
-                  </p>
-                </div>
-              )}
-
-              {/* 连通测试结果 */}
-              {testResult && (
-                <div
-                  className={`rounded-lg border p-3 ${
-                    testResult.success
-                      ? 'bg-emerald-50 dark:bg-emerald-900/10 border-emerald-200 dark:border-emerald-800'
-                      : 'bg-red-50 dark:bg-red-900/10 border-red-200 dark:border-red-800'
-                  }`}
-                >
-                  <div className='flex items-start gap-2'>
-                    {testResult.success ? (
-                      <CheckCircle className='w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5' />
-                    ) : (
-                      <AlertCircle className='w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5' />
-                    )}
-                    <div className='text-sm'>
-                      <p
-                        className={`font-medium ${testResult.success ? 'text-emerald-800 dark:text-emerald-300' : 'text-red-800 dark:text-red-300'}`}
-                      >
-                        {testResult.success ? '服务器连接成功' : '连接失败'}
-                      </p>
-                      {testResult.success && (
-                        <div className='mt-1 space-y-0.5 text-emerald-700 dark:text-emerald-400'>
-                          <p>延迟: {testResult.latency}ms</p>
-                          <p>
-                            搜索接口:
-                            {testResult.searchAvailable
-                              ? ` 可用（测试返回 ${testResult.searchResultCount} 条结果）`
-                              : ' 不可用'}
-                          </p>
-                        </div>
-                      )}
-                      {testResult.error && (
-                        <p className='mt-1 text-red-600 dark:text-red-400'>
-                          {testResult.error}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 推荐节点快速选择 */}
-          <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-            <div className='p-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50'>
-              <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-                <span className='w-1 h-4 bg-purple-500 rounded-full'></span>
-                推荐节点（含稳定源）
-              </h4>
-              <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                已内置官方推荐稳定节点；历史演示站通常不稳定，建议优先使用自建服务。
-              </p>
-            </div>
-            <div className='p-4'>
-              <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2'>
-                {DEMO_DANMU_SERVERS.map((server) => {
-                  const isSelected = danmuSettings.serverUrl === server.url;
-                  return (
-                    <button
-                      key={server.url}
-                      onClick={() => handleSelectDemoServer(server)}
-                      className={`text-left p-3 rounded-lg border-2 transition-all ${
-                        isSelected
-                          ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20'
-                          : 'border-gray-200 dark:border-gray-700 hover:border-purple-300 dark:hover:border-purple-700 bg-white dark:bg-gray-800'
-                      }`}
-                    >
-                      <p
-                        className={`text-sm font-medium ${
-                          isSelected
-                            ? 'text-purple-700 dark:text-purple-300'
-                            : 'text-gray-800 dark:text-gray-200'
-                        }`}
-                      >
-                        {server.name}
-                      </p>
-                      {server.badge && (
-                        <div className='mt-1'>
-                          <span className='inline-flex rounded-full bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 text-[11px] font-medium'>
-                            {server.badge}
-                          </span>
-                        </div>
-                      )}
-                      <p className='text-xs font-mono text-gray-500 dark:text-gray-400 mt-0.5 truncate'>
-                        {server.url}
-                      </p>
-                      {server.token && (
-                        <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                          Token:{' '}
-                          <span className='font-mono'>{server.token}</span>
-                        </p>
-                      )}
-                      {isSelected && (
-                        <div className='flex items-center gap-1 mt-1'>
-                          <Check className='w-3 h-3 text-purple-500' />
-                          <span className='text-xs text-purple-600 dark:text-purple-400'>
-                            已选择
-                          </span>
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-            <div className='p-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50 flex items-center justify-between gap-3'>
-              <div>
-                <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-                  <span className='w-1 h-4 bg-emerald-500 rounded-full'></span>
-                  自定义节点库
-                </h4>
-                <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                  管理多个弹幕节点，支持添加、编辑、删除、延迟测试和一键应用
-                </p>
-              </div>
-              <button
-                type='button'
-                onClick={openAddNodeModal}
-                className={buttonStyles.primarySmall}
-              >
-                添加节点
-              </button>
-            </div>
-            <div className='p-4'>
-              {customNodes.length === 0 ? (
-                <div className='rounded-lg border border-dashed border-gray-300 dark:border-gray-700 p-6 text-center text-sm text-gray-500 dark:text-gray-400'>
-                  暂无自定义节点，点击右上角“添加节点”
-                </div>
-              ) : (
-                <div className='space-y-2'>
-                  {customNodes.map((node) => {
-                    const selected = isNodeSelected(node);
-                    const testLoadingKey = `testDanmuNode_${node.id}`;
-                    const applyLoadingKey = `applyDanmuNode_${node.id}`;
-                    return (
-                      <div
-                        key={node.id}
-                        className={`rounded-lg border p-3 transition-all ${
-                          selected
-                            ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/60 dark:bg-emerald-900/20'
-                            : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/20'
-                        }`}
-                      >
-                        <div className='flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between'>
-                          <div className='min-w-0 flex-1'>
-                            <div className='flex items-center gap-2'>
-                              <p className='text-sm font-medium text-gray-800 dark:text-gray-100 truncate'>
-                                {node.name}
-                              </p>
-                              {selected && (
-                                <span className='inline-flex rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[11px]'>
-                                  当前使用
-                                </span>
-                              )}
-                            </div>
-                            <p className='mt-1 text-xs font-mono text-gray-500 dark:text-gray-400 break-all'>
-                              {node.url}
-                            </p>
-                            {node.token && (
-                              <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-                                Token:{' '}
-                                <span className='font-mono'>{node.token}</span>
-                              </p>
-                            )}
-                          </div>
-                          <div className='flex flex-wrap items-center gap-2'>
-                            {getNodeHealthView(node.id)}
-                            <button
-                              type='button'
-                              onClick={() => handleTestNode(node)}
-                              disabled={isLoading(testLoadingKey)}
-                              className={`px-2 py-1 text-xs rounded-md ${
-                                isLoading(testLoadingKey)
-                                  ? buttonStyles.disabledSmall
-                                  : buttonStyles.secondarySmall
-                              }`}
-                            >
-                              {isLoading(testLoadingKey)
-                                ? '测试中...'
-                                : '测试延迟'}
-                            </button>
-                            <button
-                              type='button'
-                              onClick={() => handleApplyNode(node)}
-                              disabled={isLoading(applyLoadingKey)}
-                              className={`px-2 py-1 text-xs rounded-md ${
-                                isLoading(applyLoadingKey)
-                                  ? buttonStyles.disabledSmall
-                                  : buttonStyles.successSmall
-                              }`}
-                            >
-                              {isLoading(applyLoadingKey)
-                                ? '应用中...'
-                                : '使用此节点'}
-                            </button>
-                            <button
-                              type='button'
-                              onClick={() => openEditNodeModal(node)}
-                              className={buttonStyles.primarySmall}
-                            >
-                              编辑
-                            </button>
-                            <button
-                              type='button'
-                              onClick={() => handleDeleteNode(node)}
-                              className={buttonStyles.dangerSmall}
-                            >
-                              删除
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 弹幕来源平台优先级 */}
-          <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-            <div className='p-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50'>
-              <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-                <span className='w-1 h-4 bg-amber-500 rounded-full'></span>
-                弹幕来源平台优先级
-              </h4>
-              <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                选择并排列弹幕优先匹配的视频平台，留空则自动匹配
-              </p>
-            </div>
-            <div className='p-4'>
-              <div className='flex flex-wrap gap-2'>
-                {PLATFORM_OPTIONS.map((opt) => {
-                  const isActive = selectedPlatforms.includes(opt.value);
-                  const order = selectedPlatforms.indexOf(opt.value);
-                  return (
-                    <button
-                      key={opt.value}
-                      onClick={() => togglePlatform(opt.value)}
-                      className={`relative inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
-                        isActive
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200 ring-2 ring-amber-300 dark:ring-amber-700'
-                          : 'bg-gray-100 text-gray-600 dark:bg-gray-700/40 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      {isActive && (
-                        <span className='mr-1.5 inline-flex items-center justify-center w-4 h-4 rounded-full bg-amber-500 text-white text-[10px] font-bold'>
-                          {order + 1}
-                        </span>
-                      )}
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {selectedPlatforms.length > 0 && (
-                <p className='text-xs text-gray-500 dark:text-gray-400 mt-2'>
-                  当前优先级: {selectedPlatforms.join(' > ')}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* 采集源配置 */}
-          <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-            <div className='p-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50'>
-              <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-                <span className='w-1 h-4 bg-cyan-500 rounded-full'></span>
-                采集源排序
-              </h4>
-              <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                选择启用的采集源并按优先级排列，未选择则使用服务器默认配置
-              </p>
-            </div>
-            <div className='p-4'>
-              <div className='flex flex-wrap gap-2'>
-                {SOURCE_OPTIONS.map((opt) => {
-                  const isActive = selectedSources.includes(opt.value);
-                  const order = selectedSources.indexOf(opt.value);
-                  return (
-                    <button
-                      key={opt.value}
-                      onClick={() => toggleSourceOrder(opt.value)}
-                      className={`relative inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
-                        isActive
-                          ? 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/40 dark:text-cyan-200 ring-2 ring-cyan-300 dark:ring-cyan-700'
-                          : 'bg-gray-100 text-gray-600 dark:bg-gray-700/40 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-                      }`}
-                    >
-                      {isActive && (
-                        <span className='mr-1.5 inline-flex items-center justify-center w-4 h-4 rounded-full bg-cyan-500 text-white text-[10px] font-bold'>
-                          {order + 1}
-                        </span>
-                      )}
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {selectedSources.length > 0 && (
-                <p className='text-xs text-gray-500 dark:text-gray-400 mt-2'>
-                  当前排序: {selectedSources.join(' > ')}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* 高级配置折叠区 */}
-          <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-            <button
-              onClick={() => setShowAdvanced(!showAdvanced)}
-              className='w-full p-4 flex items-center justify-between bg-gray-50/50 dark:bg-gray-800/50 hover:bg-gray-100/50 dark:hover:bg-gray-700/50 transition-colors'
-            >
-              <div className='flex items-center gap-2'>
-                <span className='w-1 h-4 bg-gray-400 rounded-full'></span>
-                <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100'>
-                  高级配置
-                </h4>
-                <span className='text-xs text-gray-400 dark:text-gray-500'>
-                  弹幕格式、颜色转换、数量限制、屏蔽词等
-                </span>
-              </div>
-              <div className='text-gray-500 dark:text-gray-400'>
-                {showAdvanced ? (
-                  <ChevronUp size={16} />
-                ) : (
-                  <ChevronDown size={16} />
-                )}
-              </div>
-            </button>
-
-            {showAdvanced && (
-              <div className='p-4 space-y-4 border-t border-gray-100 dark:border-gray-700/50'>
-                {/* 弹幕输出格式 */}
-                <div>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-                    弹幕输出格式
-                  </label>
-                  <div className='flex gap-3'>
-                    {[
-                      { value: 'json', label: 'JSON' },
-                      { value: 'xml', label: 'XML (Bilibili 标准)' },
-                    ].map((fmt) => (
-                      <label
-                        key={fmt.value}
-                        className={`cursor-pointer flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-all ${
-                          danmuSettings.danmuOutputFormat === fmt.value
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
-                            : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:border-blue-200'
-                        }`}
-                      >
-                        <input
-                          type='radio'
-                          name='danmuOutputFormat'
-                          value={fmt.value}
-                          checked={
-                            danmuSettings.danmuOutputFormat === fmt.value
-                          }
-                          onChange={(e) =>
-                            setDanmuSettings((prev) => ({
-                              ...prev,
-                              danmuOutputFormat: e.target.value as
-                                | 'json'
-                                | 'xml',
-                            }))
-                          }
-                          className='sr-only'
-                        />
-                        <span className='text-sm font-medium'>{fmt.label}</span>
-                        {danmuSettings.danmuOutputFormat === fmt.value && (
-                          <Check className='w-4 h-4 text-blue-500' />
-                        )}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 弹幕颜色转换 */}
-                <div>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-                    弹幕颜色转换
-                  </label>
-                  <div className='flex flex-wrap gap-2'>
-                    {[
-                      { value: 'default', label: '不转换' },
-                      { value: 'white', label: '全部转白色' },
-                      { value: 'color', label: '白色转随机彩色' },
-                    ].map((opt) => (
-                      <label
-                        key={opt.value}
-                        className={`cursor-pointer px-3 py-1.5 rounded-lg border-2 text-sm transition-all ${
-                          danmuSettings.convertColor === opt.value
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
-                            : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:border-blue-200'
-                        }`}
-                      >
-                        <input
-                          type='radio'
-                          name='convertColor'
-                          value={opt.value}
-                          checked={danmuSettings.convertColor === opt.value}
-                          onChange={(e) =>
-                            setDanmuSettings((prev) => ({
-                              ...prev,
-                              convertColor: e.target.value as
-                                | 'default'
-                                | 'white'
-                                | 'color',
-                            }))
-                          }
-                          className='sr-only'
-                        />
-                        {opt.label}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 简繁转换 */}
-                <div>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-                    弹幕简繁体转换
-                  </label>
-                  <div className='flex flex-wrap gap-2'>
-                    {[
-                      { value: 'default', label: '不转换' },
-                      { value: 'simplified', label: '繁体转简体' },
-                      { value: 'traditional', label: '简体转繁体' },
-                    ].map((opt) => (
-                      <label
-                        key={opt.value}
-                        className={`cursor-pointer px-3 py-1.5 rounded-lg border-2 text-sm transition-all ${
-                          danmuSettings.simplifiedTraditional === opt.value
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
-                            : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:border-blue-200'
-                        }`}
-                      >
-                        <input
-                          type='radio'
-                          name='simplifiedTraditional'
-                          value={opt.value}
-                          checked={
-                            danmuSettings.simplifiedTraditional === opt.value
-                          }
-                          onChange={(e) =>
-                            setDanmuSettings((prev) => ({
-                              ...prev,
-                              simplifiedTraditional: e.target.value as
-                                | 'default'
-                                | 'simplified'
-                                | 'traditional',
-                            }))
-                          }
-                          className='sr-only'
-                        />
-                        {opt.label}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 顶部/底部弹幕转浮动 */}
-                <div className='flex items-center justify-between'>
-                  <div>
-                    <p className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                      顶部/底部弹幕转浮动
-                    </p>
-                    <p className='text-xs text-gray-500 dark:text-gray-400'>
-                      部分播放器不支持顶部/底部弹幕时启用
-                    </p>
-                  </div>
-                  <button
-                    onClick={() =>
-                      setDanmuSettings((prev) => ({
-                        ...prev,
-                        convertTopBottomToScroll:
-                          !prev.convertTopBottomToScroll,
-                      }))
-                    }
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                      danmuSettings.convertTopBottomToScroll
-                        ? buttonStyles.toggleOn
-                        : buttonStyles.toggleOff
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
-                        buttonStyles.toggleThumb
-                      } ${
-                        danmuSettings.convertTopBottomToScroll
-                          ? 'translate-x-6'
-                          : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* 弹幕数量限制 */}
-                <div>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                    弹幕数量限制
-                    <span className='text-xs text-gray-400 dark:text-gray-500 font-normal ml-2'>
-                      单位: 千条 (0 = 不限制)
-                    </span>
-                  </label>
-                  <input
-                    type='number'
-                    min={0}
-                    max={100}
-                    value={danmuSettings.danmuLimit}
-                    onChange={(e) =>
-                      setDanmuSettings((prev) => ({
-                        ...prev,
-                        danmuLimit: parseInt(e.target.value) || 0,
-                      }))
-                    }
-                    className='w-32 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all'
-                  />
-                </div>
-
-                {/* 源合并配置 */}
-                <div>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                    源合并配置
-                    <span className='text-xs text-gray-400 dark:text-gray-500 font-normal ml-2'>
-                      格式: 源1&源2,源3&源4 （用 & 合并，用 , 分组）
-                    </span>
-                  </label>
-                  <input
-                    type='text'
-                    value={danmuSettings.mergeSourcePairs}
-                    onChange={(e) =>
-                      setDanmuSettings((prev) => ({
-                        ...prev,
-                        mergeSourcePairs: e.target.value,
-                      }))
-                    }
-                    placeholder='如 imgo&iqiyi,dandan&bahamut&animeko'
-                    className='w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-mono placeholder-gray-400 dark:placeholder-gray-500'
-                  />
-                </div>
-
-                {/* B站 Cookie */}
-                <div>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                    哔哩哔哩 Cookie
-                    <span className='text-xs text-gray-400 dark:text-gray-500 font-normal ml-2'>
-                      填入后可获取完整弹幕和港澳台内容
-                    </span>
-                  </label>
-                  <textarea
-                    value={danmuSettings.bilibiliCookie}
-                    onChange={(e) =>
-                      setDanmuSettings((prev) => ({
-                        ...prev,
-                        bilibiliCookie: e.target.value,
-                      }))
-                    }
-                    placeholder='SESSDATA=xxx; bili_jct=xxx'
-                    rows={2}
-                    className='w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-mono placeholder-gray-400 dark:placeholder-gray-500 resize-none'
-                  />
-                </div>
-
-                {/* 弹幕屏蔽词 */}
-                <div>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                    弹幕屏蔽词
-                    <span className='text-xs text-gray-400 dark:text-gray-500 font-normal ml-2'>
-                      支持正则表达式，用逗号分隔
-                    </span>
-                  </label>
-                  <textarea
-                    value={danmuSettings.blockedWords}
-                    onChange={(e) =>
-                      setDanmuSettings((prev) => ({
-                        ...prev,
-                        blockedWords: e.target.value,
-                      }))
-                    }
-                    placeholder='/.{20,}/,/签到|打卡|前排/'
-                    rows={3}
-                    className='w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-mono placeholder-gray-400 dark:placeholder-gray-500 resize-none'
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 保存按钮 */}
-          <div className='flex items-center justify-end gap-3 pt-2'>
-            <button
-              onClick={handleSave}
-              disabled={isLoading('saveDanmuConfig')}
-              className={`px-6 py-2.5 text-sm font-medium rounded-lg transition-all flex items-center gap-2 ${
-                isLoading('saveDanmuConfig')
-                  ? buttonStyles.disabled
-                  : 'bg-blue-600 hover:bg-blue-700 text-white shadow-sm hover:shadow-md'
-              }`}
-            >
-              {isLoading('saveDanmuConfig') ? (
-                <svg
-                  className='w-4 h-4 animate-spin'
-                  viewBox='0 0 24 24'
-                  fill='none'
-                >
-                  <circle
-                    className='opacity-25'
-                    cx='12'
-                    cy='12'
-                    r='10'
-                    stroke='currentColor'
-                    strokeWidth='4'
-                  />
-                  <path
-                    className='opacity-75'
-                    fill='currentColor'
-                    d='M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z'
-                  />
-                </svg>
-              ) : (
-                <Check className='w-4 h-4' />
-              )}
-              {isLoading('saveDanmuConfig') ? '保存中...' : '保存配置'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 保存按钮 - 当弹幕服务关闭时也需要保存 */}
-      {!danmuSettings.enabled && (
-        <div className='flex items-center justify-end gap-3 pt-2'>
-          <button
-            onClick={handleSave}
-            disabled={isLoading('saveDanmuConfig')}
-            className={`px-6 py-2.5 text-sm font-medium rounded-lg transition-all flex items-center gap-2 ${
-              isLoading('saveDanmuConfig')
-                ? buttonStyles.disabled
-                : 'bg-blue-600 hover:bg-blue-700 text-white shadow-sm hover:shadow-md'
-            }`}
-          >
-            {isLoading('saveDanmuConfig') ? (
-              <svg
-                className='w-4 h-4 animate-spin'
-                viewBox='0 0 24 24'
-                fill='none'
-              >
-                <circle
-                  className='opacity-25'
-                  cx='12'
-                  cy='12'
-                  r='10'
-                  stroke='currentColor'
-                  strokeWidth='4'
-                />
-                <path
-                  className='opacity-75'
-                  fill='currentColor'
-                  d='M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z'
-                />
-              </svg>
-            ) : (
-              <Check className='w-4 h-4' />
-            )}
-            {isLoading('saveDanmuConfig') ? '保存中...' : '保存配置'}
-          </button>
-        </div>
-      )}
-
-      {isNodeModalOpen && (
-        <div
-          className='fixed inset-0 z-1002 flex items-center justify-center bg-black/60 p-4'
-          onClick={closeNodeModal}
-        >
-          <div
-            className='w-full max-w-lg rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl'
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className='flex items-center justify-between border-b border-gray-100 dark:border-gray-700 px-5 py-4'>
-              <h5 className='text-base font-semibold text-gray-900 dark:text-gray-100'>
-                {editingNodeId ? '编辑自定义节点' : '添加自定义节点'}
-              </h5>
-              <button
-                type='button'
-                onClick={closeNodeModal}
-                className='text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
-              >
-                关闭
-              </button>
-            </div>
-            <div className='space-y-4 px-5 py-4'>
-              <div>
-                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                  节点名称
-                </label>
-                <input
-                  type='text'
-                  value={nodeForm.name}
-                  onChange={(e) =>
-                    setNodeForm((prev) => ({ ...prev, name: e.target.value }))
-                  }
-                  placeholder='例如：家庭节点 / 海外节点'
-                  className='w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500'
-                />
-              </div>
-              <div>
-                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                  服务地址
-                </label>
-                <input
-                  type='text'
-                  value={nodeForm.url}
-                  onChange={(e) =>
-                    setNodeForm((prev) => ({ ...prev, url: e.target.value }))
-                  }
-                  placeholder='https://danmu.example.com'
-                  className='w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 font-mono focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500'
-                />
-              </div>
-              <div>
-                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-                  API Token
-                </label>
-                <input
-                  type='text'
-                  value={nodeForm.token}
-                  onChange={(e) =>
-                    setNodeForm((prev) => ({ ...prev, token: e.target.value }))
-                  }
-                  placeholder='可留空'
-                  className='w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 font-mono focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500'
-                />
-              </div>
-            </div>
-            <div className='flex items-center justify-end gap-2 border-t border-gray-100 dark:border-gray-700 px-5 py-4'>
-              <button
-                type='button'
-                onClick={closeNodeModal}
-                className={buttonStyles.secondarySmall}
-              >
-                取消
-              </button>
-              <button
-                type='button'
-                onClick={handleSubmitNode}
-                className={buttonStyles.primarySmall}
-              >
-                {editingNodeId ? '保存修改' : '添加节点'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <AlertModal
-        isOpen={alertModal.isOpen}
-        onClose={hideAlert}
-        type={alertModal.type}
-        title={alertModal.title}
-        message={alertModal.message}
-        timer={alertModal.timer}
-        showConfirm={alertModal.showConfirm}
-      />
-    </div>
-  );
-};
-
-interface PanSouConfigProps {
-  config: AdminConfig | null;
-  refreshConfig: () => Promise<void>;
-}
-
-interface PanSouSettingsState {
-  serverUrl: string;
-  token: string;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars, unused-imports/no-unused-vars
-const PanSouConfigComponent = ({
-  config,
-  refreshConfig,
-}: PanSouConfigProps) => {
-  const { alertModal, showAlert, hideAlert } = useAlertModal();
-  const { isLoading, withLoading } = useLoadingState();
-
-  const normalizeServerUrl = useCallback((value: string) => {
-    return value.trim().replace(/\/+$/, '');
-  }, []);
-
-  const [settings, setSettings] = useState<PanSouSettingsState>({
-    serverUrl: normalizeServerUrl(DEFAULT_PANSOU_SERVER_URL),
-    token: '',
-  });
-  const [testResult, setTestResult] = useState<{
-    success?: boolean;
-    latency?: number;
-    healthStatus?: number;
-    searchStatus?: number;
-    searchResultCount?: number;
-    error?: string;
-  } | null>(null);
-
-  const activePanSouNode = useMemo(() => {
-    const nodes = config?.PanSouConfig?.nodes || [];
-    if (!Array.isArray(nodes) || nodes.length === 0) {
-      return null;
-    }
-    return (
-      nodes.find((node) => node.id === config?.PanSouConfig?.activeNodeId) ||
-      nodes[0]
-    );
-  }, [config]);
-
-  useEffect(() => {
-    setSettings({
-      serverUrl:
-        normalizeServerUrl(activePanSouNode?.serverUrl || '') ||
-        normalizeServerUrl(DEFAULT_PANSOU_SERVER_URL),
-      token: activePanSouNode?.token || '',
-    });
-  }, [activePanSouNode, normalizeServerUrl]);
-
-  const handleSave = async () => {
-    const serverUrl = normalizeServerUrl(settings.serverUrl);
-    if (!serverUrl) {
-      showError('请先填写 PanSou 服务地址', showAlert);
-      return;
-    }
-
-    await withLoading('savePanSouConfig', async () => {
-      try {
-        const response = await fetch('/api/admin/pansou', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            serverUrl,
-            token: settings.token.trim(),
-          }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(data.error || '保存失败');
-        }
-        await refreshConfig();
-        showSuccess('PanSou 配置保存成功', showAlert);
-      } catch (error) {
-        showError(
-          `保存 PanSou 配置失败: ${error instanceof Error ? error.message : '未知错误'}`,
-          showAlert,
-        );
-      }
-    });
-  };
-
-  const handleTest = async () => {
-    const serverUrl = normalizeServerUrl(settings.serverUrl);
-    if (!serverUrl) {
-      showError('请先填写 PanSou 服务地址', showAlert);
-      return;
-    }
-
-    setTestResult(null);
-    await withLoading('testPanSouServer', async () => {
-      try {
-        const response = await fetch('/api/admin/pansou/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            serverUrl,
-            token: settings.token.trim(),
-          }),
-        });
-        const data = (await response.json().catch(() => ({}))) as {
-          success?: boolean;
-          latency?: number;
-          healthStatus?: number;
-          searchStatus?: number;
-          searchResultCount?: number;
-          error?: string;
-        };
-        setTestResult(data);
-      } catch (error) {
-        setTestResult({
-          success: false,
-          error: error instanceof Error ? error.message : '网络请求失败',
-        });
-      }
-    });
-  };
-
-  const handleUseDemoServer = () => {
-    setSettings((prev) => ({
-      ...prev,
-      serverUrl: normalizeServerUrl(DEFAULT_PANSOU_SERVER_URL),
-    }));
-    setTestResult(null);
-  };
-
-  const currentServerUrl = normalizeServerUrl(settings.serverUrl);
-  const isDemoSelected =
-    currentServerUrl === normalizeServerUrl(DEFAULT_PANSOU_SERVER_URL);
-
-  return (
-    <div className='space-y-6'>
-      <div className='rounded-lg border border-cyan-200 dark:border-cyan-900/60 bg-cyan-50 dark:bg-cyan-900/10 p-4'>
-        <div className='flex items-center justify-between gap-3'>
-          <div className='space-y-1'>
-            <p className='text-sm font-semibold text-cyan-900 dark:text-cyan-200'>
-              当前 PanSou 节点
-            </p>
-            <p className='text-xs text-cyan-700 dark:text-cyan-300 break-all'>
-              {currentServerUrl || '未配置'}
-            </p>
-            <p className='text-xs text-cyan-700/90 dark:text-cyan-300/90'>
-              支持对接第三方 PanSou 服务
-            </p>
-          </div>
-          <button
-            type='button'
-            onClick={handleUseDemoServer}
-            className={buttonStyles.secondarySmall}
-          >
-            使用演示节点
-          </button>
-        </div>
-      </div>
-
-      <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-        <div className='p-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50'>
-          <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-            <span className='w-1 h-4 bg-cyan-500 rounded-full'></span>
-            服务连接
-          </h4>
-          <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-            DecoTV 会将 /api/pansou/search 请求转发到此服务节点
-          </p>
-        </div>
-
-        <div className='p-4 space-y-4'>
-          <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-              服务地址（URL）
-            </label>
-            <div className='flex gap-2'>
-              <input
-                type='text'
-                value={settings.serverUrl}
-                onChange={(event) =>
-                  setSettings((prev) => ({
-                    ...prev,
-                    serverUrl: event.target.value,
-                  }))
-                }
-                placeholder='例如: https://pansou.example.com'
-                className='flex-1 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 transition-all placeholder-gray-400 dark:placeholder-gray-500'
-              />
-              <button
-                type='button'
-                onClick={handleTest}
-                disabled={isLoading('testPanSouServer') || !currentServerUrl}
-                className={`shrink-0 px-4 py-2 text-sm font-medium rounded-lg transition-all ${
-                  isLoading('testPanSouServer') || !currentServerUrl
-                    ? buttonStyles.disabled
-                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm hover:shadow-md'
-                }`}
-              >
-                {isLoading('testPanSouServer') ? '测试中...' : '连通性测试'}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5'>
-              API Token / 鉴权密钥
-              <span className='text-xs text-gray-400 dark:text-gray-500 font-normal ml-2'>
-                选填
-              </span>
-            </label>
-            <input
-              type='text'
-              value={settings.token}
-              onChange={(event) =>
-                setSettings((prev) => ({
-                  ...prev,
-                  token: event.target.value,
-                }))
-              }
-              placeholder='留空表示不携带 Authorization'
-              className='w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-gray-900 dark:text-gray-100 text-sm focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 transition-all font-mono placeholder-gray-400 dark:placeholder-gray-500'
-            />
-          </div>
-
-          {testResult && (
-            <div
-              className={`rounded-lg border p-3 ${
-                testResult.success
-                  ? 'bg-emerald-50 dark:bg-emerald-900/10 border-emerald-200 dark:border-emerald-800'
-                  : 'bg-red-50 dark:bg-red-900/10 border-red-200 dark:border-red-800'
-              }`}
-            >
-              <p
-                className={`text-sm font-medium ${
-                  testResult.success
-                    ? 'text-emerald-800 dark:text-emerald-300'
-                    : 'text-red-800 dark:text-red-300'
-                }`}
-              >
-                {testResult.success ? '节点连接成功' : '节点连接失败'}
-              </p>
-              {testResult.success ? (
-                <div className='mt-1 text-xs text-emerald-700 dark:text-emerald-400 space-y-0.5'>
-                  <p>延迟: {testResult.latency}ms</p>
-                  <p>健康检查状态: {testResult.healthStatus}</p>
-                  <p>搜索接口状态: {testResult.searchStatus}</p>
-                  <p>测试返回结果数: {testResult.searchResultCount ?? 0}</p>
-                </div>
-              ) : (
-                <p className='mt-1 text-xs text-red-700 dark:text-red-400'>
-                  {testResult.error || '连接异常，请检查地址与鉴权配置'}
-                </p>
-              )}
-            </div>
-          )}
-
-          <div className='rounded-lg border border-gray-100 dark:border-gray-700/50 bg-gray-50 dark:bg-gray-900/30 p-3'>
-            <p className='text-xs text-gray-600 dark:text-gray-400'>
-              默认演示地址：{normalizeServerUrl(DEFAULT_PANSOU_SERVER_URL)}
-            </p>
-            {isDemoSelected && (
-              <p className='text-xs text-cyan-600 dark:text-cyan-400 mt-1'>
-                当前已选中演示节点
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className='flex justify-end'>
-        <button
-          type='button'
-          onClick={handleSave}
-          disabled={isLoading('savePanSouConfig')}
-          className={`px-4 py-2 rounded-lg transition-colors ${
-            isLoading('savePanSouConfig')
-              ? buttonStyles.disabled
-              : buttonStyles.success
-          }`}
-        >
-          {isLoading('savePanSouConfig') ? '保存中...' : '保存配置'}
-        </button>
-      </div>
-
-      <AlertModal
-        isOpen={alertModal.isOpen}
-        onClose={hideAlert}
-        type={alertModal.type}
-        title={alertModal.title}
-        message={alertModal.message}
-        timer={alertModal.timer}
-        showConfirm={alertModal.showConfirm}
-      />
-    </div>
-  );
-};
-
-interface PrivateLibraryConfigPanelProps {
-  config: AdminConfig | null;
-  refreshConfig: () => Promise<void>;
-}
-
-const createEmptyConnector = (): PrivateLibraryConnector => ({
-  id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-  name: '新连接',
-  displayName: '',
-  type: 'emby',
-  enabled: true,
-  serverUrl: '',
-  token: '',
-  alistToken: '',
-  username: '',
-  password: '',
-  rootPath: '/Media',
-  userId: '',
-  libraryFilter: [],
-  createdAt: Date.now(),
-  updatedAt: Date.now(),
-});
-
-interface PrivateLibraryScanStatus {
-  ok: boolean;
-  count: number;
-  error?: string;
-}
-
-function isValidHttpUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-function validatePrivateConnector(
-  connector: PrivateLibraryConnector,
-): string | null {
-  const name = connector.name.trim() || '未命名连接';
-  const displayName = connector.displayName?.trim() || '';
-  const serverUrl = connector.serverUrl.trim();
-  const token = connector.token.trim();
-  const hasAccountPassword = Boolean(
-    connector.username?.trim() && connector.password?.trim(),
-  );
-
-  if (!serverUrl) {
-    return `${name}：服务器地址不能为空`;
-  }
-
-  if (!isValidHttpUrl(serverUrl)) {
-    return `${name}：服务器地址格式不正确`;
-  }
-
-  if (displayName.length > 32) {
-    return `${name}：显示名称不能超过 32 个字符`;
-  }
-
-  if (connector.type === 'openlist') {
-    if (!token && !hasAccountPassword) {
-      return `${name}：OpenList 需要填写 Token，或填写用户名和密码`;
-    }
-    return null;
-  }
-
-  if (connector.type === 'xiaoya') {
-    return null;
-  }
-
-  if (!token && !hasAccountPassword) {
-    return `${name}：Emby / Jellyfin 需要填写 API Key，或填写用户名和密码`;
-  }
-
-  return null;
-}
-
-const PrivateLibraryConfigPanel = ({
-  config,
-  refreshConfig,
-}: PrivateLibraryConfigPanelProps) => {
-  const { alertModal, showAlert, hideAlert } = useAlertModal();
-  const { isLoading, withLoading } = useLoadingState();
-
-  const [connectors, setConnectors] = useState<PrivateLibraryConnector[]>([]);
-  const [scanResult, setScanResult] = useState<
-    Record<string, PrivateLibraryScanStatus>
-  >({});
-
-  useEffect(() => {
-    setConnectors(config?.PrivateLibraryConfig?.connectors || []);
-  }, [config?.PrivateLibraryConfig?.connectors]);
-
-  const persistConnectors = async (
-    nextConnectors: PrivateLibraryConnector[],
-    options?: {
-      skipValidation?: boolean;
-      successMessage?: string;
-      errorMessage?: string;
-      rollback?: () => void;
-    },
-  ) => {
-    const validationError = options?.skipValidation
-      ? undefined
-      : nextConnectors
-          .filter((connector) => connector.enabled)
-          .map((connector) => validatePrivateConnector(connector))
-          .find(Boolean);
-
-    if (validationError) {
-      showError(validationError, showAlert);
-      return;
-    }
-
-    await withLoading('savePrivateLibraryConfig', async () => {
-      try {
-        const response = await fetch('/api/admin/private-library', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ connectors: nextConnectors }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(data.error || '保存失败');
-        }
-        await refreshConfig();
-        showSuccess(
-          options?.successMessage || '私人影库配置保存成功',
-          showAlert,
-        );
-      } catch (error) {
-        options?.rollback?.();
-        showError(
-          options?.errorMessage ||
-            `保存私人影库配置失败：${error instanceof Error ? error.message : '未知错误'}`,
-          showAlert,
-        );
-      }
-    });
-  };
-
-  const patchConnector = (
-    connectorId: string,
-    patch: Partial<PrivateLibraryConnector>,
-  ) => {
-    setConnectors((prev) =>
-      prev.map((item) =>
-        item.id === connectorId
-          ? {
-              ...item,
-              ...patch,
-              updatedAt: Date.now(),
-            }
-          : item,
-      ),
-    );
-  };
-
-  const handleAddConnector = () => {
-    if (connectors.length >= 3) {
-      showError('最多仅支持 3 个私人影库连接', showAlert);
-      return;
-    }
-    setConnectors((prev) => [...prev, createEmptyConnector()]);
-  };
-
-  const handleDeleteConnector = (connectorId: string) => {
-    const target = connectors.find((item) => item.id === connectorId);
-    const previousConnectors = connectors;
-    const previousScanResult = scanResult;
-    showAlert({
-      type: 'warning',
-      title: '删除连接',
-      message: `确定删除“${target?.name || '该连接'}”吗？此操作只会移除当前配置。`,
-      showConfirm: true,
-      confirmText: '删除',
-      cancelText: '取消',
-      onConfirm: () => {
-        const nextConnectors = previousConnectors.filter(
-          (item) => item.id !== connectorId,
-        );
-        const nextScanResult = { ...previousScanResult };
-        delete nextScanResult[connectorId];
-
-        setConnectors(nextConnectors);
-        setScanResult(nextScanResult);
-
-        void persistConnectors(nextConnectors, {
-          skipValidation: true,
-          successMessage: '私人影库连接已删除',
-          errorMessage: `删除私人影库连接失败：${target?.name || '该连接'} 未能删除`,
-          rollback: () => {
-            setConnectors(previousConnectors);
-            setScanResult(previousScanResult);
-          },
-        });
-      },
-    });
-  };
-
-  const handleSave = async () => {
-    await persistConnectors(connectors);
-  };
-
-  const handleTest = async (connector: PrivateLibraryConnector) => {
-    const validationError = validatePrivateConnector(connector);
-    if (validationError) {
-      showError(validationError, showAlert);
-      return;
-    }
-
-    await withLoading(`testPrivateConnector:${connector.id}`, async () => {
-      try {
-        const response = await fetch('/api/admin/private-library/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ connector }),
-        });
-        const data = (await response.json().catch(() => ({}))) as {
-          ok?: boolean;
-          detail?: string;
-          error?: string;
-        };
-        if (!response.ok || !data.ok) {
-          throw new Error(data.detail || data.error || '连接测试失败');
-        }
-        showSuccess(`${connector.name} 连接测试通过`, showAlert);
-      } catch (error) {
-        showError(
-          `${connector.name} 测试失败：${error instanceof Error ? error.message : '未知错误'}`,
-          showAlert,
-        );
-      }
-    });
-  };
-
-  const handleScan = async (connectorId?: string) => {
-    await withLoading(
-      connectorId
-        ? `scanPrivateConnector:${connectorId}`
-        : 'scanPrivateConnector:all',
-      async () => {
-        try {
-          const response = await fetch('/api/admin/private-library/scan', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(connectorId ? { connectorId } : {}),
-          });
-          const data = (await response.json().catch(() => ({}))) as {
-            ok?: boolean;
-            result?: Record<string, PrivateLibraryScanStatus>;
-            error?: string;
-          };
-          if (!response.ok || !data.ok || !data.result) {
-            throw new Error(data.error || '扫描失败');
-          }
-
-          setScanResult((prev) => ({ ...prev, ...data.result }));
-
-          const entries = Object.entries(data.result);
-          const failed = entries.filter(([, item]) => !item.ok);
-          const success = entries.filter(([, item]) => item.ok);
-
-          if (connectorId) {
-            const result = data.result[connectorId];
-            const name =
-              connectors.find((item) => item.id === connectorId)?.name ||
-              '当前连接';
-            if (result?.ok) {
-              showSuccess(
-                `${name} 扫描完成，发现 ${result.count} 个媒体文件`,
-                showAlert,
-              );
-            } else {
-              throw new Error(result?.error || '扫描失败');
-            }
-            return;
-          }
-
-          if (failed.length === 0) {
-            showSuccess('全部连接扫描完成，资源数量已更新', showAlert);
-            return;
-          }
-
-          if (success.length > 0) {
-            showAlert({
-              type: 'warning',
-              title: '扫描部分完成',
-              message: `成功 ${success.length} 个，失败 ${failed.length} 个。`,
-              showConfirm: true,
-            });
-            return;
-          }
-
-          throw new Error(
-            failed
-              .map(([id, item]) => {
-                const name =
-                  connectors.find((connector) => connector.id === id)?.name ||
-                  id;
-                return `${name}：${item.error || '扫描失败'}`;
-              })
-              .join('；'),
-          );
-        } catch (error) {
-          showError(
-            `扫描失败：${error instanceof Error ? error.message : '未知错误'}`,
-            showAlert,
-          );
-        }
-      },
-    );
-  };
-
-  return (
-    <div className='space-y-6'>
-      <div className='rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-900/10 p-4 flex items-center justify-between gap-3'>
-        <div>
-          <p className='text-sm font-semibold text-blue-900 dark:text-blue-200'>
-            私人影库连接
-          </p>
-          <p className='text-xs text-blue-700 dark:text-blue-300 mt-1'>
-            支持 OpenList / 小雅 Alist / Emby / Jellyfin，最多 3 个连接
-          </p>
-        </div>
-        <div className='flex items-center gap-2'>
-          <button
-            type='button'
-            onClick={handleAddConnector}
-            disabled={connectors.length >= 3}
-            className={
-              connectors.length >= 3
-                ? buttonStyles.disabledSmall
-                : buttonStyles.primarySmall
-            }
-          >
-            新增连接
-          </button>
-          <button
-            type='button'
-            onClick={() => handleScan()}
-            disabled={
-              isLoading('scanPrivateConnector:all') || connectors.length === 0
-            }
-            className={
-              isLoading('scanPrivateConnector:all') || connectors.length === 0
-                ? buttonStyles.disabledSmall
-                : buttonStyles.successSmall
-            }
-          >
-            全量扫描
-          </button>
-        </div>
-      </div>
-
-      {connectors.length === 0 && (
-        <div className='rounded-lg border border-dashed border-gray-300 dark:border-gray-700 p-6 text-center text-sm text-gray-500 dark:text-gray-400'>
-          暂无连接，点击“新增连接”开始配置
-        </div>
-      )}
-
-      {connectors.map((connector, index) => (
-        <div
-          key={connector.id}
-          className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'
-        >
-          <div className='p-4 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50 flex items-center justify-between'>
-            <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100'>
-              连接 {index + 1}
-            </h4>
-            <div className='flex items-center gap-2'>
-              <button
-                type='button'
-                onClick={() => handleTest(connector)}
-                disabled={isLoading(`testPrivateConnector:${connector.id}`)}
-                className={
-                  isLoading(`testPrivateConnector:${connector.id}`)
-                    ? buttonStyles.disabledSmall
-                    : buttonStyles.secondarySmall
-                }
-              >
-                连通性测试
-              </button>
-              <button
-                type='button'
-                onClick={() => handleScan(connector.id)}
-                disabled={isLoading(`scanPrivateConnector:${connector.id}`)}
-                className={
-                  isLoading(`scanPrivateConnector:${connector.id}`)
-                    ? buttonStyles.disabledSmall
-                    : buttonStyles.successSmall
-                }
-              >
-                扫描
-              </button>
-              <button
-                type='button'
-                onClick={() => handleDeleteConnector(connector.id)}
-                className={buttonStyles.dangerSmall}
-              >
-                删除
-              </button>
-            </div>
-          </div>
-
-          <div className='p-4 grid grid-cols-1 md:grid-cols-2 gap-3'>
-            <input
-              type='text'
-              value={connector.name}
-              onChange={(event) =>
-                patchConnector(connector.id, { name: event.target.value })
-              }
-              placeholder='连接名称'
-              className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-            />
-
-            <input
-              type='text'
-              value={connector.displayName || ''}
-              onChange={(event) =>
-                patchConnector(connector.id, {
-                  displayName: event.target.value,
-                })
-              }
-              placeholder='显示名称（前端来源标签使用，可选）'
-              className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-            />
-
-            <select
-              value={connector.type}
-              onChange={(event) =>
-                patchConnector(connector.id, {
-                  type: event.target.value as PrivateLibraryConnector['type'],
-                  rootPath:
-                    event.target.value === 'xiaoya'
-                      ? '/'
-                      : connector.rootPath || '/Media',
-                })
-              }
-              className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-            >
-              <option value='openlist'>OpenList</option>
-              <option value='xiaoya'>小雅 Alist</option>
-              <option value='emby'>Emby</option>
-              <option value='jellyfin'>Jellyfin</option>
-            </select>
-
-            <input
-              type='text'
-              value={connector.serverUrl}
-              onChange={(event) =>
-                patchConnector(connector.id, { serverUrl: event.target.value })
-              }
-              placeholder='服务地址，例如 http://emby.example.com:8096'
-              className='md:col-span-2 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-            />
-
-            {connector.type !== 'xiaoya' ? (
-              <input
-                type='text'
-                value={connector.token}
-                onChange={(event) =>
-                  patchConnector(connector.id, { token: event.target.value })
-                }
-                placeholder='Token / API Key（可选）'
-                className='md:col-span-2 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm font-mono'
-              />
-            ) : null}
-
-            <div className='md:col-span-2 text-xs text-gray-500 dark:text-gray-400'>
-              {connector.type === 'openlist'
-                ? 'OpenList 可使用 Token，部分部署也可尝试用户名 + 密码；服务地址里直接填写端口。'
-                : connector.type === 'xiaoya'
-                  ? '小雅 Alist 兼容 Alist API。可留空密码直接访问；如实例开启了访问密码，服务端会先登录并缓存 token。播放 .strm 文件时会实时刷新阿里云盘直链。'
-                  : 'Emby / Jellyfin 现已支持两种方式：API Key / Access Token，或用户名 + 密码登录。服务地址里直接填写端口，如 http://host:8096。UserId 仅用于播放进度回写，不填会尽量自动解析。'}
-            </div>
-
-            {connector.type === 'xiaoya' ? (
-              <input
-                type='password'
-                value={connector.password || ''}
-                onChange={(event) =>
-                  patchConnector(connector.id, {
-                    password: event.target.value,
-                  })
-                }
-                placeholder='访问密码（可选）'
-                className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-              />
-            ) : (
-              <>
-                <input
-                  type='text'
-                  value={connector.username || ''}
-                  onChange={(event) =>
-                    patchConnector(connector.id, {
-                      username: event.target.value,
-                    })
-                  }
-                  placeholder='用户名（选填）'
-                  className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-                />
-                <input
-                  type='password'
-                  value={connector.password || ''}
-                  onChange={(event) =>
-                    patchConnector(connector.id, {
-                      password: event.target.value,
-                    })
-                  }
-                  placeholder='密码（选填）'
-                  className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-                />
-              </>
-            )}
-
-            {connector.type === 'openlist' || connector.type === 'xiaoya' ? (
-              <input
-                type='text'
-                value={connector.rootPath || ''}
-                onChange={(event) =>
-                  patchConnector(connector.id, {
-                    rootPath:
-                      event.target.value ||
-                      (connector.type === 'xiaoya' ? '/' : '/Media'),
-                  })
-                }
-                placeholder={
-                  connector.type === 'xiaoya'
-                    ? '小雅根目录，例如 /电影'
-                    : 'OpenList 根目录，例如 /Media'
-                }
-                className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm md:col-span-2'
-              />
-            ) : (
-              <>
-                <input
-                  type='text'
-                  value={connector.userId || ''}
-                  onChange={(event) =>
-                    patchConnector(connector.id, { userId: event.target.value })
-                  }
-                  placeholder='Emby/Jellyfin UserId（可选，用于已播放回写）'
-                  className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-                />
-                <input
-                  type='text'
-                  value={(connector.libraryFilter || []).join(', ')}
-                  onChange={(event) =>
-                    patchConnector(connector.id, {
-                      libraryFilter: event.target.value
-                        .split(',')
-                        .map((item) => item.trim())
-                        .filter(Boolean),
-                    })
-                  }
-                  placeholder='媒体库过滤（可选，逗号分隔）'
-                  className='px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900/50 text-sm'
-                />
-              </>
-            )}
-
-            <label className='md:col-span-2 inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300'>
-              <input
-                type='checkbox'
-                checked={connector.enabled}
-                onChange={(event) =>
-                  patchConnector(connector.id, {
-                    enabled: event.target.checked,
-                  })
-                }
-                className='rounded border-gray-300 text-blue-600 focus:ring-blue-500'
-              />
-              启用该连接
-            </label>
-
-            <div className='md:col-span-2 text-xs text-gray-500 dark:text-gray-400'>
-              {scanResult[connector.id] ? (
-                scanResult[connector.id]?.ok ? (
-                  <span>
-                    最近扫描结果：已扫描到{' '}
-                    {scanResult[connector.id]?.count ?? 0} 个媒体文件
-                  </span>
-                ) : (
-                  <span className='text-red-500 dark:text-red-400'>
-                    最近扫描结果：
-                    {scanResult[connector.id]?.error || '扫描失败'}
-                  </span>
-                )
-              ) : (
-                <span>尚未执行扫描</span>
-              )}
-            </div>
-          </div>
-        </div>
-      ))}
-
-      <div className='flex justify-end'>
-        <button
-          type='button'
-          onClick={handleSave}
-          disabled={isLoading('savePrivateLibraryConfig')}
-          className={
-            isLoading('savePrivateLibraryConfig')
-              ? buttonStyles.disabled
-              : buttonStyles.success
-          }
-        >
-          {isLoading('savePrivateLibraryConfig')
-            ? '保存中...'
-            : '保存私人影库配置'}
-        </button>
-      </div>
-
-      <AlertModal
-        isOpen={alertModal.isOpen}
-        onClose={hideAlert}
-        type={alertModal.type}
-        title={alertModal.title}
-        message={alertModal.message}
-        timer={alertModal.timer}
-        showConfirm={alertModal.showConfirm}
-        onConfirm={alertModal.onConfirm}
-        confirmText={alertModal.confirmText}
-        cancelText={alertModal.cancelText}
-      />
-    </div>
-  );
-};
-
 function AdminPageClient() {
   const router = useRouter();
   const { alertModal, showAlert, hideAlert } = useAlertModal();
@@ -9833,34 +6545,11 @@ function AdminPageClient() {
   const [expandedTabs, setExpandedTabs] = useState<{ [key: string]: boolean }>({
     userConfig: false,
     videoSource: false,
-    liveSource: false,
-    tvboxConfig: false,
     siteConfig: false,
     categoryConfig: false,
     configFile: false,
-    danmuConfig: false,
-    pansouConfig: false,
-    privateLibraryConfig: false,
     dataMigration: false,
   });
-
-  // TVBox 配置相关状态
-  const [tvboxFormat, setTvboxFormat] = useState<'json' | 'base64'>('json');
-  const [tvboxMode, setTvboxMode] = useState<
-    'standard' | 'safe' | 'yingshicang' | 'fast'
-  >('fast');
-  const [tvboxRegion, setTvboxRegion] = useState<'domestic' | 'international'>(
-    'domestic',
-  );
-  const [tvboxJarMode, setTvboxJarMode] = useState<'proxy' | 'remote'>('proxy');
-  const [tvboxDoubanEnabled, setTvboxDoubanEnabled] = useState(true);
-  const [diagnosisResult, setDiagnosisResult] = useState<any>(null);
-  const [isDiagnosing, setIsDiagnosing] = useState(false);
-
-  // JAR 状态监控相关状态
-  const [jarStatus, setJarStatus] = useState<any>(null);
-  const [isRefreshingJar, setIsRefreshingJar] = useState(false);
-  const [isCheckingJar, setIsCheckingJar] = useState(false);
 
   // localStorage 键名常量
   const LOCAL_CONFIG_KEY = 'decotv_admin_config';
@@ -9983,178 +6672,44 @@ function AdminPageClient() {
     fetchConfig(true);
   }, [fetchConfig]);
 
+  // 有效视频源数量偏低检测（进入后台时弹出一次警告 + 顶部常驻横幅）
+  const activeVideoSourceCount = useMemo(
+    () => (config?.SourceConfig || []).filter((s) => !s.disabled).length,
+    [config?.SourceConfig],
+  );
+  const minValidVideoSources =
+    config?.SourceHeartbeatConfig?.minValidSources ?? 3;
+  const isLowValidSources = Boolean(
+    config && activeVideoSourceCount < minValidVideoSources,
+  );
+  const lowSourceAlertShownRef = useRef(false);
+
+  useEffect(() => {
+    if (!config || loading) return;
+    if (isLowValidSources && !lowSourceAlertShownRef.current) {
+      lowSourceAlertShownRef.current = true;
+      showAlert({
+        type: 'warning',
+        title: '⚠️ 有效视频源数量偏低',
+        message: `当前仅剩 ${activeVideoSourceCount} 个启用中的视频源（低于告警阈值 ${minValidVideoSources} 个）。建议在「视频源配置」中运行心跳检测、导入预设源或补充新的可用视频源。`,
+      });
+    } else if (!isLowValidSources) {
+      lowSourceAlertShownRef.current = false;
+    }
+  }, [
+    config,
+    loading,
+    isLowValidSources,
+    activeVideoSourceCount,
+    minValidVideoSources,
+  ]);
+
   // 切换标签展开状态
   const toggleTab = (tabKey: string) => {
     setExpandedTabs((prev) => ({
       ...prev,
       [tabKey]: !prev[tabKey],
     }));
-  };
-
-  // TVBox 配置相关函数
-  const getTvboxConfigUrl = () => {
-    // 优先使用显式配置的公网基址，避免出现 0.0.0.0、localhost 等不可用地址
-    const envBase = (process.env.NEXT_PUBLIC_SITE_BASE || '')
-      .trim()
-      .replace(/\/$/, '');
-    let baseUrl = envBase;
-    if (!baseUrl) {
-      if (typeof window !== 'undefined') {
-        baseUrl = window.location.origin;
-      } else {
-        baseUrl = '';
-      }
-    }
-    const params = new URLSearchParams({
-      format: tvboxFormat,
-      region: tvboxRegion,
-    });
-    if (tvboxMode !== 'standard') params.set('mode', tvboxMode);
-    if (tvboxJarMode === 'remote') params.set('jar', 'remote');
-    if (!tvboxDoubanEnabled) params.set('douban', 'off');
-    return `${baseUrl}/api/tvbox/config?${params.toString()}`;
-  };
-
-  const getTvboxConfigUrlWithParam = (key: string, value: string) => {
-    const url = getTvboxConfigUrl();
-    const separator = url.includes('?') ? '&' : '?';
-    return `${url}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
-  };
-
-  const handleTvboxCopy = async () => {
-    try {
-      const url = getTvboxConfigUrl();
-      await navigator.clipboard.writeText(url);
-      showSuccess('复制成功！订阅地址已复制到剪贴板', showAlert);
-    } catch {
-      showError('复制失败，请手动复制地址', showAlert);
-    }
-  };
-
-  // 连通性体检功能
-  const handleDiagnosis = async () => {
-    setIsDiagnosing(true);
-    try {
-      const response = await fetch('/api/tvbox/diagnose');
-      const result = await response.json();
-      setDiagnosisResult(result);
-
-      if (result.pass) {
-        showAlert({
-          type: 'success',
-          title: '🟢 配置健康检查通过',
-          message: '配置可正常访问，JSON格式有效，连通性良好',
-          timer: 3000,
-        });
-      } else {
-        const issues = result.issues.join('；');
-        showAlert({
-          type: 'error',
-          title: '🔴 配置健康检查失败',
-          message: `发现问题：${issues}`,
-        });
-      }
-    } catch (error) {
-      showAlert({
-        type: 'error',
-        title: '体检失败',
-        message: error instanceof Error ? error.message : '网络错误',
-      });
-    } finally {
-      setIsDiagnosing(false);
-    }
-  };
-
-  const handleTvboxTest = async () => {
-    try {
-      const url = getTvboxConfigUrl();
-      const response = await fetch(url);
-      if (response.ok) {
-        showSuccess('配置测试成功！订阅地址可正常访问', showAlert);
-      } else {
-        throw new Error(`HTTP ${response.status}`);
-      }
-    } catch (err) {
-      showError(
-        `配置测试失败: ${err instanceof Error ? err.message : '网络错误'}`,
-        showAlert,
-      );
-    }
-  };
-
-  // JAR 状态相关函数
-  const handleCheckJarStatus = async () => {
-    setIsCheckingJar(true);
-    try {
-      const response = await fetch('/api/tvbox/spider-status');
-      const result = await response.json();
-      setJarStatus(result);
-
-      if (result.success && result.fresh_status.success) {
-        showAlert({
-          type: 'success',
-          title: '🟢 JAR 状态正常',
-          message: `源: ${result.fresh_status.source
-            .split('/')
-            .pop()}, 大小: ${Math.round(result.fresh_status.size / 1024)}KB`,
-          timer: 3000,
-        });
-      } else {
-        showAlert({
-          type: 'warning',
-          title: '⚠️ JAR 状态异常',
-          message: result.fresh_status.is_fallback
-            ? '正在使用内置备用JAR'
-            : '远程JAR获取失败',
-        });
-      }
-    } catch (error) {
-      showAlert({
-        type: 'error',
-        title: 'JAR 状态检查失败',
-        message: error instanceof Error ? error.message : '网络错误',
-      });
-    } finally {
-      setIsCheckingJar(false);
-    }
-  };
-
-  const handleRefreshJar = async () => {
-    setIsRefreshingJar(true);
-    try {
-      const response = await fetch('/api/tvbox/spider-status', {
-        method: 'POST',
-      });
-      const result = await response.json();
-
-      if (result.success) {
-        setJarStatus(result);
-        if (result.jar_status.success) {
-          showAlert({
-            type: 'success',
-            title: '🎉 JAR 刷新成功',
-            message: `已获取新的JAR文件，尝试了 ${result.jar_status.tried_sources} 个源`,
-            timer: 3000,
-          });
-        } else {
-          showAlert({
-            type: 'warning',
-            title: '⚠️ JAR 刷新完成',
-            message: '远程源暂时不可用，正在使用内置备用JAR',
-          });
-        }
-      } else {
-        throw new Error(result.error || 'JAR 刷新失败');
-      }
-    } catch (error) {
-      showAlert({
-        type: 'error',
-        title: 'JAR 刷新失败',
-        message: error instanceof Error ? error.message : '网络错误',
-      });
-    } finally {
-      setIsRefreshingJar(false);
-    }
   };
 
   // 新增: 重置配置处理函数
@@ -10269,6 +6824,34 @@ function AdminPageClient() {
             </div>
           )}
 
+          {/* 有效视频源数量偏低警告横幅 */}
+          {isLowValidSources && (
+            <div className='mb-6 p-4 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800'>
+              <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+                <div className='flex items-start gap-3'>
+                  <AlertTriangle className='w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5' />
+                  <div>
+                    <h4 className='text-sm font-semibold text-red-800 dark:text-red-300 mb-0.5'>
+                      有效视频源数量偏低（当前 {activeVideoSourceCount} / 阈值{' '}
+                      {minValidVideoSources}）
+                    </h4>
+                    <p className='text-sm text-red-700 dark:text-red-400'>
+                      当前可用视频源少于设定阈值，可能影响搜索与播放体验。请检查心跳状态或补充新的视频源。
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() =>
+                    setExpandedTabs((prev) => ({ ...prev, videoSource: true }))
+                  }
+                  className={`shrink-0 ${buttonStyles.danger}`}
+                >
+                  前往视频源配置
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 标题 + 重置配置按钮 */}
           <div className='flex items-center gap-2 mb-8'>
             <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100'>
@@ -10356,687 +6939,6 @@ function AdminPageClient() {
                 refreshConfig={refreshConfigAfterMutation}
                 storageMode={storageMode}
                 updateConfig={updateConfig}
-              />
-            </CollapsibleTab>
-
-            {/* 直播源配置标签 */}
-            <CollapsibleTab
-              title='直播源配置'
-              icon={
-                <Tv size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.liveSource}
-              onToggle={() => toggleTab('liveSource')}
-            >
-              <LiveSourceConfig
-                config={config}
-                refreshConfig={refreshConfigAfterMutation}
-                storageMode={storageMode}
-                updateConfig={updateConfig}
-              />
-            </CollapsibleTab>
-
-            {/* TVbox 配置 */}
-            <CollapsibleTab
-              title='TVbox配置'
-              icon={
-                <Package
-                  size={20}
-                  className='text-gray-600 dark:text-gray-400'
-                />
-              }
-              isExpanded={expandedTabs.tvboxConfig}
-              onToggle={() => toggleTab('tvboxConfig')}
-            >
-              <div className='space-y-6 p-2 sm:p-4'>
-                {/* 顶部：订阅链接生成器 (核心功能) */}
-                <div className='bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden'>
-                  <div className='p-5 border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/50 dark:bg-gray-800/50'>
-                    <h3 className='text-base font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-                      <span className='text-xl'>🔗</span> 订阅链接生成器
-                    </h3>
-                    <p className='text-sm text-gray-500 dark:text-gray-400 mt-1'>
-                      支持标准 TVBox、猫影视、EasyBox 等主流播放器
-                    </p>
-                  </div>
-
-                  <div className='p-5 space-y-6'>
-                    {/* 链接输入框区域 */}
-                    <div className='flex flex-col sm:flex-row gap-3'>
-                      <div className='relative grow'>
-                        <input
-                          type='text'
-                          readOnly
-                          className='w-full pl-4 pr-10 py-3 rounded-lg bg-gray-50 dark:bg-gray-900/50 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all font-mono text-sm'
-                          value={getTvboxConfigUrl()}
-                        />
-                        <div className='absolute right-3 top-1/2 -translate-y-1/2 text-gray-400'>
-                          <svg
-                            className='w-5 h-5'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                          >
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1'
-                            />
-                          </svg>
-                        </div>
-                      </div>
-                      <div className='flex gap-2 shrink-0'>
-                        <button
-                          onClick={handleTvboxCopy}
-                          className='flex-1 sm:flex-none px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-all shadow-sm hover:shadow-md font-medium flex items-center justify-center gap-2'
-                        >
-                          <svg
-                            className='w-4 h-4'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                          >
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3'
-                            />
-                          </svg>
-                          复制
-                        </button>
-                        <button
-                          onClick={handleTvboxTest}
-                          className='flex-1 sm:flex-none px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-all shadow-sm hover:shadow-md font-medium flex items-center justify-center gap-2'
-                        >
-                          <svg
-                            className='w-4 h-4'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                          >
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z'
-                            />
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
-                            />
-                          </svg>
-                          测试
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className='grid grid-cols-1 lg:grid-cols-12 gap-6'>
-                      {/* 左侧：格式选择 */}
-                      <div className='lg:col-span-4 space-y-3'>
-                        <label className='text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2'>
-                          <span className='w-1 h-4 bg-blue-500 rounded-full'></span>
-                          输出格式
-                        </label>
-                        <div className='grid grid-cols-2 gap-3'>
-                          {[
-                            { value: 'json', label: 'JSON', icon: '{}' },
-                            { value: 'base64', label: 'Base64', icon: 'B64' },
-                          ].map((fmt) => (
-                            <label
-                              key={fmt.value}
-                              className={`cursor-pointer relative flex flex-col items-center justify-center p-3 rounded-xl border-2 transition-all ${
-                                tvboxFormat === fmt.value
-                                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
-                                  : 'border-gray-200 dark:border-gray-700 hover:border-blue-200 dark:hover:border-blue-800 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-400'
-                              }`}
-                            >
-                              <input
-                                type='radio'
-                                name='tvboxFormat'
-                                value={fmt.value}
-                                checked={tvboxFormat === fmt.value}
-                                onChange={(e) =>
-                                  setTvboxFormat(
-                                    e.target.value as 'json' | 'base64',
-                                  )
-                                }
-                                className='sr-only'
-                              />
-                              <span className='text-lg font-bold font-mono mb-1'>
-                                {fmt.icon}
-                              </span>
-                              <span className='text-xs font-medium'>
-                                {fmt.label}
-                              </span>
-                              {tvboxFormat === fmt.value && (
-                                <div className='absolute top-2 right-2 w-2 h-2 bg-blue-500 rounded-full'></div>
-                              )}
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* 右侧：模式选择 */}
-                      <div className='lg:col-span-8 space-y-3'>
-                        <label className='text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-2'>
-                          <span className='w-1 h-4 bg-purple-500 rounded-full'></span>
-                          配置模式
-                        </label>
-                        <div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
-                          {[
-                            {
-                              id: 'standard',
-                              name: '标准模式',
-                              desc: '完整功能，兼容性好',
-                              icon: '📱',
-                            },
-                            {
-                              id: 'yingshicang',
-                              name: '影视仓优化',
-                              desc: '修复JAR兼容问题',
-                              icon: '🔥',
-                              highlight: true,
-                            },
-                            {
-                              id: 'fast',
-                              name: '快速切换',
-                              desc: '优化SSL与卡顿',
-                              icon: '⚡',
-                              highlight: true,
-                            },
-                            {
-                              id: 'safe',
-                              name: '兼容模式',
-                              desc: '仅基础字段，极简',
-                              icon: '🛡️',
-                            },
-                          ].map((mode) => (
-                            <label
-                              key={mode.id}
-                              className={`cursor-pointer relative flex items-start p-3 rounded-xl border transition-all ${
-                                tvboxMode === mode.id
-                                  ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20 ring-1 ring-purple-500'
-                                  : 'border-gray-200 dark:border-gray-700 hover:border-purple-300 dark:hover:border-purple-700 bg-white dark:bg-gray-800'
-                              }`}
-                            >
-                              <input
-                                type='radio'
-                                name='tvboxMode'
-                                value={mode.id}
-                                checked={tvboxMode === mode.id}
-                                onChange={(e) =>
-                                  setTvboxMode(e.target.value as any)
-                                }
-                                className='sr-only'
-                              />
-                              <div className='text-2xl mr-3 mt-1'>
-                                {mode.icon}
-                              </div>
-                              <div className='flex-1 min-w-0'>
-                                <div
-                                  className={`text-sm font-semibold ${
-                                    tvboxMode === mode.id
-                                      ? 'text-purple-700 dark:text-purple-300'
-                                      : 'text-gray-900 dark:text-gray-100'
-                                  }`}
-                                >
-                                  {mode.name}
-                                </div>
-                                <div className='text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate'>
-                                  {mode.desc}
-                                </div>
-                              </div>
-                              {tvboxMode === mode.id && (
-                                <div className='absolute top-3 right-3 text-purple-500'>
-                                  <svg
-                                    className='w-5 h-5'
-                                    fill='currentColor'
-                                    viewBox='0 0 20 20'
-                                  >
-                                    <path
-                                      fillRule='evenodd'
-                                      d='M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z'
-                                      clipRule='evenodd'
-                                    />
-                                  </svg>
-                                </div>
-                              )}
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className='mt-5 grid grid-cols-1 xl:grid-cols-3 gap-4'>
-                      <div className='space-y-2'>
-                        <label className='text-xs font-semibold text-gray-600 dark:text-gray-400'>
-                          JAR 读取方式
-                        </label>
-                        <div className='grid grid-cols-2 gap-2'>
-                          {[
-                            { value: 'proxy', label: '同源代理' },
-                            { value: 'remote', label: '远程直连' },
-                          ].map((item) => (
-                            <label
-                              key={item.value}
-                              className={`cursor-pointer rounded-lg border px-3 py-2 text-center text-xs font-medium transition-colors ${
-                                tvboxJarMode === item.value
-                                  ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300'
-                                  : 'border-gray-200 bg-white text-gray-600 hover:border-emerald-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400'
-                              }`}
-                            >
-                              <input
-                                type='radio'
-                                name='tvboxJarMode'
-                                value={item.value}
-                                checked={tvboxJarMode === item.value}
-                                onChange={(e) =>
-                                  setTvboxJarMode(
-                                    e.target.value as 'proxy' | 'remote',
-                                  )
-                                }
-                                className='sr-only'
-                              />
-                              {item.label}
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className='space-y-2'>
-                        <label className='text-xs font-semibold text-gray-600 dark:text-gray-400'>
-                          客户端地区
-                        </label>
-                        <div className='grid grid-cols-2 gap-2'>
-                          {[
-                            { value: 'domestic', label: '国内优先' },
-                            { value: 'international', label: '国际优先' },
-                          ].map((item) => (
-                            <label
-                              key={item.value}
-                              className={`cursor-pointer rounded-lg border px-3 py-2 text-center text-xs font-medium transition-colors ${
-                                tvboxRegion === item.value
-                                  ? 'border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-300'
-                                  : 'border-gray-200 bg-white text-gray-600 hover:border-sky-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400'
-                              }`}
-                            >
-                              <input
-                                type='radio'
-                                name='tvboxRegion'
-                                value={item.value}
-                                checked={tvboxRegion === item.value}
-                                onChange={(e) =>
-                                  setTvboxRegion(
-                                    e.target.value as
-                                      | 'domestic'
-                                      | 'international',
-                                  )
-                                }
-                                className='sr-only'
-                              />
-                              {item.label}
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className='space-y-2'>
-                        <label className='text-xs font-semibold text-gray-600 dark:text-gray-400'>
-                          豆瓣导航
-                        </label>
-                        <label className='flex h-9 cursor-pointer items-center justify-between rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'>
-                          <span>
-                            {tvboxDoubanEnabled ? '已开启' : '已关闭'}
-                          </span>
-                          <input
-                            type='checkbox'
-                            checked={tvboxDoubanEnabled}
-                            onChange={(e) =>
-                              setTvboxDoubanEnabled(e.target.checked)
-                            }
-                            className='h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-500'
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 中部：成人内容过滤 (保持原有风格但微调) */}
-                <div className='bg-linear-to-br from-pink-50 to-rose-50 dark:from-pink-900/10 dark:to-rose-900/10 rounded-xl border border-pink-100 dark:border-pink-800/30 p-1'>
-                  <div className='bg-white/50 dark:bg-gray-800/50 rounded-lg p-4 backdrop-blur-sm'>
-                    <div className='flex flex-col md:flex-row items-start md:items-center justify-between gap-4 mb-4'>
-                      <div className='flex items-center gap-3'>
-                        <div className='w-10 h-10 rounded-full bg-linear-to-br from-pink-500 to-rose-500 flex items-center justify-center text-white shadow-lg shadow-pink-500/30'>
-                          🔒
-                        </div>
-                        <div>
-                          <h4 className='text-sm font-bold text-gray-900 dark:text-gray-100'>
-                            成人内容过滤
-                          </h4>
-                          <p className='text-xs text-gray-500 dark:text-gray-400'>
-                            无需修改配置，通过 URL 参数灵活控制
-                          </p>
-                        </div>
-                      </div>
-                      <a
-                        href='https://github.com/Decohererk/DecoTV/blob/main/docs/%E6%88%90%E4%BA%BA%E5%86%85%E5%AE%B9%E8%BF%87%E6%BB%A4%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md'
-                        target='_blank'
-                        rel='noopener noreferrer'
-                        className='text-xs text-pink-600 dark:text-pink-400 hover:underline flex items-center gap-1'
-                      >
-                        查看完整指南{' '}
-                        <svg
-                          className='w-3 h-3'
-                          fill='none'
-                          stroke='currentColor'
-                          viewBox='0 0 24 24'
-                        >
-                          <path
-                            strokeLinecap='round'
-                            strokeLinejoin='round'
-                            strokeWidth='2'
-                            d='M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14'
-                          />
-                        </svg>
-                      </a>
-                    </div>
-
-                    <div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(getTvboxConfigUrl());
-                          showSuccess(
-                            '已复制家庭安全模式链接（默认过滤成人内容）',
-                            showAlert,
-                          );
-                        }}
-                        className='group flex items-center justify-between p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg hover:border-green-400 dark:hover:border-green-600 hover:shadow-sm transition-all'
-                      >
-                        <div className='flex items-center gap-3'>
-                          <span className='text-xl bg-green-100 dark:bg-green-900/30 p-1.5 rounded-md'>
-                            🏠
-                          </span>
-                          <div className='text-left'>
-                            <div className='text-sm font-semibold text-gray-800 dark:text-gray-200 group-hover:text-green-600 dark:group-hover:text-green-400 transition-colors'>
-                              家庭安全模式
-                            </div>
-                            <div className='text-xs text-gray-500 dark:text-gray-400'>
-                              过滤所有成人内容
-                            </div>
-                          </div>
-                        </div>
-                        <span className='text-xs font-mono bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded text-gray-500'>
-                          默认
-                        </span>
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(
-                            getTvboxConfigUrlWithParam('filter', 'off'),
-                          );
-                          showSuccess(
-                            '已复制完整内容模式链接（显示所有内容）',
-                            showAlert,
-                          );
-                        }}
-                        className='group flex items-center justify-between p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg hover:border-rose-400 dark:hover:border-rose-600 hover:shadow-sm transition-all'
-                      >
-                        <div className='flex items-center gap-3'>
-                          <span className='text-xl bg-rose-100 dark:bg-rose-900/30 p-1.5 rounded-md'>
-                            🔓
-                          </span>
-                          <div className='text-left'>
-                            <div className='text-sm font-semibold text-gray-800 dark:text-gray-200 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors'>
-                              完整内容模式
-                            </div>
-                            <div className='text-xs text-gray-500 dark:text-gray-400'>
-                              显示所有内容资源
-                            </div>
-                          </div>
-                        </div>
-                        <span className='text-xs font-mono bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded text-gray-500'>
-                          ?filter=off
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 底部：诊断与工具箱 */}
-                <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
-                  {/* 连通性体检 */}
-                  <div className='bg-gray-50 dark:bg-gray-900/30 rounded-xl border border-gray-200 dark:border-gray-700 p-4 flex flex-col'>
-                    <div className='flex items-center justify-between mb-4'>
-                      <h4 className='text-sm font-bold text-gray-700 dark:text-gray-300 flex items-center gap-2'>
-                        🩺 连通性体检
-                      </h4>
-                      <button
-                        onClick={handleDiagnosis}
-                        disabled={isDiagnosing}
-                        className={`text-xs px-3 py-1.5 rounded-full transition-colors ${
-                          isDiagnosing
-                            ? 'bg-gray-200 text-gray-500'
-                            : 'bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300'
-                        }`}
-                      >
-                        {isDiagnosing ? '检测中...' : '开始检测'}
-                      </button>
-                    </div>
-
-                    <div className='flex-1 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-3 min-h-20'>
-                      {diagnosisResult ? (
-                        <div className='flex items-start gap-3'>
-                          <div
-                            className={`mt-0.5 ${
-                              diagnosisResult.pass
-                                ? 'text-green-500'
-                                : 'text-red-500'
-                            }`}
-                          >
-                            {diagnosisResult.pass ? (
-                              <svg
-                                className='w-5 h-5'
-                                fill='none'
-                                stroke='currentColor'
-                                viewBox='0 0 24 24'
-                              >
-                                <path
-                                  strokeLinecap='round'
-                                  strokeLinejoin='round'
-                                  strokeWidth='2'
-                                  d='M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'
-                                />
-                              </svg>
-                            ) : (
-                              <svg
-                                className='w-5 h-5'
-                                fill='none'
-                                stroke='currentColor'
-                                viewBox='0 0 24 24'
-                              >
-                                <path
-                                  strokeLinecap='round'
-                                  strokeLinejoin='round'
-                                  strokeWidth='2'
-                                  d='M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
-                                />
-                              </svg>
-                            )}
-                          </div>
-                          <div className='flex-1'>
-                            <div
-                              className={`text-sm font-medium ${
-                                diagnosisResult.pass
-                                  ? 'text-green-600 dark:text-green-400'
-                                  : 'text-red-600 dark:text-red-400'
-                              }`}
-                            >
-                              {diagnosisResult.pass
-                                ? '配置接口正常'
-                                : '配置接口异常'}
-                            </div>
-                            <div className='text-xs text-gray-500 mt-1 space-y-0.5'>
-                              <div>状态码: {diagnosisResult.status}</div>
-                              <div>类型: {diagnosisResult.contentType}</div>
-                              {diagnosisResult.issues?.length > 0 && (
-                                <div className='text-red-500 mt-1'>
-                                  {diagnosisResult.issues[0]}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className='h-full flex items-center justify-center text-xs text-gray-400'>
-                          点击检测按钮检查接口连通性
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* JAR 状态监控 */}
-                  <div className='bg-gray-50 dark:bg-gray-900/30 rounded-xl border border-gray-200 dark:border-gray-700 p-4 flex flex-col'>
-                    <div className='flex items-center justify-between mb-4'>
-                      <h4 className='text-sm font-bold text-gray-700 dark:text-gray-300 flex items-center gap-2'>
-                        📦 JAR 状态
-                      </h4>
-                      <div className='flex gap-2'>
-                        <button
-                          onClick={handleCheckJarStatus}
-                          disabled={isCheckingJar}
-                          className='text-xs px-2 py-1.5 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors'
-                          title='检查状态'
-                        >
-                          {isCheckingJar ? '...' : '🔍'}
-                        </button>
-                        <button
-                          onClick={handleRefreshJar}
-                          disabled={isRefreshingJar}
-                          className='text-xs px-2 py-1.5 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-orange-600'
-                          title='强制刷新'
-                        >
-                          {isRefreshingJar ? '...' : '🔄'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className='flex-1 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-3 min-h-20'>
-                      {jarStatus ? (
-                        <div className='flex items-start gap-3'>
-                          <div
-                            className={`mt-0.5 ${
-                              jarStatus.fresh_status?.success
-                                ? 'text-green-500'
-                                : 'text-yellow-500'
-                            }`}
-                          >
-                            {jarStatus.fresh_status?.success ? '🟢' : '🟡'}
-                          </div>
-                          <div className='flex-1 min-w-0'>
-                            <div className='text-sm font-medium text-gray-800 dark:text-gray-200 truncate'>
-                              {jarStatus.fresh_status?.source
-                                ?.split('/')
-                                .pop() || '未知源'}
-                            </div>
-                            <div className='text-xs text-gray-500 mt-1 flex gap-2'>
-                              <span>
-                                {jarStatus.fresh_status?.size
-                                  ? Math.round(
-                                      jarStatus.fresh_status.size / 1024,
-                                    ) + 'KB'
-                                  : '-'}
-                              </span>
-                              <span className='truncate max-w-20'>
-                                {jarStatus.fresh_status?.md5?.substring(0, 6)}
-                                ...
-                              </span>
-                            </div>
-                            {jarStatus.fresh_status?.is_fallback && (
-                              <div className='text-xs text-yellow-600 mt-1'>
-                                ⚠️ 使用备用源
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className='h-full flex items-center justify-center text-xs text-gray-400'>
-                          暂无状态数据
-                        </div>
-                      )}
-                    </div>
-
-                    <div className='mt-3 grid grid-cols-2 gap-2'>
-                      <button
-                        onClick={() =>
-                          window.open('/api/tvbox/jar-diagnostic', '_blank')
-                        }
-                        className='px-2 py-1.5 bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 rounded text-xs font-medium hover:bg-purple-200 dark:hover:bg-purple-900/50 transition-colors text-center'
-                      >
-                        🔬 深度诊断
-                      </button>
-                      <button
-                        onClick={() =>
-                          window.open('/api/tvbox/jar-test', '_blank')
-                        }
-                        className='px-2 py-1.5 bg-teal-100 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 rounded text-xs font-medium hover:bg-teal-200 dark:hover:bg-teal-900/50 transition-colors text-center'
-                      >
-                        ⚡ 快速测试
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </CollapsibleTab>
-
-            {/* 弹幕配置标签 */}
-            <CollapsibleTab
-              title='弹幕配置'
-              icon={
-                <MessageSquareText
-                  size={20}
-                  className='text-gray-600 dark:text-gray-400'
-                />
-              }
-              isExpanded={expandedTabs.danmuConfig}
-              onToggle={() => toggleTab('danmuConfig')}
-            >
-              <DanmuConfigComponent
-                config={config}
-                refreshConfig={refreshConfigAfterMutation}
-              />
-            </CollapsibleTab>
-
-            <CollapsibleTab
-              title='PanSou 配置'
-              icon={
-                <Cloud size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.pansouConfig}
-              onToggle={() => toggleTab('pansouConfig')}
-            >
-              <PanSouConfigPanel
-                config={config}
-                refreshConfig={refreshConfigAfterMutation}
-              />
-            </CollapsibleTab>
-
-            <CollapsibleTab
-              title='私人影库配置'
-              icon={
-                <Video size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.privateLibraryConfig}
-              onToggle={() => toggleTab('privateLibraryConfig')}
-            >
-              <PrivateLibraryConfigPanel
-                config={config}
-                refreshConfig={refreshConfigAfterMutation}
               />
             </CollapsibleTab>
 

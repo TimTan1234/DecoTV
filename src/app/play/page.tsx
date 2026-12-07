@@ -4,7 +4,7 @@
 
 // NOTE: 这些重型库通过页面级代码分割自动懒加载（play 页面独立 chunk）
 import Hls from 'hls.js';
-import { Bell, Download, Heart, LoaderCircle } from 'lucide-react';
+import { Heart, LoaderCircle } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -17,7 +17,6 @@ import {
   useState,
 } from 'react';
 
-import { createBangumiSubscriptionId } from '@/lib/bangumi-subscription';
 import {
   deleteFavorite,
   deletePlayRecord,
@@ -31,10 +30,14 @@ import {
   saveSkipConfig,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
-import { normalizeDownloadSource } from '@/lib/download-url';
 import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { selectImmediatePlaybackUrl } from '@/lib/player/playback-source';
+import {
+  clearSourceFailure,
+  recordSourceFailure,
+  sortSourcesWithCooldown,
+} from '@/lib/player/source-cooldown';
 import {
   comparePlaybackMetrics,
   hasMeasuredMediaThroughput,
@@ -49,13 +52,8 @@ import {
   type VideoSourceTestResult,
 } from '@/lib/utils';
 import { isIOSPlatform, useCast } from '@/hooks/useCast';
-import { useDanmu } from '@/hooks/useDanmu';
 import { type DoubanCelebrity, useDoubanInfo } from '@/hooks/useDoubanInfo';
 
-import type {
-  DanmuManualMatchModalProps,
-  DanmuManualSelection,
-} from '@/components/DanmuManualMatchModal';
 import EpisodeSelector from '@/components/EpisodeSelector';
 import ExternalImage from '@/components/ExternalImage';
 import { MovieMetaInfo } from '@/components/MovieMetaInfo';
@@ -71,14 +69,6 @@ import type {
 import type { SkipConfigPanelProps } from '@/components/SkipConfigPanel';
 import Toast from '@/components/Toast';
 
-import { useBangumiSubscription } from '@/contexts/BangumiSubscriptionContext';
-import { useDownloadManager } from '@/contexts/DownloadManagerContext';
-
-const DanmuManualMatchModal = dynamic<DanmuManualMatchModalProps>(
-  () =>
-    import('../../components/DanmuManualMatchModal').then((mod) => mod.default),
-  { ssr: false },
-);
 const SkipConfigPanel = dynamic<SkipConfigPanelProps>(
   () => import('../../components/SkipConfigPanel').then((mod) => mod.default),
   { ssr: false },
@@ -471,14 +461,6 @@ function buildSourceProbePartial(
 function PlayPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { enqueueDownload, openManager } = useDownloadManager();
-  const {
-    subscriptions: bangumiSubscriptions,
-    isSubscribed,
-    subscribeFromDetail,
-    unsubscribe,
-    openManager: openBangumiManager,
-  } = useBangumiSubscription();
 
   // -----------------------------------------------------------------------------
   // 状态变量（State）
@@ -493,7 +475,6 @@ function PlayPageClient() {
 
   // 收藏状态
   const [favorited, setFavorited] = useState(false);
-  const [bangumiSubscribed, setBangumiSubscribed] = useState(false);
 
   // 跳过片头片尾配置
   const [skipConfig, setSkipConfig] = useState<{
@@ -683,10 +664,6 @@ function PlayPageClient() {
 
   // 跳过片头片尾设置面板状态
   const [isSkipConfigPanelOpen, setIsSkipConfigPanelOpen] = useState(false);
-
-  // 弹幕刷新状态
-  const isDanmuReloadingRef = useRef(false);
-  const [isDanmuReloading, setIsDanmuReloading] = useState(false);
 
   // Toast 通知状态
   const [toast, setToast] = useState<{
@@ -981,90 +958,6 @@ function PlayPageClient() {
   // Wake Lock 相关
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
 
-  const [isDanmuManualModalOpen, setIsDanmuManualModalOpen] = useState(false);
-  const [manualDanmuOverrides, setManualDanmuOverrides] = useState<
-    Record<string, DanmuManualSelection>
-  >({});
-  const danmuScopeKey = `${videoTmdbId || videoDoubanId || videoTitle}_${videoYear || ''}_${currentEpisodeIndex + 1}`;
-  const activeManualDanmuOverride = manualDanmuOverrides[danmuScopeKey] || null;
-
-  // 弹幕 Hook
-  const {
-    danmuList,
-    loading: danmuLoading,
-    error: danmuError,
-    matchInfo,
-    loadMeta,
-    reload: reloadDanmu,
-  } = useDanmu({
-    doubanId: videoDoubanId || undefined,
-    tmdbId: videoTmdbId || undefined,
-    title: videoTitle,
-    year: videoYear,
-    episode: currentEpisodeIndex + 1,
-    manualOverride: activeManualDanmuOverride,
-  });
-  const danmuCount = danmuList.length;
-  const isDanmuBusy = isDanmuReloading || danmuLoading;
-  const isDanmuError = !danmuLoading && !!danmuError;
-  const isDanmuEmpty = !danmuLoading && !danmuError && danmuCount === 0;
-  const isDanmuManualOverridden = !!activeManualDanmuOverride;
-  const shownEmptyDanmuHintRef = useRef('');
-  const [showDanmuMeta, setShowDanmuMeta] = useState(false);
-  const danmuMetaWrapRef = useRef<HTMLDivElement | null>(null);
-  const danmuMetaToggleRef = useRef<HTMLButtonElement | null>(null);
-  const autoRetryDanmuScopeRef = useRef('');
-  const danmuSourceLabel = matchInfo
-    ? `${matchInfo.animeTitle} · ${matchInfo.episodeTitle}`
-    : activeManualDanmuOverride
-      ? `${activeManualDanmuOverride.animeTitle || '手动匹配'} · ${
-          activeManualDanmuOverride.episodeTitle ||
-          `episodeId:${activeManualDanmuOverride.episodeId}`
-        }`
-      : '未匹配到来源';
-  const danmuMatchLevelLabel = (() => {
-    if (!matchInfo?.matchLevel) return null;
-    const level = matchInfo.matchLevel.toLowerCase();
-    if (level.includes('manual')) {
-      return '手动覆盖';
-    }
-    if (level.includes('tmdb-id')) {
-      return 'TMDB 精确匹配';
-    }
-    if (level.includes('exact') || level.includes('perfect')) {
-      return '精确匹配';
-    }
-    if (
-      level.includes('fuzzy') ||
-      level.includes('fallback') ||
-      level.includes('variant') ||
-      level.includes('partial')
-    ) {
-      return '模糊匹配';
-    }
-    return matchInfo.matchLevel;
-  })();
-  const danmuLoadedAtText = loadMeta.loadedAt
-    ? new Date(loadMeta.loadedAt).toLocaleString('zh-CN', { hour12: false })
-    : '尚未加载';
-  const danmuLoadSourceText = (() => {
-    switch (loadMeta.source) {
-      case 'cache':
-        return '会话缓存';
-      case 'network':
-        return '网络请求';
-      case 'network-retry':
-        return '网络重试';
-      case 'empty':
-        return '空结果';
-      case 'error':
-        return '请求失败';
-      default:
-        return '初始化';
-    }
-  })();
-  const danmuMatchModeText = isDanmuManualOverridden ? '手动覆盖' : '自动匹配';
-
   // 投屏 Hook
   const {
     isAvailable: castAvailable,
@@ -1312,157 +1205,6 @@ function PlayPageClient() {
       void handleAudioTrackSelect(selectedTrack);
     }
   };
-
-  const runReloadDanmu = async (options?: {
-    manualOverride?: DanmuManualSelection | null;
-    successMessage?: string | ((count: number) => string);
-    emptyMessage?: string;
-    errorMessage?: string;
-  }) => {
-    if (isDanmuReloadingRef.current) return;
-
-    isDanmuReloadingRef.current = true;
-    setIsDanmuReloading(true);
-    try {
-      const count = await reloadDanmu({
-        manualOverride: options?.manualOverride,
-      });
-      if (count > 0) {
-        const successMessage =
-          typeof options?.successMessage === 'function'
-            ? options.successMessage(count)
-            : options?.successMessage;
-        showToast(successMessage || `弹幕已刷新，共 ${count} 条`, 'success');
-      } else {
-        showToast(options?.emptyMessage || '当前影片暂无弹幕（0 条）', 'info');
-      }
-    } catch (err) {
-      console.error('[Danmu] Reload failed:', err);
-      showToast(
-        err instanceof Error
-          ? err.message
-          : options?.errorMessage || '刷新弹幕失败',
-        'error',
-      );
-    } finally {
-      isDanmuReloadingRef.current = false;
-      setIsDanmuReloading(false);
-    }
-  };
-
-  const handleReloadDanmu = async () => {
-    await runReloadDanmu();
-  };
-
-  const handleApplyManualDanmuSelection = async (
-    selection: DanmuManualSelection,
-  ) => {
-    setManualDanmuOverrides((prev) => ({
-      ...prev,
-      [danmuScopeKey]: selection,
-    }));
-    setIsDanmuManualModalOpen(false);
-
-    await runReloadDanmu({
-      manualOverride: selection,
-      successMessage: (count) =>
-        `已手动匹配为 ${selection.animeTitle} · ${selection.episodeTitle}（${count} 条）`,
-      emptyMessage: '手动匹配完成，但该集暂无弹幕',
-      errorMessage: '手动匹配弹幕失败',
-    });
-  };
-
-  const handleClearManualDanmuOverride = async () => {
-    if (!activeManualDanmuOverride) {
-      showToast('当前未启用手动匹配', 'info');
-      return;
-    }
-
-    setManualDanmuOverrides((prev) => {
-      const next = { ...prev };
-      delete next[danmuScopeKey];
-      return next;
-    });
-
-    await runReloadDanmu({
-      manualOverride: null,
-      successMessage: '已恢复自动匹配并刷新弹幕',
-      emptyMessage: '已恢复自动匹配，本集暂无弹幕',
-      errorMessage: '恢复自动匹配失败',
-    });
-  };
-
-  useEffect(() => {
-    setShowDanmuMeta(false);
-    autoRetryDanmuScopeRef.current = `pending:${danmuScopeKey}`;
-  }, [danmuScopeKey]);
-
-  useEffect(() => {
-    if (!showDanmuMeta) return;
-
-    const onPointerDown = (event: MouseEvent | TouchEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (danmuMetaWrapRef.current?.contains(target)) return;
-      if (danmuMetaToggleRef.current?.contains(target)) return;
-      setShowDanmuMeta(false);
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setShowDanmuMeta(false);
-      }
-    };
-
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('touchstart', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('touchstart', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [showDanmuMeta]);
-
-  useEffect(() => {
-    if (danmuLoading) return;
-    if (danmuError) return;
-    if (!videoDoubanId && !videoTitle) return;
-    if (danmuCount > 0) return;
-
-    if (autoRetryDanmuScopeRef.current !== `pending:${danmuScopeKey}`) return;
-
-    autoRetryDanmuScopeRef.current = `running:${danmuScopeKey}`;
-    const timer = setTimeout(async () => {
-      if (isDanmuReloadingRef.current) {
-        autoRetryDanmuScopeRef.current = `done:${danmuScopeKey}`;
-        return;
-      }
-      try {
-        const count = await reloadDanmu();
-        if (count > 0) {
-          showToast(`已自动重试并加载 ${count} 条弹幕`, 'success');
-        } else if (shownEmptyDanmuHintRef.current !== danmuScopeKey) {
-          shownEmptyDanmuHintRef.current = danmuScopeKey;
-          showToast('本集暂未加载到弹幕，可点击右上角刷新或手动匹配', 'info');
-        }
-      } catch {
-        // ignore auto retry errors
-      } finally {
-        autoRetryDanmuScopeRef.current = `done:${danmuScopeKey}`;
-      }
-    }, 900);
-
-    return () => clearTimeout(timer);
-  }, [
-    currentEpisodeIndex,
-    danmuCount,
-    danmuError,
-    danmuLoading,
-    danmuScopeKey,
-    reloadDanmu,
-  ]);
 
   // -----------------------------------------------------------------------------
   // 工具函数（Utils）
@@ -2509,6 +2251,9 @@ function PlayPageClient() {
         return false;
       }
       playbackFailureKeysRef.current.add(currentFailureKey);
+      if (reason !== '手动切换播放源') {
+        recordSourceFailure(activeSource);
+      }
 
       const currentDetail = availableSources.find(
         (source) => source.source === activeSource && source.id === activeId,
@@ -2524,16 +2269,18 @@ function PlayPageClient() {
         );
       }
 
-      const candidatePool = availableSources.filter((source) => {
-        if (source.source === activeSource && source.id === activeId) {
-          return false;
-        }
-        if (!source.episodes?.[episodeIndex] && !source.episodes?.[0]) {
-          return false;
-        }
-        const failureKey = `${source.source}-${source.id}-${episodeIndex}`;
-        return !playbackFailureKeysRef.current.has(failureKey);
-      });
+      const candidatePool = sortSourcesWithCooldown(
+        availableSources.filter((source) => {
+          if (source.source === activeSource && source.id === activeId) {
+            return false;
+          }
+          if (!source.episodes?.[episodeIndex] && !source.episodes?.[0]) {
+            return false;
+          }
+          const failureKey = `${source.source}-${source.id}-${episodeIndex}`;
+          return !playbackFailureKeysRef.current.has(failureKey);
+        }),
+      );
 
       const verifiedCandidates = candidatePool
         .filter((source) => {
@@ -2860,15 +2607,6 @@ function PlayPageClient() {
     return unsubscribe;
   }, [currentSource, currentId]);
 
-  useEffect(() => {
-    if (!currentSource || !currentId) {
-      setBangumiSubscribed(false);
-      return;
-    }
-
-    setBangumiSubscribed(isSubscribed(currentSource, currentId));
-  }, [bangumiSubscriptions, currentSource, currentId, isSubscribed]);
-
   // 切换收藏
   const handleToggleFavorite = async () => {
     if (
@@ -2900,83 +2638,6 @@ function PlayPageClient() {
     } catch (err) {
       console.error('切换收藏失败:', err);
     }
-  };
-
-  const handleToggleBangumiSubscription = async () => {
-    if (
-      !videoTitleRef.current ||
-      !detailRef.current ||
-      !currentSourceRef.current ||
-      !currentIdRef.current
-    ) {
-      showToast('当前影片信息不完整，无法追番', 'error');
-      return;
-    }
-
-    const subscriptionId = createBangumiSubscriptionId(
-      currentSourceRef.current,
-      currentIdRef.current,
-    );
-
-    try {
-      if (bangumiSubscribed) {
-        unsubscribe(subscriptionId);
-        setBangumiSubscribed(false);
-        showToast('已取消追番缓存', 'info');
-        return;
-      }
-
-      await subscribeFromDetail({
-        source: currentSourceRef.current,
-        videoId: currentIdRef.current,
-        fallbackTitle: videoTitleRef.current,
-        detail: detailRef.current,
-        searchTitle,
-      });
-      setBangumiSubscribed(true);
-      showToast('已加入追番缓存', 'success');
-    } catch (err) {
-      console.error('切换追番缓存失败:', err);
-      showToast('追番缓存操作失败', 'error');
-    }
-  };
-
-  const enqueueEpisodeDownload = async (channel: 'browser' | 'ffmpeg') => {
-    if (!videoUrl) {
-      showToast('当前播放地址不可下载', 'error');
-      return;
-    }
-
-    const episodeLabel =
-      detail?.episodes_titles?.[currentEpisodeIndex] ||
-      `第${currentEpisodeIndex + 1}集`;
-
-    const { sourceUrl, referer, origin } = normalizeDownloadSource(videoUrl);
-
-    try {
-      await enqueueDownload({
-        title: `${videoTitle || detail?.title || '视频'} ${episodeLabel}`,
-        sourceUrl,
-        channel,
-        referer,
-        origin,
-        ua: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
-      });
-      showToast('已加入下载队列', 'success');
-    } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : '加入下载任务失败',
-        'error',
-      );
-    }
-  };
-
-  const handleDownloadCurrentEpisode = async () => {
-    await enqueueEpisodeDownload('browser');
-  };
-
-  const handleFfmpegDownloadCurrentEpisode = async () => {
-    await enqueueEpisodeDownload('ffmpeg');
   };
 
   // ---------------------------------------------------------------------------
@@ -3028,6 +2689,9 @@ function PlayPageClient() {
   const handlePlayerPlaying = () => {
     markPlaybackVisible();
     startPlaybackVisualWatchdog();
+    if (currentSourceRef.current) {
+      clearSourceFailure(currentSourceRef.current);
+    }
   };
 
   // 视频可播放时恢复播放进度更可靠
@@ -3093,10 +2757,26 @@ function PlayPageClient() {
     }
   };
 
+  const preloadedNextEpisodeUrlRef = useRef('');
+
   const handlePlayerTimeUpdate = (currentTime: number, duration: number) => {
     const player = playerRef.current;
     if (!player) return;
     const now = Date.now();
+
+    // 播放到片尾前 90 秒时，后台预热下一集 m3u8（建连 + 服务端去广告预热）
+    if (duration > 0 && duration - currentTime <= 90) {
+      const nextIndex = currentEpisodeIndexRef.current + 1;
+      const nextUrl = detailRef.current?.episodes?.[nextIndex];
+      if (
+        nextUrl &&
+        nextUrl !== preloadedNextEpisodeUrlRef.current &&
+        isLikelyHlsUrl(nextUrl)
+      ) {
+        preloadedNextEpisodeUrlRef.current = nextUrl;
+        void fetch(nextUrl, { method: 'GET' }).catch(() => {});
+      }
+    }
 
     // 跳过片头片尾，检查频率限制为 1.5 秒一次
     const skip = skipConfigRef.current;
@@ -3849,7 +3529,6 @@ function PlayPageClient() {
                       `第 ${currentEpisodeIndex + 2} 集`
                     }
                     onNext={handleNextEpisode}
-                    danmaku={danmuList}
                     episodes={
                       totalEpisodes > 1
                         ? {
@@ -3903,210 +3582,6 @@ function PlayPageClient() {
                 ) : (
                   <div className='bg-black w-full h-full rounded-xl' />
                 )}
-
-                <div
-                  ref={danmuMetaWrapRef}
-                  className='absolute top-3 right-3 z-40 flex items-end gap-2'
-                >
-                  <div className='flex max-w-[80vw] items-center gap-2 rounded-full border border-white/20 bg-black/75 px-3 py-1.5 text-white shadow-lg md:max-w-90'>
-                    <div className='min-w-0'>
-                      <button
-                        ref={danmuMetaToggleRef}
-                        type='button'
-                        onClick={() => setShowDanmuMeta((prev) => !prev)}
-                        className={`inline-flex items-center gap-1.5 text-xs font-medium ${
-                          isDanmuError
-                            ? 'text-red-200'
-                            : isDanmuEmpty
-                              ? 'text-amber-200'
-                              : 'text-white/90'
-                        } transition-colors hover:text-white`}
-                        title='查看弹幕加载详情'
-                      >
-                        <span
-                          className={`inline-block h-2 w-2 rounded-full ${
-                            isDanmuError
-                              ? 'bg-red-400'
-                              : isDanmuEmpty
-                                ? 'bg-amber-300 animate-pulse'
-                                : 'bg-cyan-400'
-                          }`}
-                        />
-                        {danmuLoading && danmuCount === 0
-                          ? '弹幕加载中...'
-                          : isDanmuError
-                            ? '弹幕加载失败'
-                            : `弹幕 ${danmuCount} 条`}
-                      </button>
-                      {!danmuLoading &&
-                        (matchInfo || activeManualDanmuOverride) && (
-                          <p
-                            className='mt-0.5 truncate text-[11px] text-white/70'
-                            title={`匹配：${danmuSourceLabel}`}
-                          >
-                            匹配：{danmuSourceLabel}
-                            {danmuMatchLevelLabel && (
-                              <span className='ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px] text-white/85'>
-                                {danmuMatchLevelLabel}
-                              </span>
-                            )}
-                          </p>
-                        )}
-                    </div>
-                    <button
-                      type='button'
-                      onClick={handleReloadDanmu}
-                      disabled={isDanmuBusy}
-                      className='inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/10 transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-50'
-                      title='刷新弹幕'
-                      aria-label='刷新弹幕'
-                    >
-                      {isDanmuBusy ? (
-                        <svg
-                          className='h-4 w-4 animate-spin'
-                          viewBox='0 0 24 24'
-                          fill='none'
-                          xmlns='http://www.w3.org/2000/svg'
-                        >
-                          <circle
-                            cx='12'
-                            cy='12'
-                            r='9'
-                            stroke='currentColor'
-                            strokeWidth='2'
-                            strokeOpacity='0.35'
-                          />
-                          <path
-                            d='M21 12a9 9 0 0 0-9-9'
-                            stroke='currentColor'
-                            strokeWidth='2'
-                            strokeLinecap='round'
-                          />
-                        </svg>
-                      ) : (
-                        <svg
-                          className='h-4 w-4'
-                          viewBox='0 0 24 24'
-                          fill='none'
-                          xmlns='http://www.w3.org/2000/svg'
-                        >
-                          <path
-                            d='M20 11a8 8 0 1 0 2.3 5.7'
-                            stroke='currentColor'
-                            strokeWidth='2'
-                            strokeLinecap='round'
-                          />
-                          <path
-                            d='M20 4v7h-7'
-                            stroke='currentColor'
-                            strokeWidth='2'
-                            strokeLinecap='round'
-                            strokeLinejoin='round'
-                          />
-                        </svg>
-                      )}
-                    </button>
-                    <button
-                      type='button'
-                      onClick={() => setIsDanmuManualModalOpen(true)}
-                      className='inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white/90 transition-colors hover:bg-white/20'
-                      title='手动匹配弹幕'
-                      aria-label='手动匹配弹幕'
-                    >
-                      <svg
-                        className='h-3.5 w-3.5'
-                        viewBox='0 0 24 24'
-                        fill='none'
-                        xmlns='http://www.w3.org/2000/svg'
-                      >
-                        <path
-                          d='M10.5 18.5A8 8 0 1 1 16 16l4.5 4.5'
-                          stroke='currentColor'
-                          strokeWidth='2'
-                          strokeLinecap='round'
-                          strokeLinejoin='round'
-                        />
-                      </svg>
-                      手动
-                    </button>
-                    {isDanmuManualOverridden && (
-                      <button
-                        type='button'
-                        onClick={handleClearManualDanmuOverride}
-                        className='inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 transition-colors hover:bg-amber-400/30'
-                        title='恢复自动匹配'
-                        aria-label='恢复自动匹配'
-                      >
-                        恢复自动
-                      </button>
-                    )}
-                  </div>
-
-                  {showDanmuMeta && (
-                    <div className='w-[min(80vw,320px)] rounded-xl border border-white/20 bg-black/85 p-3 text-white shadow-lg'>
-                      <div className='mb-2 flex items-center justify-between gap-2'>
-                        <p className='text-xs font-medium text-white/90'>
-                          弹幕加载详情
-                        </p>
-                        <button
-                          type='button'
-                          onClick={() => setShowDanmuMeta(false)}
-                          className='inline-flex h-5 w-5 items-center justify-center rounded bg-white/10 text-[11px] text-white/80 transition-colors hover:bg-white/20 hover:text-white'
-                          aria-label='关闭弹幕详情'
-                          title='关闭'
-                        >
-                          ×
-                        </button>
-                      </div>
-                      <div className='space-y-1.5 text-[11px] text-white/80'>
-                        <p className='flex items-center justify-between gap-3'>
-                          <span className='text-white/55'>总条数</span>
-                          <span className='font-medium text-white/95'>
-                            {danmuCount}
-                          </span>
-                        </p>
-                        <p className='flex items-start justify-between gap-3'>
-                          <span className='pt-0.5 text-white/55'>来源</span>
-                          <span
-                            className='max-w-45 truncate text-right text-white/90'
-                            title={danmuSourceLabel}
-                          >
-                            {danmuSourceLabel}
-                          </span>
-                        </p>
-                        <p className='flex items-center justify-between gap-3'>
-                          <span className='text-white/55'>匹配模式</span>
-                          <span className='text-white/90'>
-                            {danmuMatchModeText}
-                          </span>
-                        </p>
-                        <p className='flex items-center justify-between gap-3'>
-                          <span className='text-white/55'>匹配级别</span>
-                          <span className='text-white/90'>
-                            {danmuMatchLevelLabel || '未标注'}
-                          </span>
-                        </p>
-                        <p className='flex items-center justify-between gap-3'>
-                          <span className='text-white/55'>数据来源</span>
-                          <span className='text-right text-white/90'>
-                            {danmuLoadSourceText}
-                          </span>
-                        </p>
-                        {danmuError && (
-                          <p className='rounded bg-red-400/15 px-2 py-1.5 text-red-100'>
-                            {danmuError.message}
-                          </p>
-                        )}
-                        <p className='flex items-center justify-between gap-3'>
-                          <span className='text-white/55'>最近加载</span>
-                          <span className='text-right text-white/90'>
-                            {danmuLoadedAtText}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
               </div>
 
               {/* 手机上的选集、换源入口 */}
@@ -4179,50 +3654,6 @@ function PlayPageClient() {
                   </span>
                 )}
               </div>
-              <div className='mb-4 flex flex-wrap items-center gap-2'>
-                <button
-                  type='button'
-                  onClick={handleDownloadCurrentEpisode}
-                  className='inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 py-1.5 text-sm text-emerald-600 transition hover:bg-emerald-500/20 dark:text-emerald-300'
-                >
-                  <Download className='h-4 w-4' />
-                  下载当前集
-                </button>
-                <button
-                  type='button'
-                  onClick={handleFfmpegDownloadCurrentEpisode}
-                  className='inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-sm text-amber-600 transition hover:bg-amber-500/20 dark:text-amber-300'
-                >
-                  <Download className='h-4 w-4' />
-                  FFmpeg 转存下载
-                </button>
-                <button
-                  type='button'
-                  onClick={openManager}
-                  className='inline-flex items-center gap-1.5 rounded-lg border border-gray-300/70 bg-white/40 px-3 py-1.5 text-sm text-slate-700 transition hover:bg-white/70 dark:border-gray-600 dark:bg-gray-800/40 dark:text-gray-200 dark:hover:bg-gray-700/60'
-                >
-                  打开下载管理
-                </button>
-                <button
-                  type='button'
-                  onClick={handleToggleBangumiSubscription}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm transition ${
-                    bangumiSubscribed
-                      ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-700 hover:bg-cyan-500/25 dark:text-cyan-200'
-                      : 'border-sky-400/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-200'
-                  }`}
-                >
-                  <Bell className='h-4 w-4' />
-                  {bangumiSubscribed ? '取消追番缓存' : '追番缓存'}
-                </button>
-                <button
-                  type='button'
-                  onClick={openBangumiManager}
-                  className='inline-flex items-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-500/10 px-3 py-1.5 text-sm text-cyan-700 transition hover:bg-cyan-500/20 dark:border-cyan-500/40 dark:text-cyan-200'
-                >
-                  追番管理
-                </button>
-              </div>
               {/* 剧情简介 */}
               {detail?.desc && (
                 <div
@@ -4293,16 +3724,6 @@ function PlayPageClient() {
           year={videoYear}
           fallbackOverview={detail?.desc}
         />
-
-        {isDanmuManualModalOpen && (
-          <DanmuManualMatchModal
-            isOpen={isDanmuManualModalOpen}
-            defaultKeyword={videoTitle}
-            currentEpisode={currentEpisodeIndex + 1}
-            onClose={() => setIsDanmuManualModalOpen(false)}
-            onApply={handleApplyManualDanmuSelection}
-          />
-        )}
       </div>
 
       <dialog

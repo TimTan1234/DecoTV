@@ -3,6 +3,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveAdultFilter } from '@/lib/adult-filter';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
+import {
+  MAX_SEARCH_SOURCES,
+  selectTopQualitySources,
+} from '@/lib/source-heartbeat';
 
 export const runtime = 'nodejs';
 
@@ -29,9 +33,10 @@ export async function GET(request: NextRequest) {
       globalConfig.SiteConfig.DisableYellowFilter,
     );
 
-    const apiSites = shouldFilterAdult
+    const eligibleSites = shouldFilterAdult
       ? config.filter((site) => !site.is_adult)
       : config;
+    const apiSites = selectTopQualitySources(eligibleSites, MAX_SEARCH_SOURCES);
 
     return NextResponse.json(apiSites, {
       headers: {

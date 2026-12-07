@@ -11,12 +11,7 @@ import {
 
 import type { PlayerHudHandle } from './PlayerOverlays';
 
-export type PlayerPanel =
-  | 'rate'
-  | 'danmaku'
-  | 'settings'
-  | 'audio'
-  | 'episodes';
+export type PlayerPanel = 'rate' | 'settings' | 'audio' | 'episodes';
 
 /** 播放器内部子组件共享的界面状态和动作 */
 export interface PlayerUi {
