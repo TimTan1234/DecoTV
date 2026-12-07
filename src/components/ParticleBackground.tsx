@@ -7,7 +7,9 @@ function shouldUseLiteRender(pathname: string): boolean {
   return (
     pathname.startsWith('/douban') ||
     pathname.startsWith('/search') ||
-    pathname.startsWith('/source-browser')
+    pathname.startsWith('/source-browser') ||
+    pathname.startsWith('/play') ||
+    pathname.startsWith('/live')
   );
 }
 
