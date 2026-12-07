@@ -59,7 +59,9 @@ async function checkVideoSourcesHeartbeat() {
       return;
     }
 
-    const result = await runSourceHeartbeat(config);
+    const result = await runSourceHeartbeat(config, {
+      getLatestConfig: getConfig,
+    });
     await persistAdminConfigMutation(result.config);
     console.log(
       `视频源心跳检测完成: 有效 ${result.summary.valid}/${result.summary.checked}，启用中 ${result.activeValidCount}，自动禁用 ${result.summary.disabledKeys.length}，自动恢复 ${result.summary.enabledKeys.length}`,

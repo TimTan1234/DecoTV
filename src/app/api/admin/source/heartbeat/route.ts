@@ -110,7 +110,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'run') {
-      const result = await runSourceHeartbeat(adminConfig);
+      const result = await runSourceHeartbeat(adminConfig, {
+        getLatestConfig: getConfig,
+      });
       await persistAdminConfigMutation(result.config);
       return NextResponse.json(
         {

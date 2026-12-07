@@ -2,6 +2,7 @@
 
 const {
   buildHeartbeatUrl,
+  countActiveValidSources,
   DEFAULT_PRESET_VIDEO_SOURCES,
   extractFirstM3u8UrlFromVodList,
   isHeartbeatDue,
@@ -74,6 +75,8 @@ describe('source-heartbeat', () => {
           api: 'https://dead.example/api.php/provide/vod',
           from: 'custom',
           disabled: false,
+          // 上一轮已失败一次，本轮再失败才禁用
+          heartbeatFailCount: 1,
         },
         {
           key: 'recovered',
@@ -124,6 +127,8 @@ describe('source-heartbeat', () => {
     expect(byKey.alive.disabled).toBe(false);
     expect(byKey.dead.disabled).toBe(true);
     expect(byKey.dead.disabledByHeartbeat).toBe(true);
+    expect(byKey.dead.heartbeatFailCount).toBe(2);
+    expect(byKey.recovered.heartbeatFailCount).toBe(0);
     expect(byKey.recovered.disabled).toBe(false);
     expect(byKey.recovered.disabledByHeartbeat).toBe(false);
     // 手动禁用的源不被心跳自动重新启用
@@ -172,7 +177,10 @@ describe('source-heartbeat', () => {
   it('extracts first m3u8 URL from vod list and prioritizes higher CDN speed', () => {
     expect(
       extractFirstM3u8UrlFromVodList([
-        { vod_play_url: 'HD$https://v.example.com/a/index.m3u8#BD$https://v.example.com/b.m3u8' },
+        {
+          vod_play_url:
+            'HD$https://v.example.com/a/index.m3u8#BD$https://v.example.com/b.m3u8',
+        },
       ]),
     ).toBe('https://v.example.com/a/index.m3u8');
 
@@ -194,5 +202,138 @@ describe('source-heartbeat', () => {
       'slower_api_fast_cdn',
       'fast_api_slow_cdn',
     ]);
+  });
+
+  const failingProbe = async (source) => ({
+    key: source.key,
+    name: source.name,
+    valid: source.key !== 'flaky',
+    status: source.key !== 'flaky' ? 'valid' : 'invalid',
+    message: source.key !== 'flaky' ? '正常' : '请求超时',
+  });
+
+  it('needs consecutive failures before disabling and resets the count on success', async () => {
+    const config = {
+      SourceHeartbeatConfig: { enabled: true, minValidSources: 1 },
+      SourceConfig: [
+        {
+          key: 'flaky',
+          name: 'Flaky',
+          api: 'https://f.example/api',
+          from: 'custom',
+          disabled: false,
+        },
+      ],
+    };
+
+    await runSourceHeartbeat(config, { probeFn: failingProbe });
+    expect(config.SourceConfig[0].disabled).toBe(false);
+    expect(config.SourceConfig[0].heartbeatFailCount).toBe(1);
+    // 失败一次：仍启用，但不计入有效源，提前触发告警
+    expect(countActiveValidSources(config.SourceConfig)).toBe(0);
+
+    const okProbe = async (source) => ({
+      key: source.key,
+      name: source.name,
+      valid: true,
+      status: 'valid',
+      message: '正常',
+    });
+    await runSourceHeartbeat(config, { probeFn: okProbe });
+    expect(config.SourceConfig[0].heartbeatFailCount).toBe(0);
+
+    await runSourceHeartbeat(config, { probeFn: failingProbe });
+    expect(config.SourceConfig[0].disabled).toBe(false);
+    const second = await runSourceHeartbeat(config, { probeFn: failingProbe });
+    expect(config.SourceConfig[0].disabled).toBe(true);
+    expect(second.summary.disabledKeys).toEqual(['flaky']);
+  });
+
+  it('counts unchecked and skipped sources as valid but not failing or disabled ones', () => {
+    expect(
+      countActiveValidSources([
+        { disabled: false },
+        { disabled: false, lastHeartbeatStatus: 'valid' },
+        { disabled: false, lastHeartbeatStatus: 'invalid' },
+        { disabled: true, lastHeartbeatStatus: 'valid' },
+      ]),
+    ).toBe(2);
+  });
+
+  it('writes results into the latest config without overwriting edits made during the run', async () => {
+    const snapshot = {
+      SourceHeartbeatConfig: { enabled: true, minValidSources: 1 },
+      SourceConfig: [
+        {
+          key: 'a',
+          name: 'A',
+          api: 'https://a.example/api',
+          from: 'custom',
+          disabled: false,
+        },
+        {
+          key: 'flaky',
+          name: 'Flaky',
+          api: 'https://f.example/api',
+          from: 'custom',
+          disabled: false,
+          heartbeatFailCount: 1,
+        },
+        {
+          key: 'gone',
+          name: 'Gone',
+          api: 'https://g.example/api',
+          from: 'custom',
+          disabled: false,
+        },
+      ],
+    };
+    // 检测期间管理员：改了 a 的名字、手动禁用了 flaky、删除了 gone、新增了 new
+    const latest = {
+      SiteConfig: { SiteName: 'edited' },
+      SourceHeartbeatConfig: { enabled: true, minValidSources: 1 },
+      SourceConfig: [
+        {
+          key: 'a',
+          name: 'A renamed',
+          api: 'https://a.example/api',
+          from: 'custom',
+          disabled: false,
+        },
+        {
+          key: 'flaky',
+          name: 'Flaky',
+          api: 'https://f.example/api',
+          from: 'custom',
+          disabled: true,
+        },
+        {
+          key: 'new',
+          name: 'New',
+          api: 'https://n.example/api',
+          from: 'custom',
+          disabled: false,
+        },
+      ],
+    };
+
+    const result = await runSourceHeartbeat(snapshot, {
+      probeFn: failingProbe,
+      getLatestConfig: async () => latest,
+    });
+
+    expect(result.config).toBe(latest);
+    const byKey = Object.fromEntries(
+      latest.SourceConfig.map((s) => [s.key, s]),
+    );
+    expect(latest.SiteConfig.SiteName).toBe('edited');
+    expect(byKey.a.name).toBe('A renamed');
+    expect(byKey.a.lastHeartbeatStatus).toBe('valid');
+    // 手动禁用的不被心跳改写
+    expect(byKey.flaky.disabledByHeartbeat).toBeUndefined();
+    expect(byKey.flaky.lastHeartbeatStatus).toBeUndefined();
+    expect(byKey.new.lastHeartbeatStatus).toBeUndefined();
+    expect(byKey.gone).toBeUndefined();
+    expect(snapshot.SourceConfig[0].lastHeartbeatStatus).toBeUndefined();
   });
 });

@@ -28,7 +28,6 @@ export interface SourceHeartbeatRunResult {
 export type SourceProbeFn = (
   source: VideoSourceEntry,
   timeoutMs: number,
-  minSpeedMbps?: number,
 ) => Promise<SourceHeartbeatProbeResult>;
 
 const DEFAULT_HEARTBEAT_HEADERS: Record<string, string> = {
@@ -44,13 +43,15 @@ export const MAX_SEARCH_SOURCES = Math.max(
   Number(process.env.MAX_SEARCH_SOURCES) || 10,
 );
 
-export const DEFAULT_MIN_SPEED_MBPS = (() => {
-  const raw = Number(process.env.SOURCE_HEARTBEAT_MIN_MBPS);
-  return Number.isFinite(raw) && raw >= 0 ? raw : 1.5;
-})();
+/**
+ * 连续失败多少次才自动禁用。采集站经常短暂抽风，失败一次就禁用会误杀。
+ * 成功一次即清零并恢复。
+ */
+export const DISABLE_AFTER_FAILURES = 2;
 
-const CDN_SAMPLE_TARGET_BYTES = 256 * 1024;
-const CDN_SAMPLE_MAX_BYTES = 512 * 1024;
+// 测速样本：太小会被建连和 TCP 慢启动主导，测出的速度系统性偏低
+const CDN_SAMPLE_TARGET_BYTES = 1024 * 1024;
+const CDN_SAMPLE_MAX_BYTES = 2 * 1024 * 1024;
 
 export interface QualityRankableSource {
   key: string;
@@ -214,7 +215,6 @@ export function getDefaultSourceHeartbeatConfig(): SourceHeartbeatConfig {
     intervalMinutes: 60,
     minValidSources: 3,
     timeoutMs: 8000,
-    minSpeedMbps: DEFAULT_MIN_SPEED_MBPS,
   };
 }
 
@@ -229,7 +229,6 @@ export function normalizeSourceHeartbeatConfig(
   const intervalMinutes = Number(raw.intervalMinutes);
   const minValidSources = Number(raw.minValidSources);
   const timeoutMs = Number(raw.timeoutMs);
-  const minSpeedMbps = Number(raw.minSpeedMbps);
 
   const normalized: SourceHeartbeatConfig = {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
@@ -245,10 +244,6 @@ export function normalizeSourceHeartbeatConfig(
       Number.isFinite(timeoutMs) && timeoutMs >= 2000
         ? Math.min(30000, Math.round(timeoutMs))
         : defaults.timeoutMs,
-    minSpeedMbps:
-      Number.isFinite(minSpeedMbps) && minSpeedMbps >= 0
-        ? Math.min(50, Math.round(minSpeedMbps * 10) / 10)
-        : defaults.minSpeedMbps,
   };
 
   if (typeof raw.lastRunAt === 'string' && raw.lastRunAt) {
@@ -294,13 +289,18 @@ export function extractFirstM3u8UrlFromVodList(list: unknown[]): string | null {
   for (const item of list.slice(0, 5)) {
     const playUrl = (item as { vod_play_url?: unknown })?.vod_play_url;
     if (typeof playUrl !== 'string' || !playUrl) continue;
-    const match = playUrl.match(/https?:\/\/[^#$'"\s]+?\.m3u8(?:\?[^#$'"\s]*)?/i);
+    const match = playUrl.match(
+      /https?:\/\/[^#$'"\s]+?\.m3u8(?:\?[^#$'"\s]*)?/i,
+    );
     if (match?.[0]) return match[0];
   }
   return null;
 }
 
-/** 抽测 m3u8 首个媒体分片前 256KB 的真实下载吞吐量（Mbps） */
+/**
+ * 抽测 m3u8 首个媒体分片前 1MB 的下载吞吐量（Mbps）。
+ * 测的是「服务器 → 视频 CDN」的速度，只用于排序，不用于判定失效。
+ */
 async function probeM3u8Throughput(
   m3u8Url: string,
   timeoutMs: number,
@@ -310,6 +310,13 @@ async function probeM3u8Throughput(
   const mediaHeaders = {
     'User-Agent': DEFAULT_HEARTBEAT_HEADERS['User-Agent'],
     Accept: '*/*',
+  };
+  // 放在 try 外：分片已开始传输后超时，按已收到的数据算速度，不判失效
+  let segStart = 0;
+  let bytesRead = 0;
+  const measuredSpeed = () => {
+    const elapsedSec = Math.max(0.05, (Date.now() - segStart) / 1000);
+    return Math.round(((bytesRead * 8) / 1_000_000 / elapsedSec) * 100) / 100;
   };
 
   try {
@@ -354,7 +361,6 @@ async function probeM3u8Throughput(
     }
 
     const segUrl = new URL(firstSegLine, playlistUrl).toString();
-    const segStart = Date.now();
     const segResp = await fetch(segUrl, {
       cache: 'no-store',
       headers: {
@@ -366,8 +372,9 @@ async function probeM3u8Throughput(
     if (!segResp.ok) {
       return { ok: false, message: `分片 HTTP ${segResp.status}` };
     }
+    // 从收到响应头开始计时，排除 DNS、建连和首字节等待，只算传输速度
+    segStart = Date.now();
 
-    let bytesRead = 0;
     if (segResp.body && typeof segResp.body.getReader === 'function') {
       const reader = segResp.body.getReader();
       try {
@@ -385,11 +392,11 @@ async function probeM3u8Throughput(
       bytesRead = buf.byteLength;
     }
 
-    const elapsedSec = Math.max(0.05, (Date.now() - segStart) / 1000);
-    const speedMbps =
-      Math.round(((bytesRead * 8) / 1_000_000 / elapsedSec) * 100) / 100;
-    return { ok: true, speedMbps };
+    return { ok: true, speedMbps: measuredSpeed() };
   } catch (error) {
+    if (segStart && bytesRead > 0) {
+      return { ok: true, speedMbps: measuredSpeed() };
+    }
     const err = error as { name?: string; code?: number; message?: string };
     const isAbort =
       err?.name === 'AbortError' ||
@@ -397,7 +404,9 @@ async function probeM3u8Throughput(
       Boolean(err?.message?.includes('aborted'));
     return {
       ok: false,
-      message: isAbort ? '视频 CDN 测速超时' : err?.message || '视频 CDN 不可达',
+      message: isAbort
+        ? '视频 CDN 测速超时'
+        : err?.message || '视频 CDN 不可达',
     };
   } finally {
     clearTimeout(timer);
@@ -407,7 +416,6 @@ async function probeM3u8Throughput(
 export async function probeVideoSource(
   source: VideoSourceEntry,
   timeoutMs = 8000,
-  minSpeedMbps = DEFAULT_MIN_SPEED_MBPS,
 ): Promise<SourceHeartbeatProbeResult> {
   if (!isHttpSourceApi(source.api)) {
     return {
@@ -481,7 +489,7 @@ export async function probeVideoSource(
     }
 
     const sampleM3u8 = extractFirstM3u8UrlFromVodList(data.list);
-    if (sampleM3u8 && minSpeedMbps > 0) {
+    if (sampleM3u8) {
       const cdn = await probeM3u8Throughput(
         sampleM3u8,
         Math.max(timeoutMs, 8000),
@@ -494,17 +502,6 @@ export async function probeVideoSource(
           status: 'invalid',
           message: cdn.message || '视频 CDN 不可用',
           latencyMs,
-        };
-      }
-      if (typeof cdn.speedMbps === 'number' && cdn.speedMbps < minSpeedMbps) {
-        return {
-          key: source.key,
-          name: source.name,
-          valid: false,
-          status: 'invalid',
-          message: `视频 CDN 过慢 (${cdn.speedMbps} Mbps < ${minSpeedMbps} Mbps)`,
-          latencyMs,
-          speedMbps: cdn.speedMbps,
         };
       }
       return {
@@ -564,33 +561,92 @@ async function runWithConcurrency<T>(
 }
 
 /**
- * 对视频源执行一轮心跳测活：
- * - 失效源自动禁用并标记 disabledByHeartbeat = true
- * - 仅对被心跳自动禁用的源，在恢复有效时自动重新启用（不覆盖管理员手动禁用）
- * - 统计有效源数量并在低于 minValidSources 时标记 lowSourceWarning
+ * 启用中且最近一次心跳不是失效的源数量。
+ * 未检测过的新源和跳过检测的非 HTTP 源视为有效；
+ * 已失败但还没达到禁用次数的源不计入，以便提前告警。
  */
-export async function runSourceHeartbeat(
+export function countActiveValidSources(
+  sources: Pick<VideoSourceEntry, 'disabled' | 'lastHeartbeatStatus'>[],
+): number {
+  return sources.filter(
+    (source) => !source.disabled && source.lastHeartbeatStatus !== 'invalid',
+  ).length;
+}
+
+// 同一进程内只允许一轮持久化心跳同时进行（定时任务与后台手动触发可能撞车）
+let inflightPersistedRun: Promise<SourceHeartbeatRunResult> | null = null;
+
+/**
+ * 对视频源执行一轮心跳测活：
+ * - 连续失败 DISABLE_AFTER_FAILURES 次才自动禁用，并标记 disabledByHeartbeat = true
+ * - 成功一次即清零失败计数；被心跳自动禁用的源随之重新启用（不覆盖管理员手动禁用）
+ * - 有效源数量低于 minValidSources 时标记 lowSourceWarning
+ *
+ * 传入 getLatestConfig 时，测完后重新读取最新配置，只把心跳字段写进去，
+ * 避免覆盖管理员在检测期间所做的修改。
+ */
+export function runSourceHeartbeat(
   config: AdminConfig,
   options: {
     probeFn?: SourceProbeFn;
     concurrency?: number;
     now?: Date;
+    getLatestConfig?: () => Promise<AdminConfig>;
   } = {},
 ): Promise<SourceHeartbeatRunResult> {
-  const heartbeatConfig = normalizeSourceHeartbeatConfig(
-    config.SourceHeartbeatConfig,
-  );
-  const sources = Array.isArray(config.SourceConfig) ? config.SourceConfig : [];
+  if (!options.getLatestConfig) {
+    return executeSourceHeartbeat(config, options);
+  }
+  if (!inflightPersistedRun) {
+    inflightPersistedRun = executeSourceHeartbeat(config, options).finally(
+      () => {
+        inflightPersistedRun = null;
+      },
+    );
+  }
+  return inflightPersistedRun;
+}
+
+async function executeSourceHeartbeat(
+  config: AdminConfig,
+  options: {
+    probeFn?: SourceProbeFn;
+    concurrency?: number;
+    now?: Date;
+    getLatestConfig?: () => Promise<AdminConfig>;
+  },
+): Promise<SourceHeartbeatRunResult> {
   const probeFn = options.probeFn || probeVideoSource;
   const concurrency = options.concurrency || HEARTBEAT_CONCURRENCY;
   const nowIso = (options.now || new Date()).toISOString();
 
+  const isEligible = (source: VideoSourceEntry) =>
+    !source.disabled || source.disabledByHeartbeat === true;
+
   // 仅检测：当前启用的源，或由心跳自动禁用的源；管理员手动禁用的源保持不动
-  const targets = sources.filter(
-    (source) => !source.disabled || source.disabledByHeartbeat === true,
+  const snapshotSources = Array.isArray(config.SourceConfig)
+    ? config.SourceConfig
+    : [];
+  const snapshotHeartbeatConfig = normalizeSourceHeartbeatConfig(
+    config.SourceHeartbeatConfig,
   );
+  const targets = snapshotSources.filter(isEligible);
 
   const results: SourceHeartbeatProbeResult[] = [];
+  await runWithConcurrency(targets, concurrency, async (source) => {
+    results.push(await probeFn(source, snapshotHeartbeatConfig.timeoutMs));
+  });
+
+  // 写回目标：最新配置（若提供），否则就是传入的配置
+  const target = options.getLatestConfig
+    ? await options.getLatestConfig()
+    : config;
+  const heartbeatConfig = normalizeSourceHeartbeatConfig(
+    target.SourceHeartbeatConfig,
+  );
+  const sources = Array.isArray(target.SourceConfig) ? target.SourceConfig : [];
+  const byKey = new Map(sources.map((source) => [source.key, source]));
+
   let checked = 0;
   let skipped = 0;
   let validCount = 0;
@@ -598,20 +654,19 @@ export async function runSourceHeartbeat(
   const disabledKeys: string[] = [];
   const enabledKeys: string[] = [];
 
-  await runWithConcurrency(targets, concurrency, async (source) => {
-    const result = await probeFn(
-      source,
-      heartbeatConfig.timeoutMs,
-      heartbeatConfig.minSpeedMbps,
-    );
-    results.push(result);
-
+  for (const result of results) {
     if (result.skipped) {
       skipped += 1;
-      return;
+      continue;
     }
-
     checked += 1;
+    if (result.valid) validCount += 1;
+    else invalidCount += 1;
+
+    const source = byKey.get(result.key);
+    // 检测期间被删除，或被管理员手动禁用的源不再改动
+    if (!source || !isEligible(source)) continue;
+
     source.lastHeartbeatAt = nowIso;
     source.lastHeartbeatStatus = result.valid ? 'valid' : 'invalid';
     source.lastHeartbeatMessage = result.message;
@@ -625,23 +680,26 @@ export async function runSourceHeartbeat(
         : undefined;
 
     if (result.valid) {
-      validCount += 1;
+      source.heartbeatFailCount = 0;
       if (source.disabled && source.disabledByHeartbeat) {
         source.disabled = false;
         source.disabledByHeartbeat = false;
         enabledKeys.push(source.key);
       }
     } else {
-      invalidCount += 1;
-      if (!source.disabled) {
+      source.heartbeatFailCount = (source.heartbeatFailCount || 0) + 1;
+      if (
+        !source.disabled &&
+        source.heartbeatFailCount >= DISABLE_AFTER_FAILURES
+      ) {
         source.disabled = true;
         source.disabledByHeartbeat = true;
         disabledKeys.push(source.key);
       }
     }
-  });
+  }
 
-  const activeValidCount = sources.filter((source) => !source.disabled).length;
+  const activeValidCount = countActiveValidSources(sources);
   const lowSourceWarning = activeValidCount < heartbeatConfig.minValidSources;
 
   const summary: SourceHeartbeatSummary = {
@@ -656,14 +714,14 @@ export async function runSourceHeartbeat(
     lowSourceWarning,
   };
 
-  config.SourceHeartbeatConfig = {
+  target.SourceHeartbeatConfig = {
     ...heartbeatConfig,
     lastRunAt: nowIso,
     lastSummary: summary,
   };
 
   return {
-    config,
+    config: target,
     summary,
     results,
     activeValidCount,

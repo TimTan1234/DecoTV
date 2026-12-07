@@ -60,6 +60,7 @@ import {
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 import {
   cloneDefaultPresetVideoSources,
+  countActiveValidSources,
   isHeartbeatDue,
   normalizeSourceHeartbeatConfig,
 } from '@/lib/source-heartbeat';
@@ -378,6 +379,7 @@ interface DataSource {
   lastHeartbeatAt?: string;
   lastHeartbeatStatus?: 'valid' | 'invalid';
   lastHeartbeatMessage?: string;
+  heartbeatFailCount?: number;
   is_adult?: boolean; // 标记是否为成人资源
   disable_ad_filter?: boolean; // 该源不走 m3u8 广告过滤代理
   from: 'config' | 'custom';
@@ -3422,9 +3424,7 @@ const VideoSourceConfig = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'run',
-            ...(storageMode === 'local'
-              ? { sources, heartbeatConfig }
-              : {}),
+            ...(storageMode === 'local' ? { sources, heartbeatConfig } : {}),
           }),
         });
         const data = await resp.json();
@@ -3855,11 +3855,15 @@ const VideoSourceConfig = ({
             title={
               source.disabled && source.disabledByHeartbeat
                 ? `由心跳自动禁用：${source.lastHeartbeatMessage || '接口失效'}`
-                : undefined
+                : !source.disabled && source.lastHeartbeatStatus === 'invalid'
+                  ? `心跳失败 ${source.heartbeatFailCount || 1} 次，再失败将自动禁用：${source.lastHeartbeatMessage || '接口失效'}`
+                  : undefined
             }
           >
             {!source.disabled
-              ? '启用中'
+              ? source.lastHeartbeatStatus === 'invalid'
+                ? '启用中 · 异常'
+                : '启用中'
               : source.disabledByHeartbeat
                 ? '心跳禁用'
                 : '已禁用'}
@@ -6674,7 +6678,7 @@ function AdminPageClient() {
 
   // 有效视频源数量偏低检测（进入后台时弹出一次警告 + 顶部常驻横幅）
   const activeVideoSourceCount = useMemo(
-    () => (config?.SourceConfig || []).filter((s) => !s.disabled).length,
+    () => countActiveValidSources(config?.SourceConfig || []),
     [config?.SourceConfig],
   );
   const minValidVideoSources =
@@ -6691,7 +6695,7 @@ function AdminPageClient() {
       showAlert({
         type: 'warning',
         title: '⚠️ 有效视频源数量偏低',
-        message: `当前仅剩 ${activeVideoSourceCount} 个启用中的视频源（低于告警阈值 ${minValidVideoSources} 个）。建议在「视频源配置」中运行心跳检测、导入预设源或补充新的可用视频源。`,
+        message: `当前仅剩 ${activeVideoSourceCount} 个有效视频源（低于告警阈值 ${minValidVideoSources} 个）。建议在「视频源配置」中运行心跳检测、导入预设源或补充新的可用视频源。`,
       });
     } else if (!isLowValidSources) {
       lowSourceAlertShownRef.current = false;
