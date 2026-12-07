@@ -8,13 +8,12 @@ import './globals.css';
 import { getAuthMode, isPublicAdminAllowed } from '@/lib/auth-mode';
 import { getConfig } from '@/lib/config';
 
-import { BangumiSubscriptionProvider } from '@/contexts/BangumiSubscriptionContext';
-import { DownloadManagerProvider } from '@/contexts/DownloadManagerContext';
 import { GlobalCacheProvider } from '@/contexts/GlobalCacheContext';
 
 import { GlobalErrorIndicator } from '../components/GlobalErrorIndicator';
 import NavbarGate from '../components/NavbarGate';
 import ParticleBackground from '../components/ParticleBackground';
+import ServiceWorkerRegister from '../components/ServiceWorkerRegister';
 import { SiteProvider } from '../components/SiteProvider';
 import { ThemeProvider } from '../components/ThemeProvider';
 import TopNavbar from '../components/TopNavbar';
@@ -35,11 +34,20 @@ export async function generateMetadata(): Promise<Metadata> {
     title: siteName,
     description: '影视聚合',
     manifest: '/manifest.json',
+    appleWebApp: {
+      capable: true,
+      title: siteName,
+      statusBarStyle: 'black',
+    },
   };
 }
 
 export const viewport: Viewport = {
   viewportFit: 'cover',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
+    { media: '(prefers-color-scheme: dark)', color: '#000000' },
+  ],
 };
 
 export default async function RootLayout({
@@ -66,7 +74,6 @@ export default async function RootLayout({
     process.env.NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE === 'pagination'
       ? 'pagination'
       : 'infinite';
-  let privateLibraryEnabled = false;
   let customCategories = [] as {
     name: string;
     type: 'movie' | 'tv';
@@ -94,9 +101,6 @@ export default async function RootLayout({
       config.SiteConfig.SearchResultLoadMode === 'pagination'
         ? 'pagination'
         : 'infinite';
-    privateLibraryEnabled = Boolean(
-      config.PrivateLibraryConfig?.connectors?.some((item) => item.enabled),
-    );
   }
 
   // 将运行时配置注入到全局 window 对象，供客户端在运行时读取
@@ -110,7 +114,6 @@ export default async function RootLayout({
     CUSTOM_CATEGORIES: customCategories,
     FLUID_SEARCH: fluidSearch,
     SEARCH_RESULT_LOAD_MODE: searchResultLoadMode,
-    PRIVATE_LIBRARY_ENABLED: privateLibraryEnabled,
     AUTH_MODE: getAuthMode(),
     PUBLIC_ALLOW_ADMIN: isPublicAdminAllowed(),
   };
@@ -152,20 +155,17 @@ export default async function RootLayout({
             enableSystem
             disableTransitionOnChange
           >
-            <DownloadManagerProvider>
-              <BangumiSubscriptionProvider>
-                <SiteProvider siteName={siteName} announcement={announcement}>
-                  <ParticleBackground />
-                  <NavbarGate>
-                    <Suspense fallback={null}>
-                      <TopNavbar />
-                    </Suspense>
-                  </NavbarGate>
-                  {children}
-                  <GlobalErrorIndicator />
-                </SiteProvider>
-              </BangumiSubscriptionProvider>
-            </DownloadManagerProvider>
+            <SiteProvider siteName={siteName} announcement={announcement}>
+              <ParticleBackground />
+              <ServiceWorkerRegister />
+              <NavbarGate>
+                <Suspense fallback={null}>
+                  <TopNavbar />
+                </Suspense>
+              </NavbarGate>
+              {children}
+              <GlobalErrorIndicator />
+            </SiteProvider>
           </ThemeProvider>
         </GlobalCacheProvider>
       </body>

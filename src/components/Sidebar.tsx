@@ -1,17 +1,6 @@
 'use client';
 
-import {
-  Cat,
-  Clover,
-  Film,
-  Home,
-  Library,
-  Menu,
-  Radio,
-  Search,
-  Star,
-  Tv,
-} from 'lucide-react';
+import { Cat, Clover, Film, Home, Menu, Search, Star, Tv } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -163,11 +152,6 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
       label: '综艺',
       href: '/douban?type=show',
     },
-    {
-      icon: Radio,
-      label: '直播',
-      href: '/live',
-    },
   ]);
 
   useEffect(() => {
@@ -184,23 +168,6 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
           href: '/douban?type=custom',
         },
       ]);
-    }
-
-    if (runtimeConfig?.PRIVATE_LIBRARY_ENABLED) {
-      setMenuItems((prevItems) => {
-        if (prevItems.some((item) => item.href === '/my-library')) {
-          return prevItems;
-        }
-
-        return [
-          ...prevItems,
-          {
-            icon: Library,
-            label: '我的影库',
-            href: '/my-library',
-          },
-        ];
-      });
     }
   }, []);
 

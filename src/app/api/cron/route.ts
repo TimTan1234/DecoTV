@@ -6,7 +6,11 @@ import { persistAdminConfigMutation } from '@/lib/admin-config-mutation';
 import { getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
-import { refreshLiveChannels } from '@/lib/live';
+import {
+  isHeartbeatDue,
+  normalizeSourceHeartbeatConfig,
+  runSourceHeartbeat,
+} from '@/lib/source-heartbeat';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -40,33 +44,34 @@ export async function GET(request: NextRequest) {
 
 async function cronJob() {
   await refreshConfig();
-  await refreshAllLiveChannels();
+  await checkVideoSourcesHeartbeat();
   await refreshRecordAndFavorites();
 }
 
-async function refreshAllLiveChannels() {
-  const config = await getConfig();
+async function checkVideoSourcesHeartbeat() {
+  try {
+    const config = await getConfig();
+    const heartbeatConfig = normalizeSourceHeartbeatConfig(
+      config.SourceHeartbeatConfig,
+    );
+    if (!isHeartbeatDue(heartbeatConfig)) {
+      console.log('跳过视频源心跳检测：未启用或未到检测间隔');
+      return;
+    }
 
-  // 并发刷新所有启用的直播源
-  const refreshPromises = (config.LiveConfig || [])
-    .filter((liveInfo) => !liveInfo.disabled)
-    .map(async (liveInfo) => {
-      try {
-        const nums = await refreshLiveChannels(liveInfo);
-        liveInfo.channelNumber = nums;
-      } catch (error) {
-        console.error(
-          `刷新直播源失败 [${liveInfo.name || liveInfo.key}]:`,
-          error,
-        );
-        liveInfo.channelNumber = 0;
-      }
-    });
-
-  // 等待所有刷新任务完成
-  await Promise.all(refreshPromises);
-
-  await persistAdminConfigMutation(config);
+    const result = await runSourceHeartbeat(config);
+    await persistAdminConfigMutation(result.config);
+    console.log(
+      `视频源心跳检测完成: 有效 ${result.summary.valid}/${result.summary.checked}，启用中 ${result.activeValidCount}，自动禁用 ${result.summary.disabledKeys.length}，自动恢复 ${result.summary.enabledKeys.length}`,
+    );
+    if (result.lowSourceWarning) {
+      console.warn(
+        `[SourceHeartbeat] 警告：当前有效视频源仅剩 ${result.activeValidCount} 个，低于阈值 ${heartbeatConfig.minValidSources}`,
+      );
+    }
+  } catch (error) {
+    console.error('视频源心跳检测失败:', error);
+  }
 }
 
 async function refreshConfig() {

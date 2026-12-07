@@ -3,8 +3,12 @@
 import { db } from '@/lib/db';
 
 import { AdminConfig, SearchResultLoadMode } from './admin.types';
-import { getDefaultPanSouConfig, normalizePanSouConfig } from './pansou';
-import { normalizePrivateLibraryConfig } from './private-library-config';
+import {
+  cloneDefaultPresetVideoSources,
+  getDefaultSourceHeartbeatConfig,
+  normalizeSourceHeartbeatConfig,
+  rankSourcesByQuality,
+} from './source-heartbeat';
 
 export interface ApiSite {
   key: string;
@@ -13,13 +17,8 @@ export interface ApiSite {
   detail?: string;
   is_adult?: boolean; // 标记是否为成人资源
   disable_ad_filter?: boolean; // 该源不走 m3u8 广告过滤代理
-}
-
-export interface LiveCfg {
-  name: string;
-  url: string;
-  ua?: string;
-  epg?: string; // 节目单
+  lastHeartbeatStatus?: 'valid' | 'invalid';
+  lastHeartbeatLatencyMs?: number;
 }
 
 interface ConfigFileStruct {
@@ -32,9 +31,6 @@ interface ConfigFileStruct {
     type: 'movie' | 'tv';
     query: string;
   }[];
-  lives?: {
-    [key: string]: LiveCfg;
-  };
 }
 
 export const API_CONFIG = {
@@ -226,43 +222,6 @@ export function refineConfig(adminConfig: AdminConfig): AdminConfig {
   // 将 Map 转换回数组
   adminConfig.CustomCategories = Array.from(currentCustomCategories.values());
 
-  const livesFromFile = Object.entries(fileConfig.lives || []);
-  const currentLives = new Map(
-    (adminConfig.LiveConfig || []).map((l) => [l.key, l]),
-  );
-  livesFromFile.forEach(([key, site]) => {
-    const existingLive = currentLives.get(key);
-    if (existingLive) {
-      existingLive.name = site.name;
-      existingLive.url = site.url;
-      existingLive.ua = site.ua;
-      existingLive.epg = site.epg;
-    } else {
-      // 如果不存在，创建新条目
-      currentLives.set(key, {
-        key,
-        name: site.name,
-        url: site.url,
-        ua: site.ua,
-        epg: site.epg,
-        channelNumber: 0,
-        from: 'config',
-        disabled: false,
-      });
-    }
-  });
-
-  // 检查现有 LiveConfig 是否在 fileConfig.lives 中，如果不在则标记为 custom
-  const livesFromFileKeys = new Set(livesFromFile.map(([key]) => key));
-  currentLives.forEach((live) => {
-    if (!livesFromFileKeys.has(live.key)) {
-      live.from = 'custom';
-    }
-  });
-
-  // 将 Map 转换回数组
-  adminConfig.LiveConfig = Array.from(currentLives.values());
-
   return adminConfig;
 }
 
@@ -318,9 +277,8 @@ async function getInitConfig(
       Users: [],
     },
     SourceConfig: [],
+    SourceHeartbeatConfig: getDefaultSourceHeartbeatConfig(),
     CustomCategories: [],
-    LiveConfig: [],
-    PanSouConfig: getDefaultPanSouConfig(),
     TMDBConfig: {
       ApiKey: process.env.TMDB_API_KEY || '',
       ProxyType: process.env.TMDB_REVERSE_PROXY
@@ -330,9 +288,6 @@ async function getInitConfig(
           : 'direct',
       Proxy: process.env.TMDB_PROXY || '',
       ReverseProxy: process.env.TMDB_REVERSE_PROXY || '',
-    },
-    PrivateLibraryConfig: {
-      connectors: [],
     },
     AdFilterConfig: {
       enabled: true,
@@ -373,29 +328,17 @@ async function getInitConfig(
     });
   });
 
+  // 未提供配置文件源时，自动注入默认预设影视源
+  if (adminConfig.SourceConfig.length === 0) {
+    adminConfig.SourceConfig = cloneDefaultPresetVideoSources();
+  }
+
   // 从配置文件中补充自定义分类信息
   cfgFile.custom_category?.forEach((category) => {
     adminConfig.CustomCategories.push({
       name: category.name || category.query,
       type: category.type,
       query: category.query,
-      from: 'config',
-      disabled: false,
-    });
-  });
-
-  // 从配置文件中补充直播源信息
-  Object.entries(cfgFile.lives || []).forEach(([key, live]) => {
-    if (!adminConfig.LiveConfig) {
-      adminConfig.LiveConfig = [];
-    }
-    adminConfig.LiveConfig.push({
-      key,
-      name: live.name,
-      url: live.url,
-      ua: live.ua,
-      epg: live.epg,
-      channelNumber: 0,
       from: 'config',
       disabled: false,
     });
@@ -452,10 +395,9 @@ export function getLocalModeConfig(): AdminConfig {
         },
       ],
     },
-    SourceConfig: [],
+    SourceConfig: cloneDefaultPresetVideoSources(),
+    SourceHeartbeatConfig: getDefaultSourceHeartbeatConfig(),
     CustomCategories: [],
-    LiveConfig: [],
-    PanSouConfig: getDefaultPanSouConfig(),
     TMDBConfig: {
       ApiKey: process.env.TMDB_API_KEY || '',
       ProxyType: process.env.TMDB_REVERSE_PROXY
@@ -465,9 +407,6 @@ export function getLocalModeConfig(): AdminConfig {
           : 'direct',
       Proxy: process.env.TMDB_PROXY || '',
       ReverseProxy: process.env.TMDB_REVERSE_PROXY || '',
-    },
-    PrivateLibraryConfig: {
-      connectors: [],
     },
     AdFilterConfig: {
       enabled: true,
@@ -589,9 +528,6 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
   ) {
     adminConfig.CustomCategories = [];
   }
-  if (!adminConfig.LiveConfig || !Array.isArray(adminConfig.LiveConfig)) {
-    adminConfig.LiveConfig = [];
-  }
 
   if (!adminConfig.TMDBConfig || typeof adminConfig.TMDBConfig !== 'object') {
     adminConfig.TMDBConfig = {
@@ -606,11 +542,11 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
     };
   }
 
-  adminConfig.PrivateLibraryConfig = normalizePrivateLibraryConfig(
-    adminConfig.PrivateLibraryConfig,
-  );
-
-  adminConfig.PanSouConfig = normalizePanSouConfig(adminConfig.PanSouConfig);
+  if (adminConfig.SourceHeartbeatConfig !== undefined) {
+    adminConfig.SourceHeartbeatConfig = normalizeSourceHeartbeatConfig(
+      adminConfig.SourceHeartbeatConfig,
+    );
+  }
 
   // 站长变更自检
   const ownerUser = process.env.USERNAME;
@@ -668,16 +604,6 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
     },
   );
 
-  // 直播源去重
-  const seenLiveKeys = new Set<string>();
-  adminConfig.LiveConfig = adminConfig.LiveConfig.filter((live) => {
-    if (seenLiveKeys.has(live.key)) {
-      return false;
-    }
-    seenLiveKeys.add(live.key);
-    return true;
-  });
-
   return adminConfig;
 }
 
@@ -707,7 +633,19 @@ export async function getCacheTime(): Promise<number> {
 
 export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
   const config = await getConfig();
-  const allApiSites = config.SourceConfig.filter((s) => !s.disabled);
+  const toApiSite = (s: AdminConfig['SourceConfig'][number]): ApiSite => ({
+    key: s.key,
+    name: s.name,
+    api: s.api,
+    detail: s.detail,
+    is_adult: s.is_adult,
+    disable_ad_filter: s.disable_ad_filter,
+    lastHeartbeatStatus: s.lastHeartbeatStatus,
+    lastHeartbeatLatencyMs: s.lastHeartbeatLatencyMs,
+  });
+  const allApiSites = rankSourcesByQuality(
+    config.SourceConfig.filter((s) => !s.disabled),
+  ).map(toApiSite);
 
   if (!user) {
     return allApiSites;
@@ -721,16 +659,7 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
   // 优先根据用户自己的 enabledApis 配置查找
   if (userConfig.enabledApis && userConfig.enabledApis.length > 0) {
     const userApiSitesSet = new Set(userConfig.enabledApis);
-    return allApiSites
-      .filter((s) => userApiSitesSet.has(s.key))
-      .map((s) => ({
-        key: s.key,
-        name: s.name,
-        api: s.api,
-        detail: s.detail,
-        is_adult: s.is_adult,
-        disable_ad_filter: s.disable_ad_filter,
-      }));
+    return allApiSites.filter((s) => userApiSitesSet.has(s.key));
   }
 
   // 如果没有 enabledApis 配置，则根据 tags 查找
@@ -748,16 +677,7 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
     });
 
     if (enabledApisFromTags.size > 0) {
-      return allApiSites
-        .filter((s) => enabledApisFromTags.has(s.key))
-        .map((s) => ({
-          key: s.key,
-          name: s.name,
-          api: s.api,
-          detail: s.detail,
-          is_adult: s.is_adult,
-          disable_ad_filter: s.disable_ad_filter,
-        }));
+      return allApiSites.filter((s) => enabledApisFromTags.has(s.key));
     }
   }
 

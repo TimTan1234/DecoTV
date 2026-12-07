@@ -4,17 +4,7 @@
 
 /// <reference lib="dom" />
 
-import {
-  Cat,
-  Cloud,
-  Clover,
-  Film,
-  Home,
-  Library,
-  Radio,
-  Search,
-  Tv,
-} from 'lucide-react';
+import { Cat, Clover, Film, Home, Search, Tv } from 'lucide-react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
   ComponentType,
@@ -73,15 +63,6 @@ const BASE_NAV_ITEMS: NavItem[] = [
     openInNewTab: false,
   },
   {
-    key: 'netdisk',
-    href: '/netdisk',
-    icon: Cloud,
-    label: '\u7f51\u76d8',
-    chip: 'chip-netdisk',
-    type: 'exact',
-    openInNewTab: false,
-  },
-  {
     key: 'movie',
     href: '/douban?type=movie',
     icon: Film,
@@ -121,15 +102,6 @@ const BASE_NAV_ITEMS: NavItem[] = [
     doubanType: 'show',
     openInNewTab: false,
   },
-  {
-    key: 'live',
-    href: '/live',
-    icon: Radio,
-    label: '\u76f4\u64ad',
-    chip: 'chip-live',
-    type: 'exact',
-    openInNewTab: false,
-  },
 ];
 
 function computeActiveKey(pathname: string, type: string | null): string {
@@ -142,14 +114,8 @@ function computeActiveKey(pathname: string, type: string | null): string {
       return 'home';
     case '/search':
       return 'search';
-    case '/netdisk':
-      return 'netdisk';
     case '/source-browser':
       return 'source-browser';
-    case '/live':
-      return 'live';
-    case '/my-library':
-      return 'my-library';
     default:
       return '';
   }
@@ -168,34 +134,10 @@ function TopNavbar() {
   const [activeTabKey, setActiveTabKey] = useState(() =>
     computeActiveKey(pathname, currentType),
   );
-  const [navItems, setNavItems] = useState<NavItem[]>([...BASE_NAV_ITEMS]);
+  const navItems = BASE_NAV_ITEMS;
   const [isNavOverflowing, setIsNavOverflowing] = useState(false);
   const [showLeftMask, setShowLeftMask] = useState(false);
   const [showRightMask, setShowRightMask] = useState(false);
-
-  useEffect(() => {
-    const runtimeConfig = window.RUNTIME_CONFIG;
-    if (!runtimeConfig?.PRIVATE_LIBRARY_ENABLED) return;
-
-    setNavItems((prev) => {
-      if (prev.some((item) => item.key === 'my-library')) {
-        return prev;
-      }
-
-      return [
-        ...prev,
-        {
-          key: 'my-library',
-          href: '/my-library',
-          icon: Library,
-          label: '我的影库',
-          chip: 'chip-netdisk',
-          type: 'exact',
-          openInNewTab: false,
-        },
-      ] as NavItem[];
-    });
-  }, []);
 
   useEffect(() => {
     const newKey = computeActiveKey(pathname, currentType);

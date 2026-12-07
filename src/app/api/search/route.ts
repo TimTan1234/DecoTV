@@ -9,6 +9,10 @@ import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
 import { rankSearchResults } from '@/lib/search-ranking';
 import {
+  MAX_SEARCH_SOURCES,
+  selectTopQualitySources,
+} from '@/lib/source-heartbeat';
+import {
   buildResolutionFilterFromSearchParams,
   filterSearchResultsByResolution,
   formatResolutionLabel,
@@ -49,7 +53,7 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const apiSites = await getAvailableApiSites(username);
+  const allAvailableSites = await getAvailableApiSites(username);
 
   // 🔒 成人内容过滤逻辑
   // URL 参数优先级: ?adult=1 (显示成人) > ?filter=off (显示成人) > 全局配置
@@ -68,6 +72,11 @@ export async function GET(request: NextRequest) {
   } else if (filterParam === 'on' || filterParam === 'enable') {
     shouldFilterAdult = true; // 启用过滤 = 隐藏成人内容
   }
+
+  const eligibleSites = shouldFilterAdult
+    ? allAvailableSites.filter((site) => !site.is_adult)
+    : allAvailableSites;
+  const apiSites = selectTopQualitySources(eligibleSites, MAX_SEARCH_SOURCES);
 
   // 将搜索关键词规范化为简体中文，提升繁体用户搜索体验
   let normalizedQuery = query;

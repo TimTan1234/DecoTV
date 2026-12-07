@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { persistAdminConfigMutation } from '@/lib/admin-config-mutation';
 import { getAuthSecret, verifyApiAuth } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
+import { cloneDefaultPresetVideoSources } from '@/lib/source-heartbeat';
 
 export const runtime = 'nodejs';
 
@@ -19,7 +20,8 @@ type Action =
   | 'batch_enable'
   | 'batch_delete'
   | 'update_adult'
-  | 'update_ad_filter';
+  | 'update_ad_filter'
+  | 'import_presets';
 
 interface BaseBody {
   action?: Action;
@@ -71,6 +73,7 @@ export async function POST(request: NextRequest) {
       'batch_delete',
       'update_adult',
       'update_ad_filter',
+      'import_presets',
     ];
     if (!action || !ACTIONS.includes(action)) {
       return NextResponse.json({ error: '参数格式错误' }, { status: 400 });
@@ -123,6 +126,7 @@ export async function POST(request: NextRequest) {
         if (!entry)
           return NextResponse.json({ error: '源不存在' }, { status: 404 });
         entry.disabled = true;
+        entry.disabledByHeartbeat = false;
         break;
       }
       case 'enable': {
@@ -133,6 +137,7 @@ export async function POST(request: NextRequest) {
         if (!entry)
           return NextResponse.json({ error: '源不存在' }, { status: 404 });
         entry.disabled = false;
+        entry.disabledByHeartbeat = false;
         break;
       }
       case 'update_adult': {
@@ -201,6 +206,7 @@ export async function POST(request: NextRequest) {
           const entry = adminConfig.SourceConfig.find((s) => s.key === key);
           if (entry) {
             entry.disabled = true;
+            entry.disabledByHeartbeat = false;
           }
         });
         break;
@@ -217,6 +223,7 @@ export async function POST(request: NextRequest) {
           const entry = adminConfig.SourceConfig.find((s) => s.key === key);
           if (entry) {
             entry.disabled = false;
+            entry.disabledByHeartbeat = false;
           }
         });
         break;
@@ -289,6 +296,18 @@ export async function POST(request: NextRequest) {
           if (map.has(item.key)) newList.push(item);
         });
         adminConfig.SourceConfig = newList;
+        break;
+      }
+      case 'import_presets': {
+        const existingKeys = new Set(
+          adminConfig.SourceConfig.map((source) => source.key),
+        );
+        for (const preset of cloneDefaultPresetVideoSources()) {
+          if (!existingKeys.has(preset.key)) {
+            adminConfig.SourceConfig.push(preset);
+            existingKeys.add(preset.key);
+          }
+        }
         break;
       }
       default:

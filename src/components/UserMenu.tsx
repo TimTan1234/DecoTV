@@ -3,10 +3,8 @@
 'use client';
 
 import {
-  Bell,
   Check,
   ChevronDown,
-  Download,
   ExternalLink,
   KeyRound,
   LogOut,
@@ -23,9 +21,6 @@ import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 import { CURRENT_VERSION } from '@/lib/version';
 import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
 
-import { useBangumiSubscription } from '@/contexts/BangumiSubscriptionContext';
-import { useDownloadManager } from '@/contexts/DownloadManagerContext';
-
 import { VersionPanel } from './VersionPanel';
 
 interface AuthInfo {
@@ -35,8 +30,6 @@ interface AuthInfo {
 
 export const UserMenu: React.FC = () => {
   const router = useRouter();
-  const { openManager } = useDownloadManager();
-  const { openManager: openBangumiManager } = useBangumiSubscription();
   const [isOpen, setIsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
@@ -74,7 +67,6 @@ export const UserMenu: React.FC = () => {
   const [doubanProxyUrl, setDoubanProxyUrl] = useState('');
   const [enableOptimization, setEnableOptimization] = useState(true);
   const [fluidSearch, setFluidSearch] = useState(true);
-  const [liveDirectConnect, setLiveDirectConnect] = useState(false);
   const [playerBufferMode, setPlayerBufferMode] = useState<
     'standard' | 'enhanced' | 'max'
   >('standard');
@@ -251,11 +243,6 @@ export const UserMenu: React.FC = () => {
         setFluidSearch(defaultFluidSearch);
       }
 
-      const savedLiveDirectConnect = localStorage.getItem('liveDirectConnect');
-      if (savedLiveDirectConnect !== null) {
-        setLiveDirectConnect(JSON.parse(savedLiveDirectConnect));
-      }
-
       // 读取播放缓冲模式
       const savedBufferMode = localStorage.getItem('playerBufferMode');
       if (
@@ -341,16 +328,6 @@ export const UserMenu: React.FC = () => {
 
   const handleAdminPanel = () => {
     router.push('/admin');
-  };
-
-  const handleDownloadManager = () => {
-    setIsOpen(false);
-    openManager();
-  };
-
-  const handleBangumiManager = () => {
-    setIsOpen(false);
-    openBangumiManager();
   };
 
   const handleChangePassword = () => {
@@ -448,13 +425,6 @@ export const UserMenu: React.FC = () => {
     setFluidSearch(value);
     if (typeof window !== 'undefined') {
       localStorage.setItem('fluidSearch', JSON.stringify(value));
-    }
-  };
-
-  const handleLiveDirectConnectToggle = (value: boolean) => {
-    setLiveDirectConnect(value);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('liveDirectConnect', JSON.stringify(value));
     }
   };
 
@@ -561,7 +531,6 @@ export const UserMenu: React.FC = () => {
     setDefaultAggregateSearch(true);
     setEnableOptimization(true);
     setFluidSearch(defaultFluidSearch);
-    setLiveDirectConnect(false);
     setDoubanProxyUrl(defaultDoubanProxy);
     setDoubanDataSource(defaultDoubanProxyType);
     setDoubanImageProxyType(defaultDoubanImageProxyType);
@@ -572,7 +541,6 @@ export const UserMenu: React.FC = () => {
       localStorage.setItem('defaultAggregateSearch', JSON.stringify(true));
       localStorage.setItem('enableOptimization', JSON.stringify(true));
       localStorage.setItem('fluidSearch', JSON.stringify(defaultFluidSearch));
-      localStorage.setItem('liveDirectConnect', JSON.stringify(false));
       localStorage.setItem('doubanProxyUrl', defaultDoubanProxy);
       localStorage.setItem('doubanDataSource', defaultDoubanProxyType);
       localStorage.setItem('doubanImageProxyType', defaultDoubanImageProxyType);
@@ -666,22 +634,6 @@ export const UserMenu: React.FC = () => {
           >
             <Settings className='w-4 h-4 text-slate-500 dark:text-gray-400' />
             <span className='font-medium'>设置</span>
-          </button>
-
-          <button
-            onClick={handleDownloadManager}
-            className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-slate-700 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors text-sm'
-          >
-            <Download className='w-4 h-4 text-slate-500 dark:text-gray-400' />
-            <span className='font-medium'>下载管理</span>
-          </button>
-
-          <button
-            onClick={handleBangumiManager}
-            className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-slate-700 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors text-sm'
-          >
-            <Bell className='w-4 h-4 text-slate-500 dark:text-gray-400' />
-            <span className='font-medium'>追番缓存</span>
           </button>
 
           {/* 管理面板按钮 */}
@@ -1128,32 +1080,6 @@ export const UserMenu: React.FC = () => {
                     className='sr-only peer'
                     checked={fluidSearch}
                     onChange={(e) => handleFluidSearchToggle(e.target.checked)}
-                  />
-                  <div className='w-11 h-6 bg-gray-300 rounded-full peer-checked:bg-green-500 transition-colors dark:bg-gray-600'></div>
-                  <div className='absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform peer-checked:translate-x-5'></div>
-                </div>
-              </label>
-            </div>
-
-            {/* 直播视频浏览器直连 */}
-            <div className='flex items-center justify-between'>
-              <div>
-                <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                  IPTV 视频浏览器直连
-                </h4>
-                <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                  开启 IPTV 视频浏览器直连时，需要自备 Allow CORS 插件
-                </p>
-              </div>
-              <label className='flex items-center cursor-pointer'>
-                <div className='relative'>
-                  <input
-                    type='checkbox'
-                    className='sr-only peer'
-                    checked={liveDirectConnect}
-                    onChange={(e) =>
-                      handleLiveDirectConnectToggle(e.target.checked)
-                    }
                   />
                   <div className='w-11 h-6 bg-gray-300 rounded-full peer-checked:bg-green-500 transition-colors dark:bg-gray-600'></div>
                   <div className='absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform peer-checked:translate-x-5'></div>

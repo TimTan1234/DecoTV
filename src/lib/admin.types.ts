@@ -1,43 +1,22 @@
-export interface DanmuCustomNode {
-  id: string;
-  name: string;
-  url: string;
-  token: string;
-  createdAt: number;
-  updatedAt: number;
+export interface SourceHeartbeatSummary {
+  total: number;
+  checked: number;
+  skipped: number;
+  valid: number;
+  invalid: number;
+  activeValidCount: number;
+  disabledKeys: string[];
+  enabledKeys: string[];
+  lowSourceWarning: boolean;
 }
 
-export interface PanSouNode {
-  id: string;
-  name: string;
-  serverUrl: string;
-  token: string;
-  username: string;
-  password: string;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface PrivateLibraryConnector {
-  id: string;
-  name: string;
-  displayName?: string;
-  type: 'openlist' | 'emby' | 'jellyfin' | 'xiaoya';
+export interface SourceHeartbeatConfig {
   enabled: boolean;
-  serverUrl: string;
-  token: string;
-  alistToken?: string;
-  username?: string;
-  password?: string;
-  rootPath?: string;
-  userId?: string;
-  libraryFilter?: string[];
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface PrivateLibraryConfig {
-  connectors: PrivateLibraryConnector[];
+  intervalMinutes: number;
+  minValidSources: number;
+  timeoutMs: number;
+  lastRunAt?: string;
+  lastSummary?: SourceHeartbeatSummary;
 }
 
 export type SearchResultLoadMode = 'infinite' | 'pagination';
@@ -88,9 +67,15 @@ export interface AdminConfig {
     detail?: string;
     from: 'config' | 'custom';
     disabled?: boolean;
+    disabledByHeartbeat?: boolean;
+    lastHeartbeatAt?: string;
+    lastHeartbeatStatus?: 'valid' | 'invalid';
+    lastHeartbeatMessage?: string;
+    lastHeartbeatLatencyMs?: number;
     is_adult?: boolean;
     disable_ad_filter?: boolean;
   }[];
+  SourceHeartbeatConfig?: SourceHeartbeatConfig;
   CustomCategories: {
     name?: string;
     type: 'movie' | 'tv';
@@ -98,43 +83,12 @@ export interface AdminConfig {
     from: 'config' | 'custom';
     disabled?: boolean;
   }[];
-  LiveConfig?: {
-    key: string;
-    name: string;
-    url: string;
-    ua?: string;
-    epg?: string;
-    from: 'config' | 'custom';
-    channelNumber?: number;
-    disabled?: boolean;
-  }[];
-  DanmuConfig?: {
-    enabled: boolean;
-    serverUrl: string;
-    token: string;
-    platform: string;
-    sourceOrder: string;
-    mergeSourcePairs: string;
-    bilibiliCookie: string;
-    convertTopBottomToScroll: boolean;
-    convertColor: 'default' | 'white' | 'color';
-    danmuLimit: number;
-    blockedWords: string;
-    danmuOutputFormat: 'json' | 'xml';
-    simplifiedTraditional: 'default' | 'simplified' | 'traditional';
-    customNodes?: DanmuCustomNode[];
-  };
-  PanSouConfig?: {
-    activeNodeId: string;
-    nodes: PanSouNode[];
-  };
   TMDBConfig?: {
     ApiKey: string;
     ProxyType: 'direct' | 'forward' | 'reverse';
     Proxy: string;
     ReverseProxy: string;
   };
-  PrivateLibraryConfig?: PrivateLibraryConfig;
   AdFilterConfig?: {
     enabled: boolean;
   };
