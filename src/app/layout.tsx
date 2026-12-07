@@ -15,6 +15,7 @@ import { GlobalCacheProvider } from '@/contexts/GlobalCacheContext';
 import { GlobalErrorIndicator } from '../components/GlobalErrorIndicator';
 import NavbarGate from '../components/NavbarGate';
 import ParticleBackground from '../components/ParticleBackground';
+import ServiceWorkerRegister from '../components/ServiceWorkerRegister';
 import { SiteProvider } from '../components/SiteProvider';
 import { ThemeProvider } from '../components/ThemeProvider';
 import TopNavbar from '../components/TopNavbar';
@@ -35,11 +36,20 @@ export async function generateMetadata(): Promise<Metadata> {
     title: siteName,
     description: '影视聚合',
     manifest: '/manifest.json',
+    appleWebApp: {
+      capable: true,
+      title: siteName,
+      statusBarStyle: 'black',
+    },
   };
 }
 
 export const viewport: Viewport = {
   viewportFit: 'cover',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
+    { media: '(prefers-color-scheme: dark)', color: '#000000' },
+  ],
 };
 
 export default async function RootLayout({
@@ -156,6 +166,7 @@ export default async function RootLayout({
               <BangumiSubscriptionProvider>
                 <SiteProvider siteName={siteName} announcement={announcement}>
                   <ParticleBackground />
+                  <ServiceWorkerRegister />
                   <NavbarGate>
                     <Suspense fallback={null}>
                       <TopNavbar />

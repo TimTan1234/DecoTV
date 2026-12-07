@@ -14,7 +14,7 @@ interface MobileHeaderProps {
 const MobileHeader = ({ showBackButton = false }: MobileHeaderProps) => {
   const { siteName } = useSite();
   return (
-    <header className='md:hidden fixed top-0 left-0 right-0 z-999 w-full bg-white/92 backdrop-blur-[6px] border-b border-gray-200/60 shadow-sm dark:bg-gray-900/92 dark:border-gray-700/60'>
+    <header className='md:hidden fixed top-0 left-0 right-0 z-999 w-full bg-white/92 backdrop-blur-[6px] border-b border-gray-200/60 shadow-sm dark:bg-gray-900/92 dark:border-gray-700/60 pt-[env(safe-area-inset-top)]'>
       <div className='h-12 flex items-center justify-between px-4'>
         {/* 左侧：搜索按钮、返回按钮和设置按钮 */}
         <div className='flex items-center gap-2'>
@@ -48,7 +48,7 @@ const MobileHeader = ({ showBackButton = false }: MobileHeaderProps) => {
       </div>
 
       {/* 中间：Logo（绝对居中） */}
-      <div className='absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2'>
+      <div className='absolute top-[calc(env(safe-area-inset-top)+1.5rem)] left-1/2 -translate-x-1/2 -translate-y-1/2'>
         <Link
           href='/'
           className='text-2xl font-bold tracking-tight hover:opacity-90 transition-all duration-300 hover:scale-105'

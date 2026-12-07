@@ -15,35 +15,60 @@ const siteName = process.env.NEXT_PUBLIC_SITE_NAME || 'DecoTV';
 
 // manifest.json 模板
 const manifestTemplate = {
+  id: '/',
   name: siteName,
   short_name: siteName,
   description: '影视聚合',
   start_url: '/',
   scope: '/',
   display: 'standalone',
+  orientation: 'any',
+  theme_color: '#000000',
   background_color: '#000000',
-  'apple-mobile-web-app-capable': 'yes',
-  'apple-mobile-web-app-status-bar-style': 'black',
   icons: [
     {
       src: '/icons/icon-192x192.png',
       sizes: '192x192',
       type: 'image/png',
+      purpose: 'any',
     },
     {
       src: '/icons/icon-256x256.png',
       sizes: '256x256',
       type: 'image/png',
+      purpose: 'any',
     },
     {
       src: '/icons/icon-384x384.png',
       sizes: '384x384',
       type: 'image/png',
+      purpose: 'any',
     },
     {
       src: '/icons/icon-512x512.png',
       sizes: '512x512',
       type: 'image/png',
+      purpose: 'any',
+    },
+    // TODO: 暂时复用 512 图标，需要替换为带安全边距的 maskable 专用图标
+    {
+      src: '/icons/icon-512x512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+  ],
+  shortcuts: [
+    {
+      name: '搜索',
+      url: '/search',
+      icons: [{ src: '/icons/icon-192x192.png', sizes: '192x192' }],
+    },
+    {
+      // 播放记录在首页的「继续观看」栏，没有独立路由
+      name: '继续观看',
+      url: '/',
+      icons: [{ src: '/icons/icon-192x192.png', sizes: '192x192' }],
     },
   ],
 };

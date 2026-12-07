@@ -247,6 +247,8 @@ function shouldSkipAuth(pathname: string): boolean {
     '/favicon.ico',
     '/robots.txt',
     '/manifest.json',
+    '/sw.js',
+    '/offline.html',
     '/icons/',
     '/logo.png',
     '/screenshot.png',
