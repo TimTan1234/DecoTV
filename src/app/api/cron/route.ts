@@ -11,6 +11,11 @@ import {
   normalizeSourceHeartbeatConfig,
   runSourceHeartbeat,
 } from '@/lib/source-heartbeat';
+import {
+  decodeBase58Config,
+  isSourcePoolRunDue,
+  runSourcePool,
+} from '@/lib/source-pool';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -45,6 +50,7 @@ export async function GET(request: NextRequest) {
 async function cronJob() {
   await refreshConfig();
   await checkVideoSourcesHeartbeat();
+  await runSourcePoolCycle();
   await refreshRecordAndFavorites();
 }
 
@@ -76,6 +82,28 @@ async function checkVideoSourcesHeartbeat() {
   }
 }
 
+async function runSourcePoolCycle() {
+  try {
+    const config = await getConfig();
+    if (!isSourcePoolRunDue(config)) {
+      console.log('跳过候选源池：未启用或未到运行间隔');
+      return;
+    }
+
+    const result = await runSourcePool(config, { getLatestConfig: getConfig });
+    await persistAdminConfigMutation(result.config);
+    const { summary } = result;
+    console.log(
+      `候选源池完成: 候选 ${summary.poolSize}，同步 +${summary.syncAdded}/-${summary.syncRemoved}，测活 ${summary.probedValid}/${summary.probed} 有效，补源 ${summary.promoted.length}，换优 ${summary.swapped.length}，启用中 ${summary.activeValidCount}`,
+    );
+    if (summary.syncErrors.length > 0) {
+      console.warn('[SourcePool] 订阅同步失败:', summary.syncErrors.join('; '));
+    }
+  } catch (error) {
+    console.error('候选源池运行失败:', error);
+  }
+}
+
 async function refreshConfig() {
   let config = await getConfig();
   if (
@@ -96,9 +124,7 @@ async function refreshConfig() {
       // 对 configContent 进行 base58 解码
       let decodedContent;
       try {
-        const bs58 = (await import('bs58')).default;
-        const decodedBytes = bs58.decode(configContent);
-        decodedContent = new TextDecoder().decode(decodedBytes);
+        decodedContent = await decodeBase58Config(configContent);
       } catch (decodeError) {
         console.warn('Base58 解码失败:', decodeError);
         throw decodeError;

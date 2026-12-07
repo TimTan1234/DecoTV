@@ -2,7 +2,9 @@ import type {
   AdminConfig,
   SourceHeartbeatConfig,
   SourceHeartbeatSummary,
+  SourcePoolConfig,
 } from './admin.types';
+import { guardedFetch } from './url-guard';
 
 export type VideoSourceEntry = AdminConfig['SourceConfig'][number];
 
@@ -36,7 +38,7 @@ const DEFAULT_HEARTBEAT_HEADERS: Record<string, string> = {
   Accept: 'application/json',
 };
 
-const HEARTBEAT_CONCURRENCY = 6;
+export const HEARTBEAT_CONCURRENCY = 6;
 
 export const MAX_SEARCH_SOURCES = Math.max(
   1,
@@ -256,6 +258,74 @@ export function normalizeSourceHeartbeatConfig(
   return normalized;
 }
 
+export function getDefaultSourcePoolConfig(): SourcePoolConfig {
+  return {
+    enabled: true,
+    subscriptions: [
+      {
+        name: 'hafrey1 jin18',
+        url: 'https://raw.githubusercontent.com/hafrey1/LunaTV-config/refs/heads/main/jin18.txt',
+        enabled: true,
+      },
+      {
+        name: 'DaLongZhuaZi sub',
+        url: 'https://raw.githubusercontent.com/DaLongZhuaZi/moontv-config/main/sub.txt',
+        enabled: true,
+      },
+    ],
+    targetActive: MAX_SEARCH_SOURCES,
+    syncIntervalHours: 24,
+  };
+}
+
+export function normalizeSourcePoolConfig(
+  raw?: Partial<SourcePoolConfig> | null,
+): SourcePoolConfig {
+  const defaults = getDefaultSourcePoolConfig();
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+
+  const targetActive = Number(raw.targetActive);
+  const syncIntervalHours = Number(raw.syncIntervalHours);
+
+  const subscriptions = Array.isArray(raw.subscriptions)
+    ? raw.subscriptions.flatMap((sub) => {
+        const url = typeof sub?.url === 'string' ? sub.url.trim() : '';
+        if (!isHttpSourceApi(url)) return [];
+        const name =
+          (typeof sub.name === 'string' && sub.name.trim()) ||
+          url.replace(/^https?:\/\//i, '').split('/')[0];
+        return [{ name, url, enabled: sub.enabled !== false }];
+      })
+    : defaults.subscriptions;
+
+  const normalized: SourcePoolConfig = {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+    subscriptions,
+    targetActive:
+      Number.isFinite(targetActive) && targetActive >= 1
+        ? Math.min(100, Math.round(targetActive))
+        : defaults.targetActive,
+    syncIntervalHours:
+      Number.isFinite(syncIntervalHours) && syncIntervalHours >= 1
+        ? Math.min(720, Math.round(syncIntervalHours))
+        : defaults.syncIntervalHours,
+  };
+
+  if (typeof raw.lastSyncAt === 'string' && raw.lastSyncAt) {
+    normalized.lastSyncAt = raw.lastSyncAt;
+  }
+  if (typeof raw.lastRunAt === 'string' && raw.lastRunAt) {
+    normalized.lastRunAt = raw.lastRunAt;
+  }
+  if (raw.lastSummary && typeof raw.lastSummary === 'object') {
+    normalized.lastSummary = raw.lastSummary;
+  }
+
+  return normalized;
+}
+
 export function isHttpSourceApi(api?: string): boolean {
   return typeof api === 'string' && /^https?:\/\//i.test(api.trim());
 }
@@ -321,7 +391,7 @@ async function probeM3u8Throughput(
 
   try {
     let playlistUrl = m3u8Url;
-    let playlistResp = await fetch(playlistUrl, {
+    let playlistResp = await guardedFetch(playlistUrl, {
       cache: 'no-store',
       headers: mediaHeaders,
       signal: controller.signal,
@@ -341,7 +411,7 @@ async function probeM3u8Throughput(
     );
     if (variantLine) {
       playlistUrl = new URL(variantLine, playlistUrl).toString();
-      playlistResp = await fetch(playlistUrl, {
+      playlistResp = await guardedFetch(playlistUrl, {
         cache: 'no-store',
         headers: mediaHeaders,
         signal: controller.signal,
@@ -361,7 +431,7 @@ async function probeM3u8Throughput(
     }
 
     const segUrl = new URL(firstSegLine, playlistUrl).toString();
-    const segResp = await fetch(segUrl, {
+    const segResp = await guardedFetch(segUrl, {
       cache: 'no-store',
       headers: {
         ...mediaHeaders,
@@ -433,7 +503,7 @@ export async function probeVideoSource(
   const startedAt = Date.now();
 
   try {
-    const response = await fetch(buildHeartbeatUrl(source.api), {
+    const response = await guardedFetch(buildHeartbeatUrl(source.api), {
       cache: 'no-store',
       headers: DEFAULT_HEARTBEAT_HEADERS,
       signal: controller.signal,
@@ -544,7 +614,7 @@ export async function probeVideoSource(
   }
 }
 
-async function runWithConcurrency<T>(
+export async function runWithConcurrency<T>(
   items: T[],
   concurrency: number,
   worker: (item: T) => Promise<void>,

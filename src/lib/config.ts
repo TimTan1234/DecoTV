@@ -7,6 +7,7 @@ import {
   cloneDefaultPresetVideoSources,
   getDefaultSourceHeartbeatConfig,
   normalizeSourceHeartbeatConfig,
+  normalizeSourcePoolConfig,
   rankSourcesByQuality,
 } from './source-heartbeat';
 
@@ -547,6 +548,18 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
     adminConfig.SourceHeartbeatConfig = normalizeSourceHeartbeatConfig(
       adminConfig.SourceHeartbeatConfig,
     );
+  }
+
+  if (adminConfig.SourcePoolConfig !== undefined) {
+    adminConfig.SourcePoolConfig = normalizeSourcePoolConfig(
+      adminConfig.SourcePoolConfig,
+    );
+  }
+  if (
+    adminConfig.SourcePool !== undefined &&
+    !Array.isArray(adminConfig.SourcePool)
+  ) {
+    adminConfig.SourcePool = [];
   }
 
   // 站长变更自检

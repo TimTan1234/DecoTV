@@ -19,6 +19,67 @@ export interface SourceHeartbeatConfig {
   lastSummary?: SourceHeartbeatSummary;
 }
 
+export interface SourceConfigEntry {
+  key: string;
+  name: string;
+  api: string;
+  detail?: string;
+  from: 'config' | 'custom';
+  disabled?: boolean;
+  disabledByHeartbeat?: boolean;
+  heartbeatFailCount?: number;
+  lastHeartbeatAt?: string;
+  lastHeartbeatStatus?: 'valid' | 'invalid';
+  lastHeartbeatMessage?: string;
+  lastHeartbeatLatencyMs?: number;
+  lastHeartbeatSpeedMbps?: number;
+  is_adult?: boolean;
+  disable_ad_filter?: boolean;
+  pinned?: boolean; // 锁定：源池换优时永不被换下
+  addedByPool?: boolean; // 由候选源池补进或换入
+}
+
+export interface SourcePoolSubscription {
+  name: string;
+  url: string;
+  enabled: boolean;
+}
+
+export interface SourcePoolSwap {
+  out: { key: string; name: string; speedMbps?: number };
+  in: { key: string; name: string; speedMbps?: number };
+}
+
+export interface SourcePoolSummary {
+  synced: boolean;
+  syncAdded: number;
+  syncRemoved: number;
+  syncErrors: string[];
+  probed: number;
+  probedValid: number;
+  prunedKeys: string[]; // 连续失败达到上限被移出候选池的源
+  poolSize: number;
+  activeValidCount: number;
+  promoted: { key: string; name: string; speedMbps?: number }[];
+  swapped: SourcePoolSwap[];
+}
+
+export interface SourcePoolConfig {
+  enabled: boolean;
+  subscriptions: SourcePoolSubscription[];
+  targetActive: number;
+  syncIntervalHours: number;
+  lastSyncAt?: string;
+  lastRunAt?: string;
+  lastSummary?: SourcePoolSummary;
+}
+
+/** 候选源：基本字段 + 心跳字段，另记来源订阅名（'demoted' 表示从正式源换下来的） */
+export interface PoolCandidate extends SourceConfigEntry {
+  origin: string;
+  consecutiveValid?: number;
+}
+
 export type SearchResultLoadMode = 'infinite' | 'pagination';
 
 export interface AdminConfig {
@@ -60,24 +121,10 @@ export interface AdminConfig {
       enabledApis: string[];
     }[];
   };
-  SourceConfig: {
-    key: string;
-    name: string;
-    api: string;
-    detail?: string;
-    from: 'config' | 'custom';
-    disabled?: boolean;
-    disabledByHeartbeat?: boolean;
-    heartbeatFailCount?: number;
-    lastHeartbeatAt?: string;
-    lastHeartbeatStatus?: 'valid' | 'invalid';
-    lastHeartbeatMessage?: string;
-    lastHeartbeatLatencyMs?: number;
-    lastHeartbeatSpeedMbps?: number;
-    is_adult?: boolean;
-    disable_ad_filter?: boolean;
-  }[];
+  SourceConfig: SourceConfigEntry[];
   SourceHeartbeatConfig?: SourceHeartbeatConfig;
+  SourcePoolConfig?: SourcePoolConfig;
+  SourcePool?: PoolCandidate[];
   CustomCategories: {
     name?: string;
     type: 'movie' | 'tv';

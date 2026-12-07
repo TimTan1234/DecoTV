@@ -54,8 +54,10 @@ import { createPortal } from 'react-dom';
 
 import {
   AdminConfig,
+  PoolCandidate,
   SearchResultLoadMode,
   SourceHeartbeatConfig,
+  SourcePoolConfig,
 } from '@/lib/admin.types';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 import {
@@ -63,6 +65,8 @@ import {
   countActiveValidSources,
   isHeartbeatDue,
   normalizeSourceHeartbeatConfig,
+  normalizeSourcePoolConfig,
+  rankSourcesByQuality,
 } from '@/lib/source-heartbeat';
 
 import DataMigration from '@/components/DataMigration';
@@ -382,6 +386,8 @@ interface DataSource {
   heartbeatFailCount?: number;
   is_adult?: boolean; // 标记是否为成人资源
   disable_ad_filter?: boolean; // 该源不走 m3u8 广告过滤代理
+  pinned?: boolean; // 锁定：源池换优时永不被换下
+  addedByPool?: boolean; // 由候选源池补进或换入
   from: 'config' | 'custom';
 }
 
@@ -2854,6 +2860,18 @@ const VideoSourceConfig = ({
   );
   const [isRunningHeartbeat, setIsRunningHeartbeat] = useState(false);
 
+  // 候选源池配置与状态
+  const [poolConfig, setPoolConfig] = useState<SourcePoolConfig>(() =>
+    normalizeSourcePoolConfig(config?.SourcePoolConfig),
+  );
+  const [poolPanelOpen, setPoolPanelOpen] = useState(false);
+  const [isRunningPool, setIsRunningPool] = useState(false);
+  const [newSubscription, setNewSubscription] = useState({ name: '', url: '' });
+  const poolCandidates = useMemo(
+    () => rankSourcesByQuality<PoolCandidate>(config?.SourcePool || []),
+    [config?.SourcePool],
+  );
+
   // 初始化
   useEffect(() => {
     if (config?.SourceConfig) {
@@ -2867,6 +2885,7 @@ const VideoSourceConfig = ({
       setHeartbeatConfig(
         normalizeSourceHeartbeatConfig(config.SourceHeartbeatConfig),
       );
+      setPoolConfig(normalizeSourcePoolConfig(config.SourcePoolConfig));
     }
   }, [config]);
 
@@ -3505,6 +3524,127 @@ const VideoSourceConfig = ({
     return () => clearInterval(timer);
   }, [storageMode, heartbeatConfig, handleRunHeartbeat]);
 
+  // 候选源池 API（仅服务端存储模式可用）
+  const callPoolApi = async (body: Record<string, unknown>) => {
+    if (storageMode === 'local') {
+      throw new Error('候选源池需要服务端存储');
+    }
+    const resp = await fetch('/api/admin/source/pool', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || '候选源池操作失败');
+    }
+    await refreshConfig();
+    return data;
+  };
+
+  const handlePoolAction = (
+    loadingKey: string,
+    body: Record<string, unknown>,
+    failTitle: string,
+  ) =>
+    withLoading(loadingKey, () => callPoolApi(body)).catch((err) => {
+      showAlert({
+        type: 'error',
+        title: failTitle,
+        message: err instanceof Error ? err.message : '网络错误',
+      });
+    });
+
+  const handleSavePoolConfig = async () => {
+    const normalized = normalizeSourcePoolConfig(poolConfig);
+    await handlePoolAction(
+      'savePoolConfig',
+      {
+        action: 'update_config',
+        config: {
+          enabled: normalized.enabled,
+          subscriptions: normalized.subscriptions,
+          targetActive: normalized.targetActive,
+          syncIntervalHours: normalized.syncIntervalHours,
+        },
+      },
+      '保存失败',
+    );
+  };
+
+  const handleAddSubscription = () => {
+    const url = newSubscription.url.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      showAlert({
+        type: 'error',
+        title: '订阅地址无效',
+        message: '请填写 http(s) 开头的订阅地址',
+      });
+      return;
+    }
+    setPoolConfig((prev) => ({
+      ...prev,
+      subscriptions: [
+        ...prev.subscriptions,
+        {
+          name:
+            newSubscription.name.trim() ||
+            url.replace(/^https?:\/\//i, '').split('/')[0],
+          url,
+          enabled: true,
+        },
+      ],
+    }));
+    setNewSubscription({ name: '', url: '' });
+  };
+
+  const handleRunPool = async () => {
+    if (isRunningPool) return;
+    setIsRunningPool(true);
+    try {
+      const data = await callPoolApi({ action: 'run' });
+      const summary = data.summary;
+      showAlert({
+        type: 'success',
+        title: '候选源池运行完成',
+        message: `同步新增 ${summary?.syncAdded || 0}、移除 ${summary?.syncRemoved || 0}；测活 ${summary?.probedValid || 0}/${summary?.probed || 0} 有效；补进 ${summary?.promoted?.length || 0} 个，换优 ${summary?.swapped?.length || 0} 个。${summary?.syncErrors?.length ? `\n订阅同步失败：${summary.syncErrors.join('；')}` : ''}`,
+        timer: 5000,
+      });
+    } catch (err) {
+      showAlert({
+        type: 'error',
+        title: '候选源池运行失败',
+        message: err instanceof Error ? err.message : '网络错误',
+      });
+    } finally {
+      setIsRunningPool(false);
+    }
+  };
+
+  const handlePromoteCandidate = (key: string) =>
+    handlePoolAction(
+      `promoteCandidate_${key}`,
+      { action: 'promote', key },
+      '提为正式源失败',
+    );
+
+  const handleRemoveCandidate = (key: string) =>
+    handlePoolAction(
+      `removeCandidate_${key}`,
+      { action: 'remove_candidate', key },
+      '删除候选失败',
+    );
+
+  const handleTogglePin = (key: string) => {
+    const target = sources.find((s) => s.key === key);
+    if (!target) return;
+    return handlePoolAction(
+      `togglePin_${key}`,
+      { action: 'pin', key, pinned: !target.pinned },
+      '切换锁定失败',
+    );
+  };
+
   // 一键导入预设影视源（8 个苹果 CMS V10 源，去重追加）
   const handleImportPresetSources = async () => {
     try {
@@ -3826,6 +3966,14 @@ const VideoSourceConfig = ({
                 预设
               </span>
             )}
+            {source.addedByPool && (
+              <span
+                className='px-1.5 py-0.5 text-[10px] font-medium rounded bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300'
+                title='由候选源池自动补进或换入'
+              >
+                自动补充
+              </span>
+            )}
           </div>
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100'>
@@ -3913,6 +4061,30 @@ const VideoSourceConfig = ({
             <span
               className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
                 !source.disable_ad_filter ? 'translate-x-5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </td>
+        <td className='px-6 py-4 whitespace-nowrap text-center'>
+          <button
+            onClick={() => handleTogglePin(source.key)}
+            disabled={isLoading(`togglePin_${source.key}`)}
+            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none ${
+              source.pinned ? buttonStyles.toggleOn : buttonStyles.toggleOff
+            } ${
+              isLoading(`togglePin_${source.key}`)
+                ? 'opacity-50 cursor-not-allowed'
+                : 'cursor-pointer hover:opacity-80'
+            }`}
+            title={
+              source.pinned
+                ? '已锁定：候选源池换优时不会换下该源'
+                : '未锁定：候选池里有明显更快的源时可能被换下'
+            }
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                source.pinned ? 'translate-x-5' : 'translate-x-0.5'
               }`}
             />
           </button>
@@ -4331,6 +4503,369 @@ const VideoSourceConfig = ({
         )}
       </div>
 
+      {/* 候选源池面板 */}
+      <div className='p-4 bg-gray-50 dark:bg-gray-900/60 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3'>
+        <button
+          type='button'
+          onClick={() => setPoolPanelOpen((open) => !open)}
+          className='w-full flex items-center justify-between gap-3 text-left'
+        >
+          <div className='flex flex-wrap items-center gap-2'>
+            <Database className='w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0' />
+            <h4 className='text-sm font-medium text-gray-900 dark:text-gray-100'>
+              候选源池
+            </h4>
+            <span className='text-xs text-gray-500 dark:text-gray-400'>
+              （候选 {poolCandidates.length}{' '}
+              个，不参与搜索；有效源不足时自动补源，定期换掉较慢的源）
+            </span>
+          </div>
+          {poolPanelOpen ? (
+            <ChevronUp size={18} className='text-gray-500 shrink-0' />
+          ) : (
+            <ChevronDown size={18} className='text-gray-500 shrink-0' />
+          )}
+        </button>
+
+        {poolPanelOpen && (
+          <div className='space-y-3'>
+            {storageMode === 'local' && (
+              <div className='text-xs text-amber-700 dark:text-amber-300'>
+                候选源池需要服务端存储，本地存储模式下不可用。
+              </div>
+            )}
+
+            <div className='flex flex-wrap items-center gap-4 text-xs text-gray-700 dark:text-gray-300'>
+              <label className='inline-flex items-center gap-2 cursor-pointer'>
+                <input
+                  type='checkbox'
+                  checked={poolConfig.enabled}
+                  onChange={(e) =>
+                    setPoolConfig((prev) => ({
+                      ...prev,
+                      enabled: e.target.checked,
+                    }))
+                  }
+                  className='rounded border-gray-300 text-blue-600 focus:ring-blue-500'
+                />
+                <span>启用候选源池</span>
+              </label>
+
+              <label className='inline-flex items-center gap-1.5'>
+                <span>目标启用数:</span>
+                <input
+                  type='number'
+                  min={1}
+                  max={100}
+                  value={poolConfig.targetActive}
+                  onChange={(e) =>
+                    setPoolConfig((prev) => ({
+                      ...prev,
+                      targetActive: Number(e.target.value) || 1,
+                    }))
+                  }
+                  className='w-16 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                />
+              </label>
+
+              <label className='inline-flex items-center gap-1.5'>
+                <span>同步间隔(小时):</span>
+                <input
+                  type='number'
+                  min={1}
+                  max={720}
+                  value={poolConfig.syncIntervalHours}
+                  onChange={(e) =>
+                    setPoolConfig((prev) => ({
+                      ...prev,
+                      syncIntervalHours: Number(e.target.value) || 24,
+                    }))
+                  }
+                  className='w-20 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                />
+              </label>
+
+              <button
+                onClick={handleSavePoolConfig}
+                disabled={
+                  storageMode === 'local' || isLoading('savePoolConfig')
+                }
+                className={`px-3 py-1 text-xs rounded-md transition-colors ${
+                  storageMode === 'local' || isLoading('savePoolConfig')
+                    ? buttonStyles.disabled
+                    : buttonStyles.success
+                }`}
+              >
+                {isLoading('savePoolConfig') ? '保存中...' : '保存源池设置'}
+              </button>
+
+              <button
+                onClick={handleRunPool}
+                disabled={storageMode === 'local' || isRunningPool}
+                className={`px-3 py-1.5 text-xs rounded-lg transition-colors flex items-center gap-1.5 ${
+                  storageMode === 'local' || isRunningPool
+                    ? buttonStyles.disabled
+                    : buttonStyles.primary
+                }`}
+                title='强制同步订阅 → 测活候选 → 补源 → 换优（需要几十秒到几分钟）'
+              >
+                {isRunningPool ? (
+                  <>
+                    <div className='w-3 h-3 border border-white border-t-transparent rounded-full animate-spin'></div>
+                    <span>运行中...</span>
+                  </>
+                ) : (
+                  <span>立即同步并换优</span>
+                )}
+              </button>
+            </div>
+
+            <div className='space-y-1.5'>
+              <div className='text-xs font-medium text-gray-700 dark:text-gray-300'>
+                订阅列表（修改后点「保存源池设置」生效）
+              </div>
+              {poolConfig.subscriptions.map((sub, index) => (
+                <div
+                  key={`${sub.url}-${index}`}
+                  className='flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300'
+                >
+                  <input
+                    type='checkbox'
+                    checked={sub.enabled}
+                    onChange={(e) =>
+                      setPoolConfig((prev) => ({
+                        ...prev,
+                        subscriptions: prev.subscriptions.map((s, i) =>
+                          i === index ? { ...s, enabled: e.target.checked } : s,
+                        ),
+                      }))
+                    }
+                    className='rounded border-gray-300 text-blue-600 focus:ring-blue-500'
+                  />
+                  <span className='font-medium shrink-0'>{sub.name}</span>
+                  <span
+                    className='truncate text-gray-500 dark:text-gray-400'
+                    title={sub.url}
+                  >
+                    {sub.url}
+                  </span>
+                  <button
+                    onClick={() =>
+                      setPoolConfig((prev) => ({
+                        ...prev,
+                        subscriptions: prev.subscriptions.filter(
+                          (_, i) => i !== index,
+                        ),
+                      }))
+                    }
+                    className='shrink-0 text-red-600 dark:text-red-400 hover:underline'
+                  >
+                    删除
+                  </button>
+                </div>
+              ))}
+              <div className='flex flex-wrap items-center gap-2 text-xs'>
+                <input
+                  type='text'
+                  placeholder='名称'
+                  value={newSubscription.name}
+                  onChange={(e) =>
+                    setNewSubscription((prev) => ({
+                      ...prev,
+                      name: e.target.value,
+                    }))
+                  }
+                  className='w-32 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                />
+                <input
+                  type='text'
+                  placeholder='订阅地址（JSON 或 base58 文本）'
+                  value={newSubscription.url}
+                  onChange={(e) =>
+                    setNewSubscription((prev) => ({
+                      ...prev,
+                      url: e.target.value,
+                    }))
+                  }
+                  className='flex-1 min-w-48 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                />
+                <button
+                  onClick={handleAddSubscription}
+                  className={buttonStyles.secondarySmall}
+                >
+                  添加订阅
+                </button>
+              </div>
+            </div>
+
+            {poolConfig.lastRunAt && poolConfig.lastSummary && (
+              <div className='text-xs text-gray-500 dark:text-gray-400 space-y-1'>
+                <div className='flex flex-wrap gap-x-4 gap-y-1'>
+                  <span>
+                    上次运行：{new Date(poolConfig.lastRunAt).toLocaleString()}
+                  </span>
+                  {poolConfig.lastSyncAt && (
+                    <span>
+                      上次同步：
+                      {new Date(poolConfig.lastSyncAt).toLocaleString()}
+                    </span>
+                  )}
+                  <span>
+                    同步 +{poolConfig.lastSummary.syncAdded} / -
+                    {poolConfig.lastSummary.syncRemoved}
+                  </span>
+                  <span>
+                    测活有效：{poolConfig.lastSummary.probedValid}/
+                    {poolConfig.lastSummary.probed}
+                  </span>
+                  <span>
+                    移除失效：{(poolConfig.lastSummary.prunedKeys ?? []).length}{' '}
+                    个
+                  </span>
+                  <span>
+                    当前启用：{poolConfig.lastSummary.activeValidCount} 个
+                  </span>
+                </div>
+                {poolConfig.lastSummary.syncErrors.length > 0 && (
+                  <div className='text-red-600 dark:text-red-400'>
+                    订阅同步失败：{poolConfig.lastSummary.syncErrors.join('；')}
+                  </div>
+                )}
+                {poolConfig.lastSummary.promoted.map((p) => (
+                  <div key={`promoted-${p.key}`}>
+                    补进：{p.name}
+                    {p.speedMbps !== undefined && `（${p.speedMbps} Mbps）`}
+                  </div>
+                ))}
+                {poolConfig.lastSummary.swapped.map((w) => (
+                  <div key={`swapped-${w.in.key}`}>
+                    换优：{w.out.name}
+                    {w.out.speedMbps !== undefined &&
+                      `（${w.out.speedMbps} Mbps）`}{' '}
+                    换成 {w.in.name}
+                    {w.in.speedMbps !== undefined &&
+                      `（${w.in.speedMbps} Mbps）`}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className='border border-gray-200 dark:border-gray-700 rounded-lg max-h-80 overflow-y-auto overflow-x-auto relative'>
+              <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
+                <thead className='bg-gray-50 dark:bg-gray-900 sticky top-0 z-10'>
+                  <tr>
+                    {[
+                      '名称',
+                      '来源',
+                      '状态',
+                      '速度',
+                      '延迟',
+                      '连续有效',
+                      '操作',
+                    ].map((label) => (
+                      <th
+                        key={label}
+                        className={`px-4 py-2 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${
+                          label === '操作' ? 'text-right' : 'text-left'
+                        }`}
+                      >
+                        {label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
+                  {poolCandidates.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={7}
+                        className='px-4 py-6 text-center text-xs text-gray-500 dark:text-gray-400'
+                      >
+                        候选池为空，点「立即同步并换优」拉取订阅
+                      </td>
+                    </tr>
+                  )}
+                  {poolCandidates.map((candidate) => (
+                    <tr key={candidate.key}>
+                      <td
+                        className='px-4 py-2 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-48 truncate'
+                        title={candidate.api}
+                      >
+                        {candidate.name}
+                      </td>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-600 dark:text-gray-400'>
+                        {candidate.origin === 'demoted'
+                          ? '换下的正式源'
+                          : candidate.origin}
+                      </td>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs'>
+                        <span
+                          className={`px-2 py-1 rounded-full ${
+                            candidate.lastHeartbeatStatus === 'valid'
+                              ? 'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
+                              : candidate.lastHeartbeatStatus === 'invalid'
+                                ? 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
+                                : 'bg-gray-100 dark:bg-gray-900/20 text-gray-600 dark:text-gray-400'
+                          }`}
+                          title={candidate.lastHeartbeatMessage}
+                        >
+                          {candidate.lastHeartbeatStatus === 'valid'
+                            ? '有效'
+                            : candidate.lastHeartbeatStatus === 'invalid'
+                              ? '失效'
+                              : '未检测'}
+                        </span>
+                      </td>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300'>
+                        {candidate.lastHeartbeatSpeedMbps !== undefined
+                          ? `${candidate.lastHeartbeatSpeedMbps} Mbps`
+                          : '-'}
+                      </td>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300'>
+                        {candidate.lastHeartbeatLatencyMs !== undefined
+                          ? `${candidate.lastHeartbeatLatencyMs} ms`
+                          : '-'}
+                      </td>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300'>
+                        {candidate.consecutiveValid || 0}
+                      </td>
+                      <td className='px-4 py-2 whitespace-nowrap text-right text-xs space-x-2'>
+                        <button
+                          onClick={() => handlePromoteCandidate(candidate.key)}
+                          disabled={isLoading(
+                            `promoteCandidate_${candidate.key}`,
+                          )}
+                          className={`${buttonStyles.roundedSuccess} ${
+                            isLoading(`promoteCandidate_${candidate.key}`)
+                              ? 'opacity-50 cursor-not-allowed'
+                              : ''
+                          }`}
+                        >
+                          提为正式源
+                        </button>
+                        <button
+                          onClick={() => handleRemoveCandidate(candidate.key)}
+                          disabled={isLoading(
+                            `removeCandidate_${candidate.key}`,
+                          )}
+                          className={`${buttonStyles.roundedSecondary} ${
+                            isLoading(`removeCandidate_${candidate.key}`)
+                              ? 'opacity-50 cursor-not-allowed'
+                              : ''
+                          }`}
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* 添加视频源表单 */}
       <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4'>
         <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
@@ -4655,6 +5190,12 @@ const VideoSourceConfig = ({
                   title='关闭后该源将跳过 m3u8 广告过滤代理，直连上游'
                 >
                   广告过滤
+                </th>
+                <th
+                  className='px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  title='锁定后，候选源池换优时永不换下该源'
+                >
+                  锁定
                 </th>
                 <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
                   有效性

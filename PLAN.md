@@ -105,7 +105,6 @@
 - 阶段 2 第 3 项：核实后，`page.tsx` 现有的两个 `video:timeupdate` 回调以及 `volumechange`、`ratechange` 回调都只写 ref / localStorage，没有任何整页 `setState`（跳过片头片尾已限频 1.5 秒，进度保存 5 秒 / 20 秒一次）。`saveCurrentPlayProgress` 里的 `savePlayRecord` 会派发 `playRecordsUpdated` 事件，但只有首页的 `ContinueWatching` 监听，播放页不受影响。所以这一项没有改代码。真正的卡顿来源更可能是背景动画（已处理）和 Artplayer 弹幕插件，后者由阶段 3 的 `DanmakuLayer` 取代。
 - 阶段 2 第 1 项：`ParticleBackground` 的 lite 模式同时会让 `.animate-pulse`、`.image-placeholder-shimmer` 动画停掉并去掉 `.video-card-root` 阴影，这些在 `/play`、`/live` 上本来就不关键，已接受。
 
-
 ### 阶段 3–4 执行记录
 
 - 开发页 `/dev/player` 使用 Mux 公共测试流（`files.vidstack.io` 在本地被 CORS 拦截）；生产环境返回 404，已用 `next start` 验证。
@@ -122,3 +121,133 @@
 - 手机（<768px）的选集/换源改为播放器下方的入口条 + 底部 `<dialog>` 面板；平板竖屏（≥768px）沿用右侧面板。
 - 音量记忆：旧版靠 Artplayer 自带存储，现在页面自己写入 `decotv_player_volume`（默认 0.7）。
 - 未在真实线上片源和真机（iOS、Chromecast 设备）上验证；音轨切换用重写后的 Apple 测试流验证（两个音轨），私有库只验证了进度上报请求。
+
+---
+
+# 第二部分：候选源池 + 定期换优
+
+分支：`feat/source-pool`（基于 `fix/source-heartbeat`，心跳修复已在其中）
+
+## 目标
+
+1. 从订阅仓库拉取视频源，放进「候选源池」。候选源不参与搜索。
+2. 定期测活候选源。
+3. 有效源少于目标数时，从候选池挑最好的补上（自动补源）。
+4. 定期把正式源里较差的换成候选池里明显更好的（定期换优），包括内置的 8 个默认源。
+5. 后台可以看到和管理这一切。告警只在后台显示，不做外部推送。
+
+## 背景
+
+- 服务器在海外，用户在马来西亚。测出的速度是「服务器 → CDN」，只能当排序参考，换优要有足够余量，避免来回抖动。
+- 心跳逻辑在 `src/lib/source-heartbeat.ts`，必须复用：`probeVideoSource`、`runWithConcurrency`、`rankSourcesByQuality`、`countActiveValidSources`、`DISABLE_AFTER_FAILURES`，以及 `getLatestConfig` 回写模式（测完重新读最新配置，只写自己负责的字段）。
+- 定时入口：`src/app/api/cron/route.ts`，由 `start.js` 每小时调用。
+- 已有单 URL 配置订阅功能：`src/app/api/admin/config_subscription/fetch/route.ts`（包含 base58 解码），`src/lib/config.ts` 里有解析 `api_site` 的逻辑。解析订阅时复用或抽取这些，不要另写一套。
+- 搜索只用排名前 `MAX_SEARCH_SOURCES`（默认 10）个启用源。
+
+## 数据模型（`src/lib/admin.types.ts`）
+
+- `AdminConfig.SourcePoolConfig`：
+  - `enabled`：默认 true。
+  - `subscriptions: { name, url, enabled }[]`：默认两条，都启用：
+    1. `hafrey1 jin18`：`https://raw.githubusercontent.com/hafrey1/LunaTV-config/refs/heads/main/jin18.txt`
+    2. `DaLongZhuaZi sub`：`https://raw.githubusercontent.com/DaLongZhuaZi/moontv-config/main/sub.txt`（base58 文本）
+  - `targetActive`：默认 `MAX_SEARCH_SOURCES`。
+  - `syncIntervalHours`：默认 24。
+  - `lastSyncAt`、`lastRunAt`、`lastSummary`。
+- `AdminConfig.SourcePool: PoolCandidate[]`：候选源，和正式源分开存放，避免后台正式源表格被几十上百个候选撑爆。
+  - 字段：源的基本字段，加上 `origin`（订阅名，或 `'demoted'` 表示从正式源换下来的）、心跳字段、`heartbeatFailCount`、`consecutiveValid`。
+- `SourceConfig` 每项新增：
+  - `pinned?: boolean`：锁定，永不被换下。
+  - `addedByPool?: boolean`：由源池补进来的。
+
+## 流程（新文件 `src/lib/source-pool.ts`，逻辑尽量写成可测的纯函数）
+
+1. **同步订阅**：距上次超过 `syncIntervalHours` 才执行，或者后台手动点「立即同步」。
+   - 支持两种格式：JSON（`{ api_site: { key: { name, api, detail, is_adult } } }`）和 base58 编码的文本。
+   - 丢弃以下几类：
+     - 成人源：`is_adult` 为真，或者命中项目现有的成人判定逻辑。
+     - API 不是 http(s) 的。
+     - 已经在正式源里的：按 key，或按规范化后的 api URL 比较。
+     - 多个订阅之间重复的：同样按 key 或规范化 api URL 去重，先出现的订阅胜出（`origin` 记它的名字）。
+     - 指向内网的：localhost、私有 IP、环回地址、链路本地地址，用来防 SSRF。
+   - 新的加入候选池，已有的更新 name 和 detail。订阅里已经消失、而且不是 `demoted` 的候选移除。
+   - 候选池上限 200。
+2. **测活候选**：每轮最多测 60 个，优先测 `lastHeartbeatAt` 最旧的。
+   - 成功：`consecutiveValid += 1`，失败计数清零。
+   - 失败：`consecutiveValid = 0`，失败计数加一。
+   - 连续失败 6 次的候选从池里移除（`demoted` 也适用），移除的 key 记进摘要 `prunedKeys`。
+3. **补源**：`countActiveValidSources(正式源) < targetActive` 时，从候选池里选可用的源，按 `rankSourcesByQuality` 排序，取最好的补进正式源。
+   - 可用的意思：最近一次有效，并且 `consecutiveValid >= 2`。
+   - 补进来的源设置 `enabled`、`addedByPool: true`，并从候选池移除。
+4. **换优**：
+   - 只考虑没锁定、启用中、最近有效、有测速结果的正式源，其中速度最慢的一个。
+   - 如果候选池里最好的可用候选比它快 1.5 倍以上，并且绝对差值 ≥ 1 Mbps，就交换：
+     - 候选进正式源。
+     - 被换下的源连同完整字段一起移进候选池，`origin: 'demoted'`。它之后仍会被测，以后有机会换回来。
+   - 每轮最多换 2 个，防止抖动。
+   - 不动的源：手动禁用的、心跳禁用的、锁定的。
+5. 每轮结果记进 `SourcePoolConfig.lastSummary`：同步新增和移除数、测了多少、补了哪些、换了哪些（哪个换下、哪个换上、各自速度）。
+
+在 cron 里接在心跳之后执行，按 `SourcePoolConfig.lastRunAt` 和心跳间隔判断是否到期。持久化必须用 `getLatestConfig` 模式，只回写 `SourcePool`、`SourcePoolConfig`，以及被补进、被换下涉及的 `SourceConfig` 条目。同进程只能同时跑一轮。
+
+## API
+
+新建 `src/app/api/admin/source/pool/route.ts`。鉴权方式照抄 `src/app/api/admin/source/heartbeat/route.ts`。
+
+支持以下 action：
+
+- `run`：同步（强制）+ 测活 + 补源 + 换优。
+- `sync`：只同步订阅。
+- `update_config`：改订阅列表、开关、`targetActive`、`syncIntervalHours`。
+- `promote`：手动把某个候选提为正式源。
+- `remove_candidate`：删除某个候选。
+- `pin`：锁定或解锁某个正式源。
+
+本地存储模式（localstorage）下，第一版只返回明确提示「候选源池需要服务端存储」，并在「待决问题」记一条。
+
+## 后台 UI（`src/app/admin/page.tsx`，沿用现有组件和样式）
+
+- 视频源配置区新增「候选源池」折叠面板：
+  - 开关、目标启用数、同步间隔。
+  - 订阅列表：增、删、启用。
+  - 「立即同步并换优」按钮。
+  - 上次运行摘要，列出补进和换掉的源。
+  - 候选表：名称、来源订阅、状态、速度、延迟、连续有效次数、「提为正式源」和「删除」操作。
+- 正式源表格：
+  - 新增「锁定」开关。
+  - 补进来的源显示「自动补充」标记。
+- 有效源偏低的横幅不变。
+
+## 测试（`__tests__/source-pool.test.js`）
+
+- 订阅解析：JSON、base58、成人源过滤、内网地址过滤、和正式源去重。
+- 补源：只挑 `consecutiveValid >= 2` 的源，补到目标数为止。
+- 换优：
+  - 满足 1.5 倍和 1 Mbps 才换。
+  - 每轮最多换 2 个。
+  - 锁定的、手动禁用的不换。
+  - 被换下的进候选池，`origin` 为 `demoted`。
+- 回写不覆盖测试期间的其他修改（照 `source-heartbeat.test.js` 里的写法）。
+
+## 规则
+
+和第一部分相同：
+
+- 不加新依赖（`bs58` 已经有了），不 commit、不 push。
+- typecheck、lint:strict、test 必须通过。
+- 改动小而准，沿用现有风格。
+
+拿不准的地方写进下面的「第二部分待决问题」，不要自己猜。
+
+## 第二部分待决问题
+
+1. 成人源判定：订阅里的成人源多数没有 `is_adult` 标记，只在名称里写 🔞（DaLongZhuaZi 订阅 101 个里有 38 个是这样）。现有 `yellowWords` 是给分类名用的，覆盖不到，所以 `source-pool.ts` 额外加了一组名称关键词（🔞、18+、成人、色情、黄色、老色、色猫、黄av、souav、porn）。关键词表不可能穷尽，是否需要换成别的办法（比如只收白名单订阅，或者人工审核后才能提为正式源）？（已采用默认）
+2. 候选池里一直失效的源：已定，连续失败 6 次后从池里移除（`demoted` 也适用），移除的 key 记进每轮摘要（`prunedKeys`），后台摘要显示个数。注意：订阅里仍列着的源，下次同步会重新加入候选池，再从头计数。（已解决）
+3. SSRF 范围：已解决。新增服务端模块 `src/lib/url-guard.ts`，`guardedFetch` 对心跳和源池的每一次对外请求（API、主 m3u8、子 m3u8、分片、订阅）手动跟随重定向（最多 5 跳），每一跳前都拒绝非 http(s)、localhost、私有/环回/链路本地地址（含 DNS 解析结果），被拦截时探测判为失效，信息为「目标地址指向内网，已拦截」。残留：检查时和 fetch 各解析一次 DNS，无法完全防住 DNS rebinding。
+4. `from: 'config'` 的正式源（来自「配置文件」）不参与换优：被移出正式源后，下次刷新配置会把它重新加回来，造成重复。默认的 8 个内置源是 `from: 'custom'`，可以被换下。如果要让配置文件源也可换，需要先定义「被换下后配置文件里的条目怎么处理」。（已采用默认）
+5. 本地存储模式（localstorage）第一版不支持候选源池：接口返回「候选源池需要服务端存储」，后台面板的按钮置灰。要不要做本地模式？（已采用默认）
+6. 升级后默认行为：已有部署的配置里没有 `SourcePoolConfig`，会按默认值（启用、两个订阅）运行，第一次 cron 就会同步订阅并开始测活、补源、换优。是否希望已有部署默认关闭，由管理员手动开启？（已采用默认）
+7. 同步间隔（默认 24 小时）和测活/补源/换优的节奏（跟随心跳间隔，默认 60 分钟）是分开的。每轮只测 60 个候选，200 个候选约 4 轮测完一遍。这个节奏是否合适？（已采用默认）
+8. 补源只在「启用且未失效的源数 < 目标数」时触发；已经失败一次但还没被禁用的源不计入有效数，可能多补一个，等它恢复后会超过目标数（搜索只用前 10 个，不影响结果）。是否接受？（已采用默认）
+9. 被换下的源重新进入候选池时 `consecutiveValid` 重置为 0，需要重新连续测活 2 次才有资格换回来；加上 1.5 倍和 1 Mbps 的门槛，一般不会来回抖动。如果想让换下的源冷却更久（比如 N 天内不换回），需要补一个字段。（已采用默认）
+10. 多个订阅用「名称」区分来源（`origin`）。订阅改名或删除后，它名下的候选在下次同步时会被移除（已换下的 `demoted` 除外）。（已采用默认）
