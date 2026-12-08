@@ -2133,8 +2133,10 @@ function PlayPageClient() {
       id: string,
     ): Promise<SearchResult[]> => {
       try {
+        // 播放地址必须是最新的：接口响应带 2 小时浏览器缓存，修复解析后旧地址仍会被用上。
         const detailResponse = await fetch(
           `/api/detail?source=${source}&id=${id}`,
+          { cache: 'no-store' },
         );
         if (!detailResponse.ok) {
           throw new Error('获取视频详情失败');
@@ -2154,6 +2156,7 @@ function PlayPageClient() {
       try {
         const response = await fetch(
           `/api/search?q=${encodeURIComponent(query.trim())}`,
+          { cache: 'no-store' },
         );
         if (!response.ok) {
           throw new Error('搜索失败');
