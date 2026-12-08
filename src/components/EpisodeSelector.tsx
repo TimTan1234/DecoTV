@@ -959,7 +959,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                           {/* 网络信息 - 底部 */}
                           <div className='flex items-end h-6'>
                             {(() => {
-                              if (isTesting) {
+                              if (isTesting && !videoInfo?.fromCache) {
                                 return (
                                   <div className='flex items-center gap-1.5 text-xs font-medium text-cyan-600 dark:text-cyan-300'>
                                     <Wifi className='h-3 w-3' />
@@ -1003,6 +1003,11 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                                           )} font-medium text-xs`}
                                         >
                                           速度 {videoInfo.loadSpeed}
+                                          {videoInfo.fromCache ? (
+                                            <span className='ml-1 text-[10px] font-normal text-gray-400 dark:text-gray-500'>
+                                              缓存
+                                            </span>
+                                          ) : null}
                                         </div>
                                       ) : videoInfo.message &&
                                         (videoInfo.failureKind === 'resolver' ||

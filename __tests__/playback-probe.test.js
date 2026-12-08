@@ -121,9 +121,7 @@ describe('playback proxy fallback selection', () => {
 
     try {
       const result = await probePlaybackUrl(malformedProxyUrl, {
-        request: new Request(
-          'https://decotv.example.com/api/playback/probe',
-        ),
+        request: new Request('https://decotv.example.com/api/playback/probe'),
         timeoutMs: 1000,
         mediaType: 'hls',
       });
@@ -165,9 +163,7 @@ describe('playback proxy fallback selection', () => {
 
     try {
       const result = await probePlaybackUrl(proxyManifest, {
-        request: new Request(
-          'https://decotv.example.com/api/playback/probe',
-        ),
+        request: new Request('https://decotv.example.com/api/playback/probe'),
         timeoutMs: 1000,
         mediaType: 'hls',
       });
@@ -176,6 +172,46 @@ describe('playback proxy fallback selection', () => {
       expect(result.resolvedUrl).toBe(directManifest);
     } finally {
       global.fetch = originalFetch;
+    }
+  });
+
+  it('probes the original manifest first when client direct is on, keeping the proxy url as the playback url', async () => {
+    const directManifest = 'https://decotv.example.com/upstream/movie.m3u8';
+    const proxyManifest =
+      'https://decotv.example.com/api/proxy/m3u8-filter?url=' +
+      encodeURIComponent(directManifest) +
+      '&sig=abc';
+    const originalFetch = global.fetch;
+    const originalFlag = process.env.M3U8_DIRECT_MEDIA;
+    process.env.M3U8_DIRECT_MEDIA = 'true';
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('#EXTM3U\n#EXTINF:6,\nsegment-1.ts', {
+          headers: { 'Content-Type': 'application/vnd.apple.mpegurl' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0, 1, 2, 3]), {
+          headers: { 'Content-Type': 'video/mp2t' },
+        }),
+      );
+
+    try {
+      const result = await probePlaybackUrl(proxyManifest, {
+        request: new Request('https://decotv.example.com/api/playback/probe'),
+        timeoutMs: 1000,
+        mediaType: 'hls',
+      });
+
+      expect(result.status).toBe('ok');
+      expect(result.resolvedUrl).toBe(proxyManifest);
+      // 第一个请求直接打向原始清单，没有绕自己的代理接口
+      expect(String(global.fetch.mock.calls[0][0])).toBe(directManifest);
+    } finally {
+      global.fetch = originalFetch;
+      if (originalFlag === undefined) delete process.env.M3U8_DIRECT_MEDIA;
+      else process.env.M3U8_DIRECT_MEDIA = originalFlag;
     }
   });
 });

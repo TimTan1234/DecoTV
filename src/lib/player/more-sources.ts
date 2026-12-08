@@ -78,17 +78,27 @@ export function hasPreferredResolutionSource(
   );
 }
 
-/** 已实测的源里排名最靠前的一个 */
-export function pickTopSource(
+/** 已实测的源里排名最靠前的 limit 个 */
+export function pickTopSources(
   sources: SearchResult[],
   results: Map<string, VideoSourceTestResult>,
-): SearchResult | undefined {
+  limit: number,
+): SearchResult[] {
   const keyOf = (source: SearchResult) => `${source.source}-${source.id}`;
   return sources
     .filter((source) => isVerifiedPlaybackResult(results.get(keyOf(source))))
     .sort((a, b) =>
       comparePlaybackMetrics(results.get(keyOf(a)), results.get(keyOf(b))),
-    )[0];
+    )
+    .slice(0, limit);
+}
+
+/** 已实测的源里排名最靠前的一个 */
+export function pickTopSource(
+  sources: SearchResult[],
+  results: Map<string, VideoSourceTestResult>,
+): SearchResult | undefined {
+  return pickTopSources(sources, results, 1)[0];
 }
 
 /**

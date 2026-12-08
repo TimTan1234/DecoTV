@@ -5,8 +5,10 @@ import React, { Suspense } from 'react';
 
 import './globals.css';
 
+import { buildAdFilterConfigFromEnv } from '@/lib/ad-filter';
 import { getAuthMode, isPublicAdminAllowed } from '@/lib/auth-mode';
 import { getConfig } from '@/lib/config';
+import { isClientDirectConfigured } from '@/lib/player/direct-manifest';
 
 import { GlobalCacheProvider } from '@/contexts/GlobalCacheContext';
 
@@ -119,6 +121,9 @@ export default async function RootLayout({
     SEARCH_RESULT_LOAD_MODE: searchResultLoadMode,
     AUTH_MODE: getAuthMode(),
     PUBLIC_ALLOW_ADMIN: isPublicAdminAllowed(),
+    // 浏览器直连 m3u8 并在本地去广告（M3U8_CLIENT_DIRECT=false 恢复全部走服务器）
+    M3U8_CLIENT_DIRECT: isClientDirectConfigured(),
+    AD_FILTER_CONFIG: buildAdFilterConfigFromEnv(),
   };
 
   return (

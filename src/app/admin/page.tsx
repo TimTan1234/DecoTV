@@ -383,6 +383,9 @@ interface DataSource {
   lastHeartbeatAt?: string;
   lastHeartbeatStatus?: 'valid' | 'invalid';
   lastHeartbeatMessage?: string;
+  lastHeartbeatSpeedMbps?: number;
+  lastPeakSpeedMbps?: number;
+  lastPeakAt?: string;
   heartbeatFailCount?: number;
   is_adult?: boolean; // 标记是否为成人资源
   disable_ad_filter?: boolean; // 该源不走 m3u8 广告过滤代理
@@ -4016,6 +4019,19 @@ const VideoSourceConfig = ({
                 ? '心跳禁用'
                 : '已禁用'}
           </span>
+          {source.lastHeartbeatSpeedMbps !== undefined && (
+            <div className='mt-1 text-[10px] text-gray-500 dark:text-gray-400'>
+              {source.lastHeartbeatSpeedMbps} Mbps
+              {source.lastPeakSpeedMbps !== undefined && (
+                <span
+                  className='ml-1 text-amber-600 dark:text-amber-400'
+                  title={`高峰时段测速${source.lastPeakAt ? `（${new Date(source.lastPeakAt).toLocaleString()}）` : ''}`}
+                >
+                  高峰 {source.lastPeakSpeedMbps} Mbps
+                </span>
+              )}
+            </div>
+          )}
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
           <button
@@ -4820,6 +4836,14 @@ const VideoSourceConfig = ({
                         {candidate.lastHeartbeatSpeedMbps !== undefined
                           ? `${candidate.lastHeartbeatSpeedMbps} Mbps`
                           : '-'}
+                        {candidate.lastPeakSpeedMbps !== undefined && (
+                          <span
+                            className='ml-1 text-amber-600 dark:text-amber-400'
+                            title={`高峰时段测速${candidate.lastPeakAt ? `（${new Date(candidate.lastPeakAt).toLocaleString()}）` : ''}`}
+                          >
+                            高峰 {candidate.lastPeakSpeedMbps} Mbps
+                          </span>
+                        )}
                       </td>
                       <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300'>
                         {candidate.lastHeartbeatLatencyMs !== undefined

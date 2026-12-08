@@ -38,9 +38,16 @@ import {
   matchesPlayTarget,
   pickNewMoreSources,
   pickTopSource,
+  pickTopSources,
   shouldRemindBetterSource,
 } from '@/lib/player/more-sources';
 import { selectImmediatePlaybackUrl } from '@/lib/player/playback-source';
+import { preconnectManifest } from '@/lib/player/preconnect';
+import {
+  loadCachedSourceResults,
+  pickCachedInitialSource,
+  saveSourceProbeResult,
+} from '@/lib/player/probe-cache';
 import {
   clearSourceFailure,
   recordSourceFailure,
@@ -1226,9 +1233,13 @@ function PlayPageClient() {
       options: { force?: boolean } = {},
     ) => {
       const sourceKey = getSourceProbeKey(source);
+      const episodeUrl = getSourceEpisodeUrl(source);
+      if (episodeUrl) saveSourceProbeResult(source, episodeUrl, result);
       setSourceVideoInfoMap((prev) => {
         const next = new Map(prev);
-        const previous = next.get(sourceKey);
+        // 缓存占位只是实测前的参考，实测结果一律覆盖它
+        const cachedPlaceholder = next.get(sourceKey)?.fromCache;
+        const previous = cachedPlaceholder ? undefined : next.get(sourceKey);
         if (
           !options.force &&
           previous &&
@@ -1253,7 +1264,7 @@ function PlayPageClient() {
         return next;
       });
     },
-    [],
+    [getSourceEpisodeUrl],
   );
 
   const probePlaybackSource = useCallback(
@@ -1275,7 +1286,7 @@ function PlayPageClient() {
       } = options;
 
       const cached = sourceVideoInfoMapRef.current.get(sourceKey);
-      if (!force && cached) return cached;
+      if (!force && cached && !cached.fromCache) return cached;
 
       const probeController = new AbortController();
       const abortFromParent = () => probeController.abort();
@@ -1533,6 +1544,25 @@ function PlayPageClient() {
     }
   };
 
+  // 把当前这集的新鲜测速缓存作为占位放进测速结果（不覆盖已有结果），实测后会被覆盖
+  const seedCachedProbeResults = (sources: SearchResult[]) => {
+    const cached = loadCachedSourceResults(
+      sources,
+      currentEpisodeIndexRef.current,
+    );
+    const next = new Map(sourceVideoInfoMapRef.current);
+    let changed = false;
+    cached.forEach((result, key) => {
+      if (!next.has(key)) {
+        next.set(key, result);
+        changed = true;
+      }
+    });
+    if (!changed) return;
+    sourceVideoInfoMapRef.current = next;
+    setSourceVideoInfoMap(next);
+  };
+
   // 播放源优选函数
   const preferBestSource = async (
     sources: SearchResult[],
@@ -1542,6 +1572,15 @@ function PlayPageClient() {
       sources,
       currentEpisodeIndexRef.current,
     );
+    // 有新鲜的测速缓存且属于第 1、2 档的源时直接用它起播，不等测速；
+    // 后台的自动测速照常进行，测出更好的源由「更好源提醒」处理。
+    seedCachedProbeResults(sources);
+    const cachedSource = pickCachedInitialSource(
+      sources,
+      currentEpisodeIndexRef.current,
+    );
+    if (cachedSource) return cachedSource;
+
     const autoProbeTimeoutMs = INITIAL_PREFER_PROBE_TIMEOUT_MS;
     const acceptableStartupMs = INITIAL_PREFER_PROBE_TIMEOUT_MS;
 
@@ -1667,6 +1706,7 @@ function PlayPageClient() {
       }
     }
 
+    seedCachedProbeResults(availableSources);
     void runSourceProbeQueue(availableSources, {
       mode: 'auto',
       force: false,
@@ -1738,6 +1778,15 @@ function PlayPageClient() {
     moreSourcesAutoTriedRef.current = true;
     void searchMoreSources();
   });
+
+  // 换源列表里排名前 2 的源提前建立连接，切过去时少等一次握手
+  useEffect(() => {
+    pickTopSources(availableSources, sourceVideoInfoMap, 2).forEach((source) =>
+      preconnectManifest(
+        source.episodes?.[currentEpisodeIndex] || source.episodes?.[0],
+      ),
+    );
+  }, [availableSources, sourceVideoInfoMap, currentEpisodeIndex]);
 
   // 换集或换源后，旧的提示不再适用
   useEffect(() => {

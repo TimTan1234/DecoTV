@@ -5,7 +5,12 @@ const {
   countActiveValidSources,
   DEFAULT_PRESET_VIDEO_SOURCES,
   extractFirstM3u8UrlFromVodList,
+  getEffectiveSpeedMbps,
+  getPeakSessionDate,
   isHeartbeatDue,
+  isPeakProbeDue,
+  isWithinPeakHours,
+  normalizePeakHoursConfig,
   normalizeSourceHeartbeatConfig,
   rankSourcesByQuality,
   runSourceHeartbeat,
@@ -335,5 +340,245 @@ describe('source-heartbeat', () => {
     expect(byKey.new.lastHeartbeatStatus).toBeUndefined();
     expect(byKey.gone).toBeUndefined();
     expect(snapshot.SourceConfig[0].lastHeartbeatStatus).toBeUndefined();
+  });
+});
+
+describe('peak hours', () => {
+  const kl = (extra = {}) => ({
+    enabled: true,
+    timezone: 'Asia/Kuala_Lumpur',
+    startHour: 20,
+    endHour: 23,
+    ...extra,
+  });
+
+  it('defaults to 20-23 Asia/Kuala_Lumpur and normalizes bad input', () => {
+    expect(normalizeSourceHeartbeatConfig().peakHours).toEqual(kl());
+    expect(normalizePeakHoursConfig({ timezone: 'Not/AZone' }).timezone).toBe(
+      'Asia/Kuala_Lumpur',
+    );
+    // 起止相同或超出 0-23 都回到默认
+    expect(normalizePeakHoursConfig({ startHour: 5, endHour: 5 })).toEqual(
+      kl(),
+    );
+    expect(normalizePeakHoursConfig({ startHour: -1, endHour: 30 })).toEqual(
+      kl(),
+    );
+    expect(
+      normalizePeakHoursConfig({ enabled: false, startHour: 19, endHour: 22 }),
+    ).toMatchObject({ enabled: false, startHour: 19, endHour: 22 });
+    // 心跳配置整体 normalize 时保留高峰配置
+    const cfg = normalizeSourceHeartbeatConfig({
+      peakHours: { ...kl(), startHour: 18, lastRunAt: '2026-01-01T12:00:00Z' },
+    });
+    expect(cfg.peakHours).toMatchObject({
+      startHour: 18,
+      lastRunAt: '2026-01-01T12:00:00Z',
+    });
+  });
+
+  it('judges the window in the configured timezone (end exclusive)', () => {
+    // 12:00Z = 20:00 吉隆坡 (UTC+8)
+    expect(isWithinPeakHours(kl(), new Date('2026-01-01T12:00:00Z'))).toBe(
+      true,
+    );
+    expect(isWithinPeakHours(kl(), new Date('2026-01-01T14:59:00Z'))).toBe(
+      true,
+    );
+    // 15:00Z = 23:00 吉隆坡，结束小时不含
+    expect(isWithinPeakHours(kl(), new Date('2026-01-01T15:00:00Z'))).toBe(
+      false,
+    );
+    // 同一时刻 UTC 的 20 点不是吉隆坡的高峰
+    expect(isWithinPeakHours(kl(), new Date('2026-01-01T20:00:00Z'))).toBe(
+      false,
+    );
+    // 换成 UTC 时区后判断随之改变
+    expect(
+      isWithinPeakHours(
+        kl({ timezone: 'UTC' }),
+        new Date('2026-01-01T20:00:00Z'),
+      ),
+    ).toBe(true);
+  });
+
+  it('handles windows that cross midnight', () => {
+    const peak = kl({ startHour: 22, endHour: 2 });
+    // 吉隆坡 22:30 / 01:30 在窗口内，02:00 / 12:00 不在
+    expect(isWithinPeakHours(peak, new Date('2026-01-01T14:30:00Z'))).toBe(
+      true,
+    );
+    expect(isWithinPeakHours(peak, new Date('2026-01-01T17:30:00Z'))).toBe(
+      true,
+    );
+    expect(isWithinPeakHours(peak, new Date('2026-01-01T18:00:00Z'))).toBe(
+      false,
+    );
+    expect(isWithinPeakHours(peak, new Date('2026-01-01T04:00:00Z'))).toBe(
+      false,
+    );
+    // 午夜之后仍算前一天开始的那一场
+    expect(getPeakSessionDate(peak, new Date('2026-01-01T14:30:00Z'))).toBe(
+      '2026-01-01',
+    );
+    expect(getPeakSessionDate(peak, new Date('2026-01-01T17:30:00Z'))).toBe(
+      '2026-01-01',
+    );
+  });
+
+  it('is due once per session, regardless of the heartbeat interval', () => {
+    const config = (extra = {}) =>
+      normalizeSourceHeartbeatConfig({ intervalMinutes: 1440, ...extra });
+    const inPeak = new Date('2026-01-01T12:30:00Z'); // 吉隆坡 20:30
+    expect(isPeakProbeDue(config(), inPeak)).toBe(true);
+    expect(isPeakProbeDue(config(), new Date('2026-01-01T10:00:00Z'))).toBe(
+      false,
+    );
+
+    // 今天已经测过 → 不再测；第二天再测
+    const done = config({
+      peakHours: { ...kl(), lastRunAt: '2026-01-01T12:05:00Z' },
+    });
+    expect(isPeakProbeDue(done, new Date('2026-01-01T13:30:00Z'))).toBe(false);
+    expect(isPeakProbeDue(done, new Date('2026-01-02T12:30:00Z'))).toBe(true);
+
+    // 跨午夜窗口：23 点测过，次日凌晨同一场不再测
+    const night = config({
+      peakHours: {
+        ...kl({ startHour: 22, endHour: 2 }),
+        lastRunAt: '2026-01-01T14:10:00Z', // 吉隆坡 22:10
+      },
+    });
+    expect(isPeakProbeDue(night, new Date('2026-01-01T17:30:00Z'))).toBe(false);
+    expect(isPeakProbeDue(night, new Date('2026-01-02T14:30:00Z'))).toBe(true);
+
+    expect(
+      isPeakProbeDue(config({ peakHours: kl({ enabled: false }) }), inPeak),
+    ).toBe(false);
+    expect(isPeakProbeDue(config({ enabled: false }), inPeak)).toBe(false);
+  });
+
+  it('uses the smaller of peak and last speed when the peak is within 3 days', () => {
+    const now = Date.parse('2026-01-10T00:00:00Z');
+    const at = (daysAgo) => new Date(now - daysAgo * 86400000).toISOString();
+    const base = { key: 'a', lastHeartbeatSpeedMbps: 10 };
+    expect(
+      getEffectiveSpeedMbps(
+        { ...base, lastPeakSpeedMbps: 3, lastPeakAt: at(2) },
+        now,
+      ),
+    ).toBe(3);
+    // 高峰比日常还快，仍取较小值
+    expect(
+      getEffectiveSpeedMbps(
+        { ...base, lastPeakSpeedMbps: 30, lastPeakAt: at(2) },
+        now,
+      ),
+    ).toBe(10);
+    expect(
+      getEffectiveSpeedMbps(
+        { ...base, lastPeakSpeedMbps: 3, lastPeakAt: at(4) },
+        now,
+      ),
+    ).toBe(10);
+    expect(getEffectiveSpeedMbps({ key: 'a' }, now)).toBeUndefined();
+  });
+
+  it('ranks by effective (peak-aware) speed', () => {
+    const now = Date.parse('2026-01-10T00:00:00Z');
+    const recent = new Date(now - 86400000).toISOString();
+    const ranked = rankSourcesByQuality(
+      [
+        {
+          key: 'fast_by_day',
+          lastHeartbeatStatus: 'valid',
+          lastHeartbeatSpeedMbps: 12,
+          lastPeakSpeedMbps: 2,
+          lastPeakAt: recent,
+        },
+        {
+          key: 'steady',
+          lastHeartbeatStatus: 'valid',
+          lastHeartbeatSpeedMbps: 6,
+          lastPeakSpeedMbps: 5,
+          lastPeakAt: recent,
+        },
+      ],
+      now,
+    );
+    expect(ranked.map((s) => s.key)).toEqual(['steady', 'fast_by_day']);
+  });
+
+  it('a peak run records peak speed and the session on sources and config', async () => {
+    const config = {
+      SourceConfig: [
+        {
+          key: 'ok',
+          name: 'ok',
+          api: 'https://ok.example.com/api',
+          from: 'custom',
+        },
+        {
+          key: 'bad',
+          name: 'bad',
+          api: 'https://bad.example.com/api',
+          from: 'custom',
+        },
+      ],
+      SourceHeartbeatConfig: normalizeSourceHeartbeatConfig(),
+    };
+    const now = new Date('2026-01-01T12:30:00Z');
+    const probeFn = async (source) =>
+      source.key === 'ok'
+        ? {
+            key: 'ok',
+            name: 'ok',
+            valid: true,
+            status: 'valid',
+            message: 'ok',
+            latencyMs: 80,
+            speedMbps: 7.5,
+          }
+        : {
+            key: 'bad',
+            name: 'bad',
+            valid: false,
+            status: 'invalid',
+            message: 'down',
+          };
+
+    const peakRun = await runSourceHeartbeat(config, {
+      probeFn,
+      now,
+      peak: true,
+    });
+    const ok = peakRun.config.SourceConfig.find((s) => s.key === 'ok');
+    const bad = peakRun.config.SourceConfig.find((s) => s.key === 'bad');
+    expect(ok.lastPeakSpeedMbps).toBe(7.5);
+    expect(ok.lastPeakAt).toBe(now.toISOString());
+    expect(bad.lastPeakSpeedMbps).toBeUndefined();
+    expect(peakRun.config.SourceHeartbeatConfig.peakHours.lastRunAt).toBe(
+      now.toISOString(),
+    );
+    expect(isPeakProbeDue(peakRun.config.SourceHeartbeatConfig, now)).toBe(
+      false,
+    );
+
+    // 普通心跳不写高峰字段
+    const normalRun = await runSourceHeartbeat(
+      {
+        SourceConfig: [
+          {
+            key: 'ok',
+            name: 'ok',
+            api: 'https://ok.example.com/api',
+            from: 'custom',
+          },
+        ],
+      },
+      { probeFn, now },
+    );
+    expect(normalRun.config.SourceConfig[0].lastHeartbeatSpeedMbps).toBe(7.5);
+    expect(normalRun.config.SourceConfig[0].lastPeakSpeedMbps).toBeUndefined();
   });
 });

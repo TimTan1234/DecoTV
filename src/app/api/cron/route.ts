@@ -8,7 +8,9 @@ import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
 import {
   isHeartbeatDue,
+  isPeakProbeDue,
   normalizeSourceHeartbeatConfig,
+  normalizeSourcePoolConfig,
   runSourceHeartbeat,
 } from '@/lib/source-heartbeat';
 import {
@@ -49,24 +51,47 @@ export async function GET(request: NextRequest) {
 
 async function cronJob() {
   await refreshConfig();
+  await runPeakProbeIfDue();
   await checkVideoSourcesHeartbeat();
   await runSourcePoolCycle();
   await refreshRecordAndFavorites();
 }
 
-async function checkVideoSourcesHeartbeat() {
+/**
+ * 高峰测速：定时任务每小时跑一次，落在高峰时段且这一场还没测过时，
+ * 不管心跳间隔，强制跑一轮心跳和一轮候选源测活，结果额外记为高峰速度。
+ * 跑完后常规的心跳和源池都不再到期，不会重复测。
+ */
+async function runPeakProbeIfDue() {
   try {
     const config = await getConfig();
     const heartbeatConfig = normalizeSourceHeartbeatConfig(
       config.SourceHeartbeatConfig,
     );
-    if (!isHeartbeatDue(heartbeatConfig)) {
+    if (!isPeakProbeDue(heartbeatConfig)) return;
+
+    console.log('高峰时段测速开始');
+    await checkVideoSourcesHeartbeat({ peak: true });
+    await runSourcePoolCycle({ peak: true });
+  } catch (error) {
+    console.error('高峰时段测速失败:', error);
+  }
+}
+
+async function checkVideoSourcesHeartbeat(options: { peak?: boolean } = {}) {
+  try {
+    const config = await getConfig();
+    const heartbeatConfig = normalizeSourceHeartbeatConfig(
+      config.SourceHeartbeatConfig,
+    );
+    if (!options.peak && !isHeartbeatDue(heartbeatConfig)) {
       console.log('跳过视频源心跳检测：未启用或未到检测间隔');
       return;
     }
 
     const result = await runSourceHeartbeat(config, {
       getLatestConfig: getConfig,
+      peak: options.peak,
     });
     await persistAdminConfigMutation(result.config);
     console.log(
@@ -82,15 +107,21 @@ async function checkVideoSourcesHeartbeat() {
   }
 }
 
-async function runSourcePoolCycle() {
+async function runSourcePoolCycle(options: { peak?: boolean } = {}) {
   try {
     const config = await getConfig();
-    if (!isSourcePoolRunDue(config)) {
+    const poolEnabled = normalizeSourcePoolConfig(
+      config.SourcePoolConfig,
+    ).enabled;
+    if (options.peak ? !poolEnabled : !isSourcePoolRunDue(config)) {
       console.log('跳过候选源池：未启用或未到运行间隔');
       return;
     }
 
-    const result = await runSourcePool(config, { getLatestConfig: getConfig });
+    const result = await runSourcePool(config, {
+      getLatestConfig: getConfig,
+      peak: options.peak,
+    });
     await persistAdminConfigMutation(result.config);
     const { summary } = result;
     console.log(

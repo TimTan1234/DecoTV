@@ -245,20 +245,58 @@ describe('fill', () => {
 });
 
 describe('swap', () => {
-  it('needs both 1.5x and 1 Mbps margin', () => {
+  it('needs both 1.3x and 1 Mbps margin', () => {
     const formal = [formalSource('f1', 0.4), formalSource('f2', 10)];
     // 0.9 Mbps 比 0.4 快 2 倍以上但绝对差不到 1
     expect(swapWithPool(formal, [candidate('c', 0.9)]).swapped).toEqual([]);
-    // 12 Mbps 比 10 Mbps 快不到 1.5 倍
+    // 12 Mbps 比 10 Mbps 快不到 1.3 倍
     expect(
       swapWithPool([formalSource('f', 10)], [candidate('c', 12)]).swapped,
     ).toEqual([]);
+    // 14 Mbps 是 1.4 倍，过了 1.3 倍门槛（旧的 1.5 倍门槛下不会换）
+    expect(
+      swapWithPool([formalSource('f', 10)], [candidate('c', 14)]).swapped,
+    ).toHaveLength(1);
     const ok = swapWithPool([formalSource('f', 10)], [candidate('c', 15)]);
     expect(ok.swapped).toHaveLength(1);
     expect(ok.swapped[0]).toMatchObject({
       out: { key: 'f', speedMbps: 10 },
       in: { key: 'c', speedMbps: 15 },
     });
+  });
+
+  it('compares by peak speed when it is recent (smaller of peak and last)', () => {
+    const now = Date.parse('2026-01-10T12:00:00.000Z');
+    const peak = (mbps, daysAgo) => ({
+      lastPeakSpeedMbps: mbps,
+      lastPeakAt: new Date(now - daysAgo * 86400000).toISOString(),
+    });
+    // 白天测 10 Mbps，晚高峰只有 4：按 4 算，候选 6 (1.5 倍) 就能换
+    const slowAtPeak = formalSource('f', 10, peak(4, 1));
+    const swapped = swapWithPool(
+      [slowAtPeak],
+      [candidate('c', 6)],
+      new Set(),
+      now,
+    );
+    expect(swapped.swapped).toHaveLength(1);
+    expect(swapped.swapped[0].out.speedMbps).toBe(4);
+    // 高峰测速超过 3 天就不再参与：按 10 算，候选 6 更慢，不换
+    const stale = swapWithPool(
+      [formalSource('f', 10, peak(4, 4))],
+      [candidate('c', 6)],
+      new Set(),
+      now,
+    );
+    expect(stale.swapped).toEqual([]);
+    // 候选也按较小值算：候选日常 20、高峰 8，对 10 Mbps 的源不够换
+    const candidatePeak = swapWithPool(
+      [formalSource('f', 10)],
+      [candidate('c', 20, peak(8, 1))],
+      new Set(),
+      now,
+    );
+    expect(candidatePeak.swapped).toEqual([]);
   });
 
   it('moves the demoted source into the pool with origin demoted and full fields', () => {
@@ -526,6 +564,23 @@ describe('runSourcePool', () => {
     expect(result.summary.syncErrors).toEqual(['sub: HTTP 503']);
     expect(config.SourcePool.map((c) => c.key)).toEqual(['keep']);
     expect(config.SourcePoolConfig.lastSyncAt).toBeUndefined();
+  });
+
+  it('a peak run records peak speed on candidates', async () => {
+    const now = new Date('2026-01-01T12:30:00.000Z');
+    const config = makeConfig({
+      SourceConfig: [formalSource('f1', 30), formalSource('f2', 30)],
+      SourcePool: [candidate('c1', 20, { origin: 'demoted' })],
+    });
+    await runSourcePool(config, {
+      probeFn: okProbe({ c1: 9 }),
+      fetchFn,
+      now,
+      peak: true,
+    });
+    const c1 = config.SourcePool.find((c) => c.key === 'c1');
+    expect(c1.lastPeakSpeedMbps).toBe(9);
+    expect(c1.lastPeakAt).toBe(now.toISOString());
   });
 
   it('swaps a slow formal source for a clearly faster candidate in a run', async () => {

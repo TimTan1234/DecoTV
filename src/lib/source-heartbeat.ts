@@ -1,5 +1,6 @@
 import type {
   AdminConfig,
+  PeakHoursConfig,
   SourceHeartbeatConfig,
   SourceHeartbeatSummary,
   SourcePoolConfig,
@@ -61,16 +62,49 @@ export interface QualityRankableSource {
   lastHeartbeatStatus?: 'valid' | 'invalid';
   lastHeartbeatLatencyMs?: number;
   lastHeartbeatSpeedMbps?: number;
+  lastPeakSpeedMbps?: number;
+  lastPeakAt?: string;
+}
+
+/** 高峰速度在这么久以内才参与排序和换优 */
+export const PEAK_SPEED_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+
+function finiteSpeed(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+/**
+ * 排序和换优用的速度：高峰测速在 3 天以内时取高峰速度和最近一次速度中较小的，
+ * 否则用最近一次速度。这样晚高峰才慢的源不会因为白天测得快而排在前面。
+ */
+export function getEffectiveSpeedMbps(
+  source: QualityRankableSource,
+  nowMs = Date.now(),
+): number | undefined {
+  const last = finiteSpeed(source.lastHeartbeatSpeedMbps);
+  const peak = finiteSpeed(source.lastPeakSpeedMbps);
+  const peakAtMs = Date.parse(source.lastPeakAt || '');
+  if (
+    peak === undefined ||
+    !Number.isFinite(peakAtMs) ||
+    nowMs - peakAtMs > PEAK_SPEED_MAX_AGE_MS
+  ) {
+    return last;
+  }
+  return last === undefined ? peak : Math.min(last, peak);
 }
 
 /**
  * 按视频源质量排序（不修改原数组）：
  * 1. 心跳有效 > 未检测 > 心跳失效
- * 2. 同状态下视频 CDN 实测吞吐量越高越靠前
+ * 2. 同状态下视频 CDN 实测吞吐量越高越靠前（有 3 天内的高峰测速时取较小值）
  * 3. 吞吐量相同或未测时，API 延迟越低越靠前（未测保持原相对顺序）
  */
 export function rankSourcesByQuality<T extends QualityRankableSource>(
   sources: T[],
+  nowMs = Date.now(),
 ): T[] {
   const statusRank = (status?: 'valid' | 'invalid'): number => {
     if (status === 'valid') return 0;
@@ -86,16 +120,8 @@ export function rankSourcesByQuality<T extends QualityRankableSource>(
         statusRank(b.source.lastHeartbeatStatus);
       if (statusDiff !== 0) return statusDiff;
 
-      const aSpeed =
-        typeof a.source.lastHeartbeatSpeedMbps === 'number' &&
-        Number.isFinite(a.source.lastHeartbeatSpeedMbps)
-          ? a.source.lastHeartbeatSpeedMbps
-          : -1;
-      const bSpeed =
-        typeof b.source.lastHeartbeatSpeedMbps === 'number' &&
-        Number.isFinite(b.source.lastHeartbeatSpeedMbps)
-          ? b.source.lastHeartbeatSpeedMbps
-          : -1;
+      const aSpeed = getEffectiveSpeedMbps(a.source, nowMs) ?? -1;
+      const bSpeed = getEffectiveSpeedMbps(b.source, nowMs) ?? -1;
       if (aSpeed !== bSpeed) return bSpeed - aSpeed;
 
       const aLatency =
@@ -217,7 +243,122 @@ export function getDefaultSourceHeartbeatConfig(): SourceHeartbeatConfig {
     intervalMinutes: 60,
     minValidSources: 3,
     timeoutMs: 8000,
+    peakHours: getDefaultPeakHoursConfig(),
   };
+}
+
+export function getDefaultPeakHoursConfig(): PeakHoursConfig {
+  return {
+    enabled: true,
+    timezone: 'Asia/Kuala_Lumpur',
+    startHour: 20,
+    endHour: 23,
+  };
+}
+
+function isValidTimezone(timezone: unknown): timezone is string {
+  if (typeof timezone !== 'string' || !timezone.trim()) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function normalizePeakHoursConfig(
+  raw?: Partial<PeakHoursConfig> | null,
+): PeakHoursConfig {
+  const defaults = getDefaultPeakHoursConfig();
+  if (!raw || typeof raw !== 'object') return defaults;
+
+  const isHour = (value: unknown): value is number =>
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 23;
+  const startHour = Number(raw.startHour);
+  const endHour = Number(raw.endHour);
+  // 起止相同没有意义（空窗口还是全天不明确），按无效处理
+  const validHours =
+    isHour(startHour) && isHour(endHour) && startHour !== endHour;
+
+  const normalized: PeakHoursConfig = {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+    timezone: isValidTimezone(raw.timezone)
+      ? raw.timezone.trim()
+      : defaults.timezone,
+    startHour: validHours ? startHour : defaults.startHour,
+    endHour: validHours ? endHour : defaults.endHour,
+  };
+  if (typeof raw.lastRunAt === 'string' && raw.lastRunAt) {
+    normalized.lastRunAt = raw.lastRunAt;
+  }
+  return normalized;
+}
+
+function getZonedParts(date: Date, timezone: string) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+  }).formatToParts(date);
+  const get = (type: string) =>
+    Number(parts.find((part) => part.type === type)?.value);
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour') % 24,
+  };
+}
+
+/** 当前时间（按配置时区）是否在高峰时段内；起始大于结束表示跨午夜，如 22 点到次日 2 点 */
+export function isWithinPeakHours(
+  peak: PeakHoursConfig,
+  now: Date = new Date(),
+): boolean {
+  const { hour } = getZonedParts(now, peak.timezone);
+  return peak.startHour < peak.endHour
+    ? hour >= peak.startHour && hour < peak.endHour
+    : hour >= peak.startHour || hour < peak.endHour;
+}
+
+/**
+ * 高峰「场次」的日期（YYYY-MM-DD）：跨午夜时，午夜之后的时段仍算前一天开始的那一场，
+ * 这样 23 点测过后，次日凌晨不会再测一次。
+ */
+export function getPeakSessionDate(
+  peak: PeakHoursConfig,
+  now: Date = new Date(),
+): string {
+  const { year, month, day, hour } = getZonedParts(now, peak.timezone);
+  const crossesMidnight = peak.startHour > peak.endHour;
+  const date = new Date(
+    Date.UTC(
+      year,
+      month - 1,
+      day - (crossesMidnight && hour < peak.endHour ? 1 : 0),
+    ),
+  );
+  return date.toISOString().slice(0, 10);
+}
+
+/** 现在是否该做高峰测速：心跳和高峰测速都启用、在高峰时段内、这一场还没测过。 */
+export function isPeakProbeDue(
+  heartbeatConfig: SourceHeartbeatConfig,
+  now: Date = new Date(),
+): boolean {
+  const peak = normalizePeakHoursConfig(heartbeatConfig.peakHours);
+  if (!heartbeatConfig.enabled || !peak.enabled) return false;
+  if (!isWithinPeakHours(peak, now)) return false;
+  if (!peak.lastRunAt) return true;
+  const lastRun = new Date(peak.lastRunAt);
+  if (Number.isNaN(lastRun.getTime())) return true;
+  return getPeakSessionDate(peak, lastRun) !== getPeakSessionDate(peak, now);
 }
 
 export function normalizeSourceHeartbeatConfig(
@@ -246,6 +387,7 @@ export function normalizeSourceHeartbeatConfig(
       Number.isFinite(timeoutMs) && timeoutMs >= 2000
         ? Math.min(30000, Math.round(timeoutMs))
         : defaults.timeoutMs,
+    peakHours: normalizePeakHoursConfig(raw.peakHours),
   };
 
   if (typeof raw.lastRunAt === 'string' && raw.lastRunAt) {
@@ -662,6 +804,8 @@ export function runSourceHeartbeat(
     concurrency?: number;
     now?: Date;
     getLatestConfig?: () => Promise<AdminConfig>;
+    /** 高峰测速：测速结果额外写入 lastPeakSpeedMbps / lastPeakAt，并记下这一场已测 */
+    peak?: boolean;
   } = {},
 ): Promise<SourceHeartbeatRunResult> {
   if (!options.getLatestConfig) {
@@ -684,6 +828,7 @@ async function executeSourceHeartbeat(
     concurrency?: number;
     now?: Date;
     getLatestConfig?: () => Promise<AdminConfig>;
+    peak?: boolean;
   },
 ): Promise<SourceHeartbeatRunResult> {
   const probeFn = options.probeFn || probeVideoSource;
@@ -748,6 +893,11 @@ async function executeSourceHeartbeat(
       result.valid && typeof result.speedMbps === 'number'
         ? result.speedMbps
         : undefined;
+    if (options.peak) {
+      source.lastPeakSpeedMbps = source.lastHeartbeatSpeedMbps;
+      source.lastPeakAt =
+        source.lastPeakSpeedMbps === undefined ? undefined : nowIso;
+    }
 
     if (result.valid) {
       source.heartbeatFailCount = 0;
@@ -786,6 +936,12 @@ async function executeSourceHeartbeat(
 
   target.SourceHeartbeatConfig = {
     ...heartbeatConfig,
+    ...(options.peak && {
+      peakHours: {
+        ...normalizePeakHoursConfig(heartbeatConfig.peakHours),
+        lastRunAt: nowIso,
+      },
+    }),
     lastRunAt: nowIso,
     lastSummary: summary,
   };

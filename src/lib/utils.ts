@@ -3,6 +3,10 @@ import he from 'he';
 import Hls from 'hls.js';
 
 import { resolveImageUrl } from './image-url';
+import {
+  markDirectManifestFailed,
+  resolveDirectManifestUrl,
+} from './player/direct-manifest';
 import { isLikelyHlsUrl } from './player/hls-url';
 
 export function processImageUrl(originalUrl: string): string {
@@ -36,10 +40,15 @@ export interface VideoSourceTestResult {
   resolvedUrl?: string;
   mediaType?: PlaybackMediaType;
   failureKind?: VideoSourceFailureKind;
+  /** 来自本地测速缓存的占位结果，实测结果回来后会被覆盖 */
+  fromCache?: boolean;
 }
 
 const DEFAULT_SOURCE_TEST_TIMEOUT_MS = 10000;
 const NATIVE_REACHABILITY_TIMEOUT_MS = 3000;
+// 直连测速最多占总超时的这个比例，剩下的留给代理回退
+const DIRECT_PROBE_TIMEOUT_SHARE = 0.6;
+const MIN_PROXY_FALLBACK_TIMEOUT_MS = 3000;
 
 function qualityFromWidth(width: number): string {
   if (!width || width <= 0) return '未知';
@@ -256,7 +265,7 @@ async function measureNativeVideoSource(
   });
 }
 
-export async function getVideoResolutionFromM3u8(
+async function measureM3u8(
   m3u8Url: string,
   options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<VideoSourceTestResult> {
@@ -502,6 +511,39 @@ export async function getVideoResolutionFromM3u8(
         error instanceof Error ? error.message : 'HLS 初始化失败',
       );
     }
+  });
+}
+
+/**
+ * 测速入口：和播放一样先直连原始 m3u8（测到的才是不绕服务器的真实延迟），
+ * 清单没连通（status 为 failed）时再改用服务器代理地址，并记下这个主机必须走代理。
+ * 返回结果的 resolvedUrl 始终是传入的播放地址。
+ */
+export async function getVideoResolutionFromM3u8(
+  m3u8Url: string,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<VideoSourceTestResult> {
+  const directUrl = m3u8Url ? resolveDirectManifestUrl(m3u8Url) : null;
+  if (!directUrl) return measureM3u8(m3u8Url, options);
+
+  const timeoutMs = options.timeoutMs || DEFAULT_SOURCE_TEST_TIMEOUT_MS;
+  const startedAt = Date.now();
+  const directTimeoutMs = Math.round(timeoutMs * DIRECT_PROBE_TIMEOUT_SHARE);
+  const direct = await measureM3u8(directUrl, {
+    ...options,
+    timeoutMs: directTimeoutMs,
+  });
+  if (direct.status !== 'failed' || options.signal?.aborted) {
+    return { ...direct, resolvedUrl: m3u8Url };
+  }
+
+  markDirectManifestFailed(directUrl);
+  return measureM3u8(m3u8Url, {
+    ...options,
+    timeoutMs: Math.max(
+      MIN_PROXY_FALLBACK_TIMEOUT_MS,
+      timeoutMs - (Date.now() - startedAt),
+    ),
   });
 }
 

@@ -23,12 +23,17 @@ import {
 import './deco-player.css';
 
 import {
+  markDirectManifestFailed,
+  resolveDirectManifestUrl,
+} from '@/lib/player/direct-manifest';
+import {
   createAdFilterLoader,
   getHlsBufferConfig,
   getHlsStabilityConfig,
 } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { formatPlayerTime, stepRate } from '@/lib/player/player-logic';
+import { preconnectManifest, preconnectUrl } from '@/lib/player/preconnect';
 
 import { type PlayerPanel, PlayerUiProvider } from './PlayerContext';
 import PlayerControls, { LockButton, PLAYBACK_RATES } from './PlayerControls';
@@ -132,18 +137,33 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
     const paused = useMediaState('paused', playerRef);
     const isFull = fullscreen || theater;
 
+    // 清单直连：先让浏览器直接请求原始 m3u8，失败后改用服务器代理地址（src）。
+    // 回退只换播放器的地址，不经过页面的换源逻辑，对用户透明。
+    const directUrl = useMemo(() => resolveDirectManifestUrl(src), [src]);
+    const [proxiedSrc, setProxiedSrc] = useState<string | null>(null);
+    const directActive = Boolean(directUrl) && proxiedSrc !== src;
+    const directState = useRef({ active: false, url: '' });
+    directState.current = { active: directActive, url: directUrl || '' };
+    const effectiveSrc = directActive && directUrl ? directUrl : src;
+
     const source = useMemo(
       () =>
-        src
+        effectiveSrc
           ? {
-              src,
+              src: effectiveSrc,
+              // 类型始终按原始地址判断，直连和回退时才会复用同一个 hls 实例
               type: isLikelyHlsUrl(src)
                 ? ('application/x-mpegurl' as const)
                 : ('video/mp4' as const),
             }
           : undefined,
-      [src],
+      [effectiveSrc, src],
     );
+
+    // 起播源确定后提前建立到清单主机的连接（首个分片主机在清单加载后处理）
+    useEffect(() => {
+      preconnectManifest(src);
+    }, [src]);
 
     // ---------- 控件自动隐藏 ----------
     const showUI = useCallback(() => {
@@ -473,9 +493,24 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         loader: createAdFilterLoader(
           Hls,
           () => latest.current.getBlockAd?.() ?? true,
+          {
+            isDirectActive: () => directState.current.active,
+            onDirectFailure: () => {
+              const { active, url } = directState.current;
+              if (!active) return;
+              directState.current = { active: false, url };
+              markDirectManifestFailed(url);
+              setProxiedSrc(latest.current.src);
+            },
+          },
         ),
       };
-      provider.onInstance((hls) => latest.current.onHlsInstance?.(hls));
+      provider.onInstance((hls) => {
+        latest.current.onHlsInstance?.(hls);
+        hls.on(Hls.Events.LEVEL_LOADED, (_event, data) =>
+          preconnectUrl(data?.details?.fragments?.[0]?.url),
+        );
+      });
     };
 
     const handleEnded = () => {

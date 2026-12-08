@@ -1,3 +1,4 @@
+import { isClientDirectConfigured } from './player/direct-manifest';
 import {
   fetchWithValidatedRedirects,
   validateProxyTargetUrl,
@@ -519,6 +520,27 @@ async function probeHlsPlaybackUrl(
   options: ProbeFetchOptions,
 ): Promise<PlaybackProbeResult> {
   const startedAt = Date.now();
+
+  // 浏览器会直连原始清单，所以先直接测原始地址（不绕服务器自己的公网地址，延迟才是真实的）。
+  // 直连没测通时再按原来的流程走代理地址。
+  const directTarget = isClientDirectConfigured()
+    ? unwrapSameOriginM3u8ProxyUrl(url, options.request)
+    : null;
+  if (directTarget) {
+    const directResult = await probeHlsPlaybackUrl(directTarget.url, {
+      ...options,
+      referer: directTarget.referer || options.referer,
+      timeoutMs: Math.max(1000, Math.round(options.timeoutMs * 0.6)),
+    });
+    if (directResult.status === 'ok') {
+      return { ...directResult, resolvedUrl: url };
+    }
+    options = {
+      ...options,
+      timeoutMs: Math.max(1000, options.timeoutMs - (Date.now() - startedAt)),
+    };
+  }
+
   const proxyFallbackTarget = unwrapSameOriginM3u8ProxyUrl(
     url,
     options.request,

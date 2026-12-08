@@ -10,11 +10,21 @@ export interface SourceHeartbeatSummary {
   lowSourceWarning: boolean;
 }
 
+/** 高峰测速：在高峰时段额外测一轮，让排序和换优按晚高峰的实际速度判断 */
+export interface PeakHoursConfig {
+  enabled: boolean;
+  timezone: string; // IANA 时区，如 Asia/Kuala_Lumpur
+  startHour: number; // 0-23，含
+  endHour: number; // 0-23，不含；小于 startHour 表示跨午夜
+  lastRunAt?: string; // 上一次高峰测速时间
+}
+
 export interface SourceHeartbeatConfig {
   enabled: boolean;
   intervalMinutes: number;
   minValidSources: number;
   timeoutMs: number;
+  peakHours?: PeakHoursConfig;
   lastRunAt?: string;
   lastSummary?: SourceHeartbeatSummary;
 }
@@ -33,6 +43,8 @@ export interface SourceConfigEntry {
   lastHeartbeatMessage?: string;
   lastHeartbeatLatencyMs?: number;
   lastHeartbeatSpeedMbps?: number;
+  lastPeakSpeedMbps?: number; // 最近一次高峰测速的速度
+  lastPeakAt?: string;
   is_adult?: boolean;
   disable_ad_filter?: boolean;
   pinned?: boolean; // 锁定：源池换优时永不被换下

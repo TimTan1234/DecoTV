@@ -506,3 +506,61 @@ export function filterM3U8(
     changed: true,
   };
 }
+
+/**
+ * 高级用户可通过环境变量重载广告判定阈值（不在管理 UI 暴露）：
+ *   AD_FILTER_MIN_DURATION  / AD_FILTER_MAX_DURATION  / AD_FILTER_MAX_SEGMENTS
+ * 服务器代理直接读取；浏览器端直连去广告通过 RUNTIME_CONFIG 拿到同样的值。
+ */
+export function buildAdFilterConfigFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): AdFilterConfig {
+  const parseNum = (v: string | undefined, fallback: number): number => {
+    if (!v) return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  return {
+    ...DEFAULT_AD_FILTER_CONFIG,
+    minAdDuration: parseNum(
+      env.AD_FILTER_MIN_DURATION,
+      DEFAULT_AD_FILTER_CONFIG.minAdDuration,
+    ),
+    maxAdDuration: parseNum(
+      env.AD_FILTER_MAX_DURATION,
+      DEFAULT_AD_FILTER_CONFIG.maxAdDuration,
+    ),
+    maxConsecutiveAdSegments: parseNum(
+      env.AD_FILTER_MAX_SEGMENTS,
+      DEFAULT_AD_FILTER_CONFIG.maxConsecutiveAdSegments,
+    ),
+  };
+}
+
+/**
+ * 服务器代理和浏览器直连共用：过滤后如果去掉了过多内容（疑似误判），
+ * 就放弃过滤，返回原文。
+ */
+export function filterM3U8WithBypass(
+  content: string,
+  config: AdFilterConfig = DEFAULT_AD_FILTER_CONFIG,
+): {
+  body: string;
+  adsRemoved: number;
+  adsDuration: number;
+  bypassed: boolean;
+} {
+  const result = filterM3U8(content, config);
+  if (
+    result.changed &&
+    shouldBypassFilteredPlaylist(content, result.filtered)
+  ) {
+    return { body: content, adsRemoved: 0, adsDuration: 0, bypassed: true };
+  }
+  return {
+    body: result.filtered,
+    adsRemoved: result.adsRemoved,
+    adsDuration: result.adsDuration,
+    bypassed: false,
+  };
+}

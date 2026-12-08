@@ -3,9 +3,8 @@
 import { NextResponse } from 'next/server';
 
 import {
-  DEFAULT_AD_FILTER_CONFIG,
-  filterM3U8,
-  shouldBypassFilteredPlaylist,
+  buildAdFilterConfigFromEnv,
+  filterM3U8WithBypass,
 } from '@/lib/ad-filter';
 import { getConfig } from '@/lib/config';
 import {
@@ -52,33 +51,6 @@ async function isAdFilterEnabled(): Promise<boolean> {
   const flag = process.env.ENABLE_AD_FILTER;
   if (flag === undefined) return true;
   return flag === 'true' || flag === '1';
-}
-
-/**
- * 高级用户可通过环境变量重载广告判定阈值（不在管理 UI 暴露）：
- *   AD_FILTER_MIN_DURATION  / AD_FILTER_MAX_DURATION  / AD_FILTER_MAX_SEGMENTS
- */
-function buildFilterConfigFromEnv() {
-  const parseNum = (v: string | undefined, fallback: number): number => {
-    if (!v) return fallback;
-    const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? n : fallback;
-  };
-  return {
-    ...DEFAULT_AD_FILTER_CONFIG,
-    minAdDuration: parseNum(
-      process.env.AD_FILTER_MIN_DURATION,
-      DEFAULT_AD_FILTER_CONFIG.minAdDuration,
-    ),
-    maxAdDuration: parseNum(
-      process.env.AD_FILTER_MAX_DURATION,
-      DEFAULT_AD_FILTER_CONFIG.maxAdDuration,
-    ),
-    maxConsecutiveAdSegments: parseNum(
-      process.env.AD_FILTER_MAX_SEGMENTS,
-      DEFAULT_AD_FILTER_CONFIG.maxConsecutiveAdSegments,
-    ),
-  };
 }
 
 function buildProxyUrl(
@@ -539,18 +511,14 @@ export async function GET(request: Request) {
       searchParams.get('adfilter') === 'false' ||
       searchParams.get('adfilter') === '0';
     if ((await isAdFilterEnabled()) && !queryDisable) {
-      const result = filterM3U8(rewritten, buildFilterConfigFromEnv());
-      if (
-        result.changed &&
-        shouldBypassFilteredPlaylist(rewritten, result.filtered)
-      ) {
-        body = rewritten;
-        adFilterBypassed = true;
-      } else {
-        body = result.filtered;
-        adsRemoved = result.adsRemoved;
-        adsDuration = result.adsDuration;
-      }
+      const result = filterM3U8WithBypass(
+        rewritten,
+        buildAdFilterConfigFromEnv(),
+      );
+      body = result.body;
+      adsRemoved = result.adsRemoved;
+      adsDuration = result.adsDuration;
+      adFilterBypassed = result.bypassed;
     } else {
       body = rewritten;
     }

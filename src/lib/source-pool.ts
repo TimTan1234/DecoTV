@@ -7,6 +7,7 @@ import type {
 } from './admin.types';
 import {
   countActiveValidSources,
+  getEffectiveSpeedMbps,
   HEARTBEAT_CONCURRENCY,
   normalizeSourceHeartbeatConfig,
   normalizeSourcePoolConfig,
@@ -27,7 +28,7 @@ import { yellowWords } from './yellow';
 export const POOL_MAX_SIZE = 200;
 export const POOL_PROBE_PER_RUN = 60;
 export const MIN_CONSECUTIVE_VALID = 2;
-export const SWAP_SPEED_RATIO = 1.5;
+export const SWAP_SPEED_RATIO = 1.3;
 export const SWAP_MIN_DELTA_MBPS = 1;
 export const MAX_SWAPS_PER_RUN = 2;
 /** 候选连续失败多少次后从池里移除（demoted 也适用） */
@@ -282,15 +283,20 @@ function sourceToCandidate(source: VideoSourceEntry): PoolCandidate {
   return candidate;
 }
 
-function brief(source: {
-  key: string;
-  name: string;
-  lastHeartbeatSpeedMbps?: number;
-}) {
+function brief(
+  source: {
+    key: string;
+    name: string;
+    lastHeartbeatSpeedMbps?: number;
+    lastPeakSpeedMbps?: number;
+    lastPeakAt?: string;
+  },
+  nowMs = Date.now(),
+) {
   return {
     key: source.key,
     name: source.name,
-    speedMbps: source.lastHeartbeatSpeedMbps,
+    speedMbps: getEffectiveSpeedMbps(source, nowMs),
   };
 }
 
@@ -320,7 +326,8 @@ export function fillFromPool(
 
 /**
  * 定期换优（纯函数）：最慢的、没锁定的启用正式源，被候选池里明显更快的候选换掉。
- * 条件：快 SWAP_SPEED_RATIO 倍以上，且绝对差 >= SWAP_MIN_DELTA_MBPS。每轮最多 MAX_SWAPS_PER_RUN 个。
+ * 条件：快 SWAP_SPEED_RATIO 倍以上，且绝对差 >= SWAP_MIN_DELTA_MBPS。
+ * 速度取 getEffectiveSpeedMbps：有 3 天内的高峰测速时取高峰速度和最近一次速度中较小的。每轮最多 MAX_SWAPS_PER_RUN 个。
  * 被换下的源（带完整字段）进候选池，origin 为 demoted。
  * from === 'config' 的源不动：下次刷新配置文件会把它重新加回来。
  */
@@ -328,6 +335,7 @@ export function swapWithPool(
   formal: VideoSourceEntry[],
   pool: PoolCandidate[],
   protectedKeys: Set<string> = new Set(),
+  nowMs = Date.now(),
 ): {
   formal: VideoSourceEntry[];
   pool: PoolCandidate[];
@@ -346,13 +354,13 @@ export function swapWithPool(
           !s.disabled &&
           s.from !== 'config' &&
           s.lastHeartbeatStatus === 'valid' &&
-          typeof s.lastHeartbeatSpeedMbps === 'number' &&
+          getEffectiveSpeedMbps(s, nowMs) !== undefined &&
           !touched.has(s.key),
       )
       .sort(
         (a, b) =>
-          (a.lastHeartbeatSpeedMbps as number) -
-          (b.lastHeartbeatSpeedMbps as number),
+          (getEffectiveSpeedMbps(a, nowMs) as number) -
+          (getEffectiveSpeedMbps(b, nowMs) as number),
       )[0];
     if (!weakest) break;
 
@@ -360,14 +368,15 @@ export function swapWithPool(
       nextPool.filter(
         (c) =>
           isUsableCandidate(c) &&
-          typeof c.lastHeartbeatSpeedMbps === 'number' &&
+          getEffectiveSpeedMbps(c, nowMs) !== undefined &&
           !collidesWithSources(c, nextFormal),
       ),
+      nowMs,
     )[0];
     if (!best) break;
 
-    const slow = weakest.lastHeartbeatSpeedMbps as number;
-    const fast = best.lastHeartbeatSpeedMbps as number;
+    const slow = getEffectiveSpeedMbps(weakest, nowMs) as number;
+    const fast = getEffectiveSpeedMbps(best, nowMs) as number;
     if (fast < slow * SWAP_SPEED_RATIO || fast - slow < SWAP_MIN_DELTA_MBPS) {
       break;
     }
@@ -379,7 +388,7 @@ export function swapWithPool(
       .concat(sourceToCandidate(weakest));
     touched.add(best.key);
     touched.add(weakest.key);
-    swapped.push({ out: brief(weakest), in: brief(best) });
+    swapped.push({ out: brief(weakest, nowMs), in: brief(best, nowMs) });
   }
 
   return { formal: nextFormal, pool: nextPool, swapped };
@@ -405,6 +414,7 @@ function applyProbeResult(
   candidate: PoolCandidate,
   result: SourceHeartbeatProbeResult,
   nowIso: string,
+  peak = false,
 ): void {
   candidate.lastHeartbeatAt = nowIso;
   candidate.lastHeartbeatStatus = result.valid ? 'valid' : 'invalid';
@@ -417,6 +427,11 @@ function applyProbeResult(
     result.valid && typeof result.speedMbps === 'number'
       ? result.speedMbps
       : undefined;
+  if (peak) {
+    candidate.lastPeakSpeedMbps = candidate.lastHeartbeatSpeedMbps;
+    candidate.lastPeakAt =
+      candidate.lastPeakSpeedMbps === undefined ? undefined : nowIso;
+  }
   if (result.valid) {
     candidate.consecutiveValid = (candidate.consecutiveValid || 0) + 1;
     candidate.heartbeatFailCount = 0;
@@ -463,6 +478,8 @@ export interface SourcePoolRunOptions {
   forceSync?: boolean;
   /** 只同步订阅，不测活、补源、换优 */
   syncOnly?: boolean;
+  /** 高峰测速：候选的测速结果额外写入 lastPeakSpeedMbps / lastPeakAt */
+  peak?: boolean;
   getLatestConfig?: () => Promise<AdminConfig>;
 }
 
@@ -582,7 +599,7 @@ async function executeSourcePool(
   const byKey = new Map(pool.map((c) => [c.key, c]));
   for (const result of probeResults) {
     const candidate = byKey.get(result.key);
-    if (candidate) applyProbeResult(candidate, result, nowIso);
+    if (candidate) applyProbeResult(candidate, result, nowIso, options.peak);
   }
 
   const prunedKeys = pool
@@ -603,6 +620,7 @@ async function executeSourcePool(
       formal,
       pool,
       new Set(promoted.map((p) => p.key)),
+      now.getTime(),
     );
     formal = swap.formal;
     pool = swap.pool;
