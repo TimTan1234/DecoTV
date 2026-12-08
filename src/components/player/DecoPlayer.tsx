@@ -98,6 +98,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
       autoPlay = true,
       className,
       fill,
+      videoFit = 'contain',
       introEnd = 0,
       hasNext = false,
       nextTitle,
@@ -534,6 +535,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
           className={`dp-stage${className ? ` ${className}` : ''}`}
           data-ui='shown'
           data-fill={fill ? '' : undefined}
+          data-fit={videoFit !== 'contain' ? videoFit : undefined}
           data-theater={theater ? '' : undefined}
           data-full={isFull ? '' : undefined}
           data-locked={locked ? '' : undefined}
@@ -571,7 +573,33 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
             onSourceChange={() =>
               prepareVideoElement(playerRef.current?.provider ?? null)
             }
-            onLoadedData={() => latest.current.onLoadedData?.()}
+            onLoadedMetadata={() => {
+              const video = (
+                playerRef.current?.provider as {
+                  video?: HTMLVideoElement;
+                } | null
+              )?.video;
+              if (video?.videoWidth && video?.videoHeight) {
+                latest.current.onVideoResize?.(
+                  video.videoWidth,
+                  video.videoHeight,
+                );
+              }
+            }}
+            onLoadedData={() => {
+              const video = (
+                playerRef.current?.provider as {
+                  video?: HTMLVideoElement;
+                } | null
+              )?.video;
+              if (video?.videoWidth && video?.videoHeight) {
+                latest.current.onVideoResize?.(
+                  video.videoWidth,
+                  video.videoHeight,
+                );
+              }
+              latest.current.onLoadedData?.();
+            }}
             onCanPlay={() => latest.current.onCanPlay?.()}
             onPlaying={() => latest.current.onPlaying?.()}
             onPlay={() => latest.current.onPlay?.()}

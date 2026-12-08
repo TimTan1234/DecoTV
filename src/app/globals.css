@@ -1020,12 +1020,6 @@ html:not(.dark)::view-transition-new(root) {
   animation-name: slide-from-bottom;
 }
 
-/* 强制播放器内部的 video 元素高度为 100%，并保持内容完整显示 */
-div[data-media-provider] video {
-  height: 100%;
-  object-fit: contain;
-}
-
 .art-poster {
   background-size: contain !important; /* 使图片完整展示 */
   background-position: center center !important; /* 居中显示 */

@@ -81,6 +81,7 @@ import type {
   DecoPlayerHandle,
   PlayerCast,
   PlayerSettingItem,
+  VideoFitMode,
 } from '@/components/player/types';
 import type { SkipConfigPanelProps } from '@/components/SkipConfigPanel';
 import Toast from '@/components/Toast';
@@ -514,6 +515,25 @@ function PlayPageClient() {
   useEffect(() => {
     blockAdEnabledRef.current = blockAdEnabled;
   }, [blockAdEnabled]);
+
+  // 画面比例模式（适应 / 铺满 / 去黑边 / 拉伸）
+  const [videoFit, setVideoFit] = useState<VideoFitMode>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('player_video_fit');
+      if (
+        saved === 'contain' ||
+        saved === 'cover' ||
+        saved === 'crop' ||
+        saved === 'fill'
+      ) {
+        return saved;
+      }
+    }
+    return 'contain';
+  });
+
+  // 窗口模式容器宽高比，随片源原始宽高比自适应（默认 16:9）
+  const [videoAspectRatio, setVideoAspectRatio] = useState<number>(16 / 9);
 
   // 视频基本信息
   const [videoTitle, setVideoTitle] = useState(searchParams.get('title') || '');
@@ -3210,7 +3230,46 @@ function PlayPageClient() {
     );
   };
 
+  const VIDEO_FIT_ORDER: VideoFitMode[] = ['contain', 'cover', 'crop', 'fill'];
+  const VIDEO_FIT_LABELS: Record<VideoFitMode, string> = {
+    contain: '适应',
+    cover: '铺满',
+    crop: '去黑边',
+    fill: '拉伸',
+  };
+
+  const handleCycleVideoFit = () => {
+    const next =
+      VIDEO_FIT_ORDER[
+        (VIDEO_FIT_ORDER.indexOf(videoFit) + 1) % VIDEO_FIT_ORDER.length
+      ];
+    setVideoFit(next);
+    try {
+      localStorage.setItem('player_video_fit', next);
+    } catch {
+      // ignore
+    }
+    playerRef.current?.notice(`画面比例：${VIDEO_FIT_LABELS[next]}`);
+  };
+
+  const handleVideoResize = (width: number, height: number) => {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || height <= 0) {
+      return;
+    }
+    const clamped = Math.min(Math.max(width / height, 4 / 3), 2.4);
+    setVideoAspectRatio((prev) =>
+      Math.abs(prev - clamped) > 0.02 ? clamped : prev,
+    );
+  };
+
   const playerSettingItems: PlayerSettingItem[] = [
+    {
+      id: 'video-fit',
+      label: '画面比例',
+      type: 'action',
+      value: VIDEO_FIT_LABELS[videoFit],
+      onSelect: handleCycleVideoFit,
+    },
     {
       id: 'block-ad',
       label: '去广告',
@@ -3691,11 +3750,15 @@ function PlayPageClient() {
                 isEpisodeSelectorCollapsed ? 'col-span-1' : 'md:col-span-3'
               }`}
             >
-              <div className='relative w-full aspect-video max-h-[80dvh] rounded-xl border border-white/0 dark:border-white/30'>
+              <div
+                className='relative w-full max-h-[80dvh] rounded-xl border border-white/0 dark:border-white/30'
+                style={{ aspectRatio: String(videoAspectRatio) }}
+              >
                 {videoUrl ? (
                   <DecoPlayer
                     ref={playerRef}
                     fill
+                    videoFit={videoFit}
                     className='rounded-xl overflow-hidden shadow-lg'
                     src={videoUrl}
                     title={playerTitle}
@@ -3764,6 +3827,7 @@ function PlayPageClient() {
                     }
                     onReady={handlePlayerReady}
                     onLoadedData={handlePlayerLoadedData}
+                    onVideoResize={handleVideoResize}
                     onCanPlay={handlePlayerCanPlay}
                     onPlaying={handlePlayerPlaying}
                     onPlay={handlePlayerPlay}

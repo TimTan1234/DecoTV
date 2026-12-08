@@ -58,6 +58,8 @@ export interface PlayerErrorInfo {
   code?: number;
 }
 
+export type VideoFitMode = 'contain' | 'cover' | 'crop' | 'fill';
+
 export interface DecoPlayerProps {
   src: string;
   title?: string;
@@ -66,6 +68,8 @@ export interface DecoPlayerProps {
   className?: string;
   /** 让播放器撑满父容器高度，而不是固定 16:9 */
   fill?: boolean;
+  /** 画面填充模式：适应 / 铺满 / 去黑边 / 拉伸 */
+  videoFit?: VideoFitMode;
 
   /** 去广告开关，每次 HLS 加载 manifest 时读取，切换后下一次加载生效 */
   getBlockAd?: () => boolean;
@@ -102,6 +106,7 @@ export interface DecoPlayerProps {
 
   onReady?: () => void;
   onLoadedData?: () => void;
+  onVideoResize?: (width: number, height: number) => void;
   onCanPlay?: () => void;
   onPlaying?: () => void;
   onPlay?: () => void;

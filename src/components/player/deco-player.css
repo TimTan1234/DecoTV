@@ -17,6 +17,7 @@
 
   position: relative;
   inline-size: 100%;
+  container-type: inline-size;
   color: #f2efe9;
   font:
     15px/1.5 system-ui,
@@ -82,15 +83,22 @@
   border-radius: var(--dp-radius);
   overflow: hidden;
   user-select: none;
-  container-type: inline-size;
 }
 .dp-stage[data-fill] .dp-player {
   block-size: 100%;
   aspect-ratio: auto;
 }
-.dp-stage[data-theater] .dp-player,
-.dp-player[data-fullscreen] {
+.dp-stage[data-theater] .dp-player {
   block-size: 100%;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.dp-player:fullscreen,
+.dp-player[data-fullscreen] {
+  inline-size: 100vw;
+  block-size: 100vh;
+  max-inline-size: none;
+  max-block-size: none;
   aspect-ratio: auto;
   border-radius: 0;
 }
@@ -104,6 +112,16 @@
 .dp-player [data-media-provider] video {
   object-fit: contain;
   background: #000;
+}
+.dp-stage[data-fit='cover'] .dp-player [data-media-provider] video {
+  object-fit: cover;
+}
+.dp-stage[data-fit='crop'] .dp-player [data-media-provider] video {
+  object-fit: cover;
+  transform: scale(1.32);
+}
+.dp-stage[data-fit='fill'] .dp-player [data-media-provider] video {
+  object-fit: fill;
 }
 .dp-poster {
   position: absolute;
