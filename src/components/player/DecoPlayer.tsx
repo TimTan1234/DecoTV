@@ -501,6 +501,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
               directState.current = { active: false, url };
               markDirectManifestFailed(url);
               setProxiedSrc(latest.current.src);
+              latest.current.onDirectFallback?.();
             },
           },
         ),

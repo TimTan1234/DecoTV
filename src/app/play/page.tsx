@@ -30,6 +30,7 @@ import {
   saveSkipConfig,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import { isClientDirectEnabled } from '@/lib/player/direct-manifest';
 import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import {
@@ -652,6 +653,7 @@ function PlayPageClient() {
   const playbackStartupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const armPlaybackStartupTimerRef = useRef<(() => void) | null>(null);
   const playbackVisualWatchdogTimerRef = useRef<ReturnType<
     typeof setInterval
   > | null>(null);
@@ -1849,6 +1851,8 @@ function PlayPageClient() {
     if (!activeSource || !activeId || isPrivateLibrarySource(activeSource)) {
       return false;
     }
+    // 播放器已经先直连、失败再走代理；这里再换成裸直连地址会丢掉去广告和代理回退
+    if (isClientDirectEnabled()) return false;
 
     const directUrl = unwrapDirectUrlFromM3u8Proxy(videoUrl);
     if (!directUrl || directUrl === videoUrl) return false;
@@ -2069,23 +2073,32 @@ function PlayPageClient() {
     );
 
     if (!videoUrl || loading || isPrivateLibrarySource(currentSource)) {
+      armPlaybackStartupTimerRef.current = null;
       return;
     }
 
-    playbackStartupTimerRef.current = setTimeout(() => {
-      if (playbackCanPlayRef.current) return;
-      const player = playerRef.current;
-      const hasStarted =
-        Number(player?.currentTime || 0) > 0 ||
-        Number(player?.duration || 0) > 0;
-      if (hasStarted) return;
+    const arm = () => {
+      if (playbackStartupTimerRef.current) {
+        clearTimeout(playbackStartupTimerRef.current);
+      }
+      playbackStartupTimerRef.current = setTimeout(() => {
+        if (playbackCanPlayRef.current) return;
+        const player = playerRef.current;
+        const hasStarted =
+          Number(player?.currentTime || 0) > 0 ||
+          Number(player?.duration || 0) > 0;
+        if (hasStarted) return;
 
-      const reason = '首片加载超时，未取得媒体分片';
-      if (retryCurrentSourceDirectly(reason)) return;
-      autoSwitchToNextVerifiedSourceRef.current(reason);
-    }, PLAYBACK_STARTUP_FAILOVER_MS);
+        const reason = '首片加载超时，未取得媒体分片';
+        if (retryCurrentSourceDirectly(reason)) return;
+        autoSwitchToNextVerifiedSourceRef.current(reason);
+      }, PLAYBACK_STARTUP_FAILOVER_MS);
+    };
+    armPlaybackStartupTimerRef.current = arm;
+    arm();
 
     return () => {
+      armPlaybackStartupTimerRef.current = null;
       if (playbackStartupTimerRef.current) {
         clearTimeout(playbackStartupTimerRef.current);
         playbackStartupTimerRef.current = null;
@@ -3761,6 +3774,10 @@ function PlayPageClient() {
                     onRateChange={handlePlayerRateChange}
                     onVolumeChange={handlePlayerVolumeChange}
                     onHlsInstance={handleHlsInstance}
+                    // 直连失败改走代理时重新计时，避免把直连耗掉的时间算进起播超时
+                    onDirectFallback={() =>
+                      armPlaybackStartupTimerRef.current?.()
+                    }
                   />
                 ) : (
                   <div className='bg-black w-full h-full rounded-xl' />

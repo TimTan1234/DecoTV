@@ -113,4 +113,6 @@ export interface DecoPlayerProps {
   onVolumeChange?: (volume: number) => void;
   /** 每次 hls.js 实例创建后触发，可在这里挂 hls.js 事件 */
   onHlsInstance?: (hls: Hls) => void;
+  /** 浏览器直连 m3u8 失败、已自动改走服务器代理时触发 */
+  onDirectFallback?: () => void;
 }
