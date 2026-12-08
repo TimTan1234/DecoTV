@@ -144,7 +144,8 @@ export function ResumeToast({
 
 // ---------- 更好的源提示 ----------
 
-const SOURCE_HINT_AUTO_DISMISS_MS = 10000;
+// 停留 30 秒；鼠标悬停或按钮获得焦点时暂停倒计时，移开后重新计时
+const SOURCE_HINT_AUTO_DISMISS_MS = 30000;
 
 export function SourceHintToast({
   text,
@@ -157,16 +158,26 @@ export function SourceHintToast({
 }) {
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
+  const [holding, setHolding] = useState(false);
   useEffect(() => {
+    if (holding) return;
     const timer = setTimeout(
       () => dismissRef.current(),
       SOURCE_HINT_AUTO_DISMISS_MS,
     );
     return () => clearTimeout(timer);
-  }, [text]);
+  }, [text, holding]);
 
   return (
-    <div className='dp-toast dp-source-hint' data-show='' role='status'>
+    <div
+      className='dp-toast dp-source-hint'
+      data-show=''
+      role='status'
+      onPointerEnter={() => setHolding(true)}
+      onPointerLeave={() => setHolding(false)}
+      onFocus={() => setHolding(true)}
+      onBlur={() => setHolding(false)}
+    >
       <span>{text}</span>
       <button type='button' onClick={onSwitch}>
         切换
