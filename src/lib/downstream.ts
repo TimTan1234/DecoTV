@@ -35,12 +35,16 @@ function isPlayableUrl(url?: string): boolean {
   return /^https?:\/\//i.test(url.trim());
 }
 
+// 直链媒体地址（m3u8/mp4 等）；/share/ 之类的网页播放器地址不算。
+const MEDIA_URL_PATTERN = /\.(m3u8|mp4|flv|m4v|mkv|webm|mov)(?:[?#]|$)/i;
+
 function parseVodPlayUrl(value?: string): {
   episodes: string[];
   titles: string[];
 } {
   let episodes: string[] = [];
   let titles: string[] = [];
+  let mediaCount = 0;
 
   if (!value) {
     return { episodes, titles };
@@ -63,9 +67,18 @@ function parseVodPlayUrl(value?: string): {
       matchEpisodes.push(url);
     });
 
-    if (matchEpisodes.length > episodes.length) {
+    // 优先直链媒体地址多的线路，其次集数多的。同一部片常有一条网页播放器线路（如非凡 feifan）
+    // 和一条 m3u8 线路集数相同，按集数选会选中第一条网页线路，播放器取不到分片。
+    const groupMediaCount = matchEpisodes.filter((url) =>
+      MEDIA_URL_PATTERN.test(url),
+    ).length;
+    if (
+      groupMediaCount > mediaCount ||
+      (groupMediaCount === mediaCount && matchEpisodes.length > episodes.length)
+    ) {
       episodes = matchEpisodes;
       titles = matchTitles;
+      mediaCount = groupMediaCount;
     }
   });
 

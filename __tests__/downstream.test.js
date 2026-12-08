@@ -102,4 +102,30 @@ describe('downstream MacCMS helpers', () => {
       'https://cdn.example.com/video.m3u8',
     ]);
   });
+
+  it('prefers the m3u8 play line over a web-player line of equal length', async () => {
+    global.fetch = jest.fn(async () =>
+      jsonResponse({
+        list: [
+          {
+            vod_id: '7',
+            vod_name: 'Two Lines',
+            vod_pic: '',
+            vod_play_from: 'feifan$$$ffm3u8',
+            vod_play_url:
+              '第1期$https://vod.example.com/share/aaa#第2期$https://vod.example.com/share/bbb' +
+              '$$$' +
+              '第1期$https://vod.example.com/1/index.m3u8#第2期$https://vod.example.com/2/index.m3u8',
+          },
+        ],
+      }),
+    );
+
+    const detail = await getDetailFromApi(apiSite, '7');
+
+    expect(detail.episodes).toEqual([
+      'https://vod.example.com/1/index.m3u8',
+      'https://vod.example.com/2/index.m3u8',
+    ]);
+  });
 });
