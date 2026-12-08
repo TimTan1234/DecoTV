@@ -170,10 +170,15 @@ export function getEffectiveRequestHost(request: RequestWithUrl): string {
     normalizeHost(request.headers.get('host')) ||
     getRequestUrl(request)?.host ||
     '';
-  const forwardedPort = normalizePort(
+  const rawForwardedPort = normalizePort(
     request.headers.get('x-forwarded-port'),
     protocol,
   );
+  // Next.js 在代理没发 X-Forwarded-Port 时会自己填上本机监听端口（如 3000）。
+  // 经 Cloudflare Tunnel 等反代访问时，这会拼出 https://域名:3000 这种外部打不通的地址。
+  // 直接访问 IP:3000 时 Host 头本身已带端口，不受影响。
+  const forwardedPort =
+    rawForwardedPort === (process.env.PORT || '3000') ? null : rawForwardedPort;
   const forwardedHost = normalizeForwardedHost(
     normalizeHost(firstHeaderValue(request.headers.get('x-forwarded-host'))),
     requestHost,
