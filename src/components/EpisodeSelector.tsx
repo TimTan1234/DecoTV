@@ -768,13 +768,13 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
             availableSources.length > 0 && (
               <>
                 <div className='mb-3 rounded-lg border border-gray-300/70 bg-white/45 p-2 shadow-sm dark:border-white/10 dark:bg-white/5'>
-                  <div className='flex items-center justify-between gap-2'>
+                  <div className='flex flex-wrap items-center justify-between gap-2'>
                     <div className='flex min-w-0 items-center gap-2'>
                       <span className='inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-300'>
                         <Gauge className='h-4 w-4' />
                       </span>
                       <div className='min-w-0'>
-                        <div className='text-xs font-medium text-gray-800 dark:text-gray-100'>
+                        <div className='whitespace-nowrap text-xs font-medium text-gray-800 dark:text-gray-100'>
                           源检测
                         </div>
                         <div className='truncate text-[11px] text-gray-500 dark:text-gray-400'>
@@ -782,7 +782,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                         </div>
                       </div>
                     </div>
-                    <div className='flex shrink-0 items-center gap-1.5'>
+                    <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
                       <button
                         type='button'
                         onClick={onSearchMoreSources}
@@ -791,33 +791,35 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                           moreSources.state === 'searching' ||
                           moreSources.state === 'done'
                         }
-                        className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-200'
+                        className='inline-flex h-8 max-w-full items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-200'
                         title={moreSourcesLabel}
                       >
                         <Search
-                          className={`h-3.5 w-3.5 ${
+                          className={`h-3.5 w-3.5 shrink-0 ${
                             moreSources.state === 'searching'
                               ? 'animate-pulse'
                               : ''
                           }`}
                         />
-                        {moreSourcesLabel}
+                        <span className='truncate'>{moreSourcesLabel}</span>
                       </button>
                       <button
                         type='button'
                         onClick={handleManualSpeedTest}
                         disabled={sourceProbeProgress.running}
-                        className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-200'
+                        className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-200'
                         title='手动重新检测全部播放源'
                       >
                         <RefreshCw
-                          className={`h-3.5 w-3.5 ${
+                          className={`h-3.5 w-3.5 shrink-0 ${
                             sourceProbeProgress.running ? 'animate-spin' : ''
                           }`}
                         />
-                        {sourceProbeProgress.running
-                          ? `${sourceProbeProgress.done}/${sourceProbeProgress.total}`
-                          : '手动测速'}
+                        <span className='whitespace-nowrap'>
+                          {sourceProbeProgress.running
+                            ? `${sourceProbeProgress.done}/${sourceProbeProgress.total}`
+                            : '手动测速'}
+                        </span>
                       </button>
                     </div>
                   </div>
