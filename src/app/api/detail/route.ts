@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
-import { getAvailableApiSites, getCacheTime } from '@/lib/config';
+import { getCacheTime } from '@/lib/config';
 import { getDetailFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilter } from '@/lib/episode-rewriter';
+import { findApiSite } from '@/lib/search-expansion';
 
 export const runtime = 'nodejs';
 
@@ -36,8 +37,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const apiSites = await getAvailableApiSites(username);
-    const apiSite = apiSites.find((site) => site.key === sourceCode);
+    const apiSite = await findApiSite(sourceCode, username);
 
     if (!apiSite) {
       return NextResponse.json(

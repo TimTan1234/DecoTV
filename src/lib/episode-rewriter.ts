@@ -104,7 +104,9 @@ export function isSourceAdFilterDisabled(
   sourceKey: string | undefined,
 ): boolean {
   if (!adminConfig || !sourceKey) return false;
-  const entry = adminConfig.SourceConfig?.find((s) => s.key === sourceKey);
+  const entry =
+    adminConfig.SourceConfig?.find((s) => s.key === sourceKey) ||
+    adminConfig.SourcePool?.find((s) => s.key === sourceKey);
   return !!entry?.disable_ad_filter;
 }
 

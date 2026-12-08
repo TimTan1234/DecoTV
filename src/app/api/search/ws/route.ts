@@ -2,11 +2,13 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
+import { resolveAdultFilter } from '@/lib/adult-filter';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
 import { toSimplified } from '@/lib/chinese';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
+import { getExpansionSources } from '@/lib/search-expansion';
 import { rankSearchResults } from '@/lib/search-ranking';
 import {
   MAX_SEARCH_SOURCES,
@@ -36,6 +38,8 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const query = searchParams.get('q');
   const resolutionFilter = buildResolutionFilterFromSearchParams(searchParams);
+  // expand=1：只搜候选源（第一轮之外的补充搜索）
+  const expand = searchParams.get('expand') === '1';
 
   if (!query) {
     return new Response(JSON.stringify({ error: '搜索关键词不能为空' }), {
@@ -47,10 +51,21 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const apiSites = selectTopQualitySources(
-    await getAvailableApiSites(username),
+  // 与 /api/search 一致：先按 adult / filter 参数和全局配置决定是否过滤成人源，再取前 N 个
+  const shouldFilterAdult = resolveAdultFilter(
+    searchParams,
+    config.SiteConfig.DisableYellowFilter,
+  );
+  const allAvailableSites = await getAvailableApiSites(username);
+  const firstRoundSites = selectTopQualitySources(
+    shouldFilterAdult
+      ? allAvailableSites.filter((site) => !site.is_adult)
+      : allAvailableSites,
     MAX_SEARCH_SOURCES,
   );
+  const apiSites = expand
+    ? await getExpansionSources(username, firstRoundSites)
+    : firstRoundSites;
 
   // 将搜索关键词规范化为简体中文
   let normalizedQuery = query;
@@ -119,6 +134,24 @@ export async function GET(request: NextRequest) {
       let completedSources = 0;
       const allResults: any[] = [];
 
+      // 没有可搜的源（例如 expand=1 但候选池为空）：直接完成，否则流永远不会关闭
+      if (apiSites.length === 0) {
+        const completeEvent = `data: ${JSON.stringify({
+          type: 'complete',
+          totalResults: 0,
+          completedSources: 0,
+          timestamp: Date.now(),
+        })}\n\n`;
+        if (safeEnqueue(encoder.encode(completeEvent))) {
+          try {
+            controller.close();
+          } catch (error) {
+            console.warn('Failed to close controller:', error);
+          }
+        }
+        return;
+      }
+
       // 为每个源创建搜索 Promise
       const searchPromises = apiSites.map(async (site) => {
         try {
@@ -151,7 +184,7 @@ export async function GET(request: NextRequest) {
 
           // 成人内容过滤
           let filteredResults: any[] = results;
-          if (!config.SiteConfig.DisableYellowFilter) {
+          if (shouldFilterAdult) {
             filteredResults = (results ?? []).filter((result: any) => {
               if (!result) return false;
               const typeName = result.type_name || '';

@@ -10,7 +10,7 @@ import { Converter } from 'opencc-js';
 // 使用 Taiwan 变体，因为它覆盖了更广泛的繁体中文习惯
 const converter = Converter({ from: 'tw', to: 'cn' });
 
-export async function toSimplified(text: string): Promise<string> {
+export function toSimplifiedSync(text: string): string {
   if (!text) return text;
   try {
     return converter(text);
@@ -18,6 +18,10 @@ export async function toSimplified(text: string): Promise<string> {
     console.warn('繁体转简体失败:', e);
     return text;
   }
+}
+
+export async function toSimplified(text: string): Promise<string> {
+  return toSimplifiedSync(text);
 }
 
 export default toSimplified;

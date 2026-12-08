@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { resolveAdultFilter } from '@/lib/adult-filter';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
-import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
+import { getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
+import { findApiSite } from '@/lib/search-expansion';
 import {
   buildResolutionFilterFromSearchParams,
   filterSearchResultsByResolution,
@@ -48,20 +49,18 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  let apiSites = await getAvailableApiSites(username);
-
   const shouldFilterAdult = resolveAdultFilter(
     searchParams,
     config.SiteConfig.DisableYellowFilter,
   );
 
-  if (shouldFilterAdult) {
-    apiSites = apiSites.filter((site) => !site.is_adult);
-  }
-
   try {
     // 根据 resourceId 查找对应的 API 站点
-    const targetSite = apiSites.find((site) => site.key === resourceId);
+    const foundSite = await findApiSite(resourceId, username);
+    const targetSite =
+      foundSite && !(shouldFilterAdult && foundSite.is_adult)
+        ? foundSite
+        : undefined;
     if (!targetSite) {
       return NextResponse.json(
         {

@@ -645,9 +645,21 @@ export async function getCacheTime(): Promise<number> {
   return config.SiteConfig.SiteInterfaceCacheTime || 7200;
 }
 
-export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
-  const config = await getConfig();
-  const toApiSite = (s: AdminConfig['SourceConfig'][number]): ApiSite => ({
+export function toApiSite(
+  s: Pick<
+    AdminConfig['SourceConfig'][number],
+    | 'key'
+    | 'name'
+    | 'api'
+    | 'detail'
+    | 'is_adult'
+    | 'disable_ad_filter'
+    | 'lastHeartbeatStatus'
+    | 'lastHeartbeatLatencyMs'
+    | 'lastHeartbeatSpeedMbps'
+  >,
+): ApiSite {
+  return {
     key: s.key,
     name: s.name,
     api: s.api,
@@ -657,27 +669,26 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
     lastHeartbeatStatus: s.lastHeartbeatStatus,
     lastHeartbeatLatencyMs: s.lastHeartbeatLatencyMs,
     lastHeartbeatSpeedMbps: s.lastHeartbeatSpeedMbps,
-  });
-  const allApiSites = rankSourcesByQuality(
-    config.SourceConfig.filter((s) => !s.disabled),
-  ).map(toApiSite);
+  };
+}
 
-  if (!user) {
-    return allApiSites;
-  }
+/**
+ * 用户可用的源 key 白名单；返回 null 表示不受限（能访问全部源）。
+ * 优先用户自己的 enabledApis，其次用户标签的 enabledApis。
+ */
+export function getUserEnabledApiKeys(
+  config: AdminConfig,
+  user?: string,
+): Set<string> | null {
+  if (!user) return null;
 
   const userConfig = config.UserConfig.Users.find((u) => u.username === user);
-  if (!userConfig) {
-    return allApiSites;
-  }
+  if (!userConfig) return null;
 
-  // 优先根据用户自己的 enabledApis 配置查找
   if (userConfig.enabledApis && userConfig.enabledApis.length > 0) {
-    const userApiSitesSet = new Set(userConfig.enabledApis);
-    return allApiSites.filter((s) => userApiSitesSet.has(s.key));
+    return new Set(userConfig.enabledApis);
   }
 
-  // 如果没有 enabledApis 配置，则根据 tags 查找
   if (userConfig.tags && userConfig.tags.length > 0 && config.UserConfig.Tags) {
     const enabledApisFromTags = new Set<string>();
 
@@ -691,13 +702,20 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
       }
     });
 
-    if (enabledApisFromTags.size > 0) {
-      return allApiSites.filter((s) => enabledApisFromTags.has(s.key));
-    }
+    if (enabledApisFromTags.size > 0) return enabledApisFromTags;
   }
 
-  // 如果都没有配置，返回所有可用的 API 站点
-  return allApiSites;
+  return null;
+}
+
+export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
+  const config = await getConfig();
+  const allApiSites = rankSourcesByQuality(
+    config.SourceConfig.filter((s) => !s.disabled),
+  ).map(toApiSite);
+
+  const allowed = getUserEnabledApiKeys(config, user);
+  return allowed ? allApiSites.filter((s) => allowed.has(s.key)) : allApiSites;
 }
 
 export async function setCachedConfig(config: AdminConfig) {

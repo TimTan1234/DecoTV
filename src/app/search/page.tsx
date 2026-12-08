@@ -79,6 +79,15 @@ function createSafeSearchState(
   };
 }
 
+type ExpansionInfo = { sources: number; suggested: boolean };
+
+function parseExpansionInfo(value: unknown): ExpansionInfo | null {
+  if (!value || typeof value !== 'object') return null;
+  const { sources, suggested } = value as Partial<ExpansionInfo>;
+  if (typeof sources !== 'number' || !Number.isFinite(sources)) return null;
+  return { sources, suggested: suggested === true };
+}
+
 function SearchResultPagination({
   currentPage,
   totalPages,
@@ -162,6 +171,16 @@ function SearchPageClient() {
   const eventSourceRef = useRef<EventSource | null>(null);
   const [totalSources, setTotalSources] = useState(0);
   const [completedSources, setCompletedSources] = useState(0);
+  // 扩大搜索（候选源）：idle 可触发，running 进行中，done 已扩大过
+  const [expandState, setExpandState] = useState<'idle' | 'running' | 'done'>(
+    'idle',
+  );
+  const [expandSources, setExpandSources] = useState(0);
+  const [expansionInfo, setExpansionInfo] = useState<ExpansionInfo | null>(
+    null,
+  );
+  const expandSearchRef = useRef<(() => void) | null>(null);
+  const expansionInfoRef = useRef<ExpansionInfo | null>(null);
   const searchResultsRef = useRef<SearchResult[]>([]);
   const pendingResultsRef = useRef<SearchResult[]>([]);
   const flushTimerRef = useRef<number | null>(null);
@@ -936,6 +955,11 @@ function SearchPageClient() {
       }),
     );
     setShowResults(true);
+    setExpandState('idle');
+    setExpandSources(0);
+    setExpansionInfo(null);
+    expansionInfoRef.current = null;
+    expandSearchRef.current = null;
 
     let currentFluidSearch = useFluidSearch;
     if (typeof window !== 'undefined') {
@@ -956,6 +980,88 @@ function SearchPageClient() {
     if (currentFluidSearch !== useFluidSearch) {
       setUseFluidSearch(currentFluidSearch);
     }
+
+    // 第二轮：只搜候选源，结果追加到现有结果后面。每个查询只执行一次。
+    let expanded = false;
+    const expandSearch = (knownSources?: number) => {
+      if (expanded) return;
+      expanded = true;
+      setExpandState('running');
+      setExpandSources(knownSources ?? 0);
+      const finish = () => {
+        flushPendingResults();
+        if (currentQueryRef.current === trimmed) setExpandState('done');
+      };
+      const url = '/api/search?q=' + encodeURIComponent(trimmed) + '&expand=1';
+
+      if (currentFluidSearch) {
+        const es = new EventSource(
+          url.replace('/api/search', '/api/search/ws'),
+        );
+        eventSourceRef.current = es;
+        const close = () => {
+          try {
+            es.close();
+          } catch {}
+          if (eventSourceRef.current === es) eventSourceRef.current = null;
+        };
+        es.onmessage = (event) => {
+          if (!event.data || currentQueryRef.current !== trimmed) return;
+          try {
+            const payload = JSON.parse(event.data) as Record<string, unknown>;
+            if (payload.type === 'start') {
+              if (typeof payload.totalSources === 'number') {
+                setExpandSources(payload.totalSources);
+              }
+            } else if (payload.type === 'source_result') {
+              const incoming = sanitizeSearchResults(payload.results);
+              if (incoming.length === 0) return;
+              pendingResultsRef.current.push(...incoming);
+              if (!flushTimerRef.current) {
+                flushTimerRef.current = window.setTimeout(
+                  flushPendingResults,
+                  80,
+                );
+              }
+            } else if (payload.type === 'complete') {
+              finish();
+              close();
+            }
+          } catch (error) {
+            console.error('expand stream payload parse failed:', error);
+          }
+        };
+        es.onerror = () => {
+          finish();
+          close();
+        };
+        return;
+      }
+
+      void (async () => {
+        try {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error('status ' + response.status);
+          const payload = (await response.json()) as Record<string, unknown>;
+          if (currentQueryRef.current !== trimmed) return;
+          const incoming = sanitizeSearchResults(payload.results);
+          setSafeSearchResults((previous) => previous.concat(incoming));
+        } catch (error) {
+          console.error('expand search request failed:', error);
+        }
+        finish();
+      })();
+    };
+    expandSearchRef.current = () =>
+      expandSearch(expansionInfoRef.current?.sources);
+
+    // 第一轮结果带回扩大搜索信息：服务端判定无片名命中时自动扩大
+    const handleExpansionInfo = (value: unknown) => {
+      const info = parseExpansionInfo(value);
+      setExpansionInfo(info);
+      expansionInfoRef.current = info;
+      if (info?.suggested && info.sources > 0) expandSearch(info.sources);
+    };
 
     const fetchCanonicalSearchResults = async (
       completedSourceCount: number,
@@ -994,6 +1100,7 @@ function SearchPageClient() {
                 : Math.max(completedSourceCount, 1),
           }),
         );
+        handleExpansionInfo(payload.expansion);
         return true;
       } catch (error) {
         console.error('canonical search request failed:', error);
@@ -1142,6 +1249,7 @@ function SearchPageClient() {
               completedSources: 1,
             }),
           );
+          handleExpansionInfo(payload.expansion);
         } catch (error) {
           console.error('search request failed:', error);
           if (currentQueryRef.current !== trimmed) {
@@ -1533,6 +1641,35 @@ function SearchPageClient() {
                     </div>
                   )}
                 </ErrorBoundary>
+              )}
+              {/* 扩大搜索：用候选源再搜一轮 */}
+              {expandState === 'running' ? (
+                <div
+                  className='mt-8 flex items-center justify-center gap-2 text-sm text-gray-500 dark:text-gray-400'
+                  aria-live='polite'
+                >
+                  <span
+                    className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-green-500'
+                    aria-hidden='true'
+                  />
+                  {expandSources > 0
+                    ? `正在扩大搜索到 ${expandSources} 个源…`
+                    : '正在扩大搜索…'}
+                </div>
+              ) : (
+                expandState === 'idle' &&
+                !isLoading &&
+                expansionInfo?.sources !== 0 && (
+                  <div className='mt-8 flex justify-center'>
+                    <button
+                      type='button'
+                      onClick={() => expandSearchRef.current?.()}
+                      className='inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-4 text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'
+                    >
+                      搜索更多源
+                    </button>
+                  </div>
+                )
               )}
             </section>
           ) : searchHistory.length > 0 ? (

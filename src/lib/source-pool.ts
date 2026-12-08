@@ -133,7 +133,7 @@ export function normalizeApiUrl(api: string): string {
   }
 }
 
-function collidesWithSources(
+export function collidesWithSources(
   candidate: Pick<PoolCandidate, 'key' | 'api'>,
   sources: Pick<VideoSourceEntry, 'key' | 'api'>[],
 ): boolean {

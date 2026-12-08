@@ -1,4 +1,4 @@
-import { getAvailableApiSites } from '@/lib/config';
+import { findApiSite } from '@/lib/search-expansion';
 import { SearchResult } from '@/lib/types';
 
 import { getDetailFromApi, searchFromApi } from './downstream';
@@ -20,8 +20,7 @@ export async function fetchVideoDetail({
   fallbackTitle = '',
 }: FetchVideoDetailOptions): Promise<SearchResult> {
   // 优先通过搜索接口查找精确匹配
-  const apiSites = await getAvailableApiSites();
-  const apiSite = apiSites.find((site) => site.key === source);
+  const apiSite = await findApiSite(source);
   if (!apiSite) {
     throw new Error('无效的API来源');
   }

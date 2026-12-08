@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
-import { getAvailableApiSites, getConfig } from '@/lib/config';
+import { getConfig } from '@/lib/config';
 import {
   buildFilterProxyUrl,
   isSourceAdFilterDisabled,
@@ -9,6 +9,7 @@ import {
 } from '@/lib/episode-rewriter';
 import { resolveExternalPlaybackUrl } from '@/lib/playback-url-resolver';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
+import { findApiSite } from '@/lib/search-expansion';
 
 export const runtime = 'nodejs';
 
@@ -34,8 +35,7 @@ export async function GET(request: NextRequest) {
   let proxied = false;
 
   if (source && source !== 'private_library') {
-    const apiSites = await getAvailableApiSites(username);
-    if (!apiSites.some((site) => site.key === source)) {
+    if (!(await findApiSite(source, username))) {
       return NextResponse.json(
         { error: 'Source is not available for current user' },
         { status: 403 },

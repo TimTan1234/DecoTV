@@ -7,6 +7,7 @@ import { toSimplified } from '@/lib/chinese';
 import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
+import { getExpansionSources, hasTitleMatch } from '@/lib/search-expansion';
 import { rankSearchResults } from '@/lib/search-ranking';
 import {
   MAX_SEARCH_SOURCES,
@@ -36,6 +37,8 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const query = searchParams.get('q');
   const resolutionFilter = buildResolutionFilterFromSearchParams(searchParams);
+  // expand=1：只搜候选源（第一轮之外的补充搜索）
+  const expand = searchParams.get('expand') === '1';
 
   if (!query) {
     const cacheTime = await getCacheTime();
@@ -76,7 +79,12 @@ export async function GET(request: NextRequest) {
   const eligibleSites = shouldFilterAdult
     ? allAvailableSites.filter((site) => !site.is_adult)
     : allAvailableSites;
-  const apiSites = selectTopQualitySources(eligibleSites, MAX_SEARCH_SOURCES);
+  const firstRoundSites = selectTopQualitySources(
+    eligibleSites,
+    MAX_SEARCH_SOURCES,
+  );
+  const expansionSites = await getExpansionSources(username, firstRoundSites);
+  const apiSites = expand ? expansionSites : firstRoundSites;
 
   // 将搜索关键词规范化为简体中文，提升繁体用户搜索体验
   let normalizedQuery = query;
@@ -160,9 +168,22 @@ export async function GET(request: NextRequest) {
 
     const cacheTime = await getCacheTime();
 
+    // 第一轮结果里没有片名包含关键词时，建议前端自动扩大搜索
+    const expansion = expand
+      ? undefined
+      : {
+          sources: expansionSites.length,
+          suggested:
+            expansionSites.length > 0 &&
+            !hasTitleMatch(flattenedResults, normalizedQuery || query),
+        };
+
     if (flattenedResults.length === 0) {
       // no cache if empty
-      return NextResponse.json({ results: [] }, { status: 200 });
+      return NextResponse.json(
+        { results: [], normalizedQuery, expansion },
+        { status: 200 },
+      );
     }
 
     const rewrittenResults = await rewriteEpisodesForAdFilterMany(
@@ -171,7 +192,7 @@ export async function GET(request: NextRequest) {
     );
 
     return NextResponse.json(
-      { results: rewrittenResults, normalizedQuery },
+      { results: rewrittenResults, normalizedQuery, expansion },
       {
         headers: {
           'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
