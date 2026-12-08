@@ -16,9 +16,14 @@ import React, {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
+import {
+  fetchFallbackCover,
+  writeBackPlayRecordCover,
+} from '@/lib/cover-fallback.client';
 import {
   deleteFavorite,
   deletePlayRecord,
@@ -27,7 +32,6 @@ import {
   saveFavorite,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
-import { processImageUrl } from '@/lib/utils';
 import { useLongPress } from '@/hooks/useLongPress';
 
 import ExternalImage from '@/components/ExternalImage';
@@ -132,10 +136,10 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
 
     const actualTitle = title;
     const actualPoster = poster;
-    const processedPoster = useMemo(
-      () => processImageUrl(actualPoster),
-      [actualPoster],
-    );
+    // 原封面全部加载失败（或为空）后，按片名和年份找到的替代封面。
+    const [fallbackPoster, setFallbackPoster] = useState('');
+    const fallbackTriedRef = useRef(false);
+    const displayPoster = fallbackPoster || actualPoster;
     const actualSource = source;
     const actualId = id;
     const actualDoubanId = dynamicDoubanId;
@@ -155,7 +159,33 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
 
     useEffect(() => {
       setIsLoading(false);
-    }, [processedPoster]);
+    }, [displayPoster]);
+
+    useEffect(() => {
+      setFallbackPoster('');
+      fallbackTriedRef.current = false;
+    }, [actualPoster, title, year]);
+
+    const handleCoverFallback = useCallback(() => {
+      if (
+        fallbackTriedRef.current ||
+        fallbackPoster ||
+        !title ||
+        origin === 'live'
+      )
+        return;
+      fallbackTriedRef.current = true;
+      void fetchFallbackCover(title, year).then((cover) => {
+        if (!cover || cover === actualPoster) return;
+        setFallbackPoster(cover);
+        // 只有「继续观看」的卡片写回，且只在原封面失败或为空时写。
+        if (from === 'playrecord' && source && id) {
+          writeBackPlayRecordCover(source, id, actualPoster, cover).catch(
+            () => undefined,
+          );
+        }
+      });
+    }, [title, year, actualPoster, fallbackPoster, from, source, id, origin]);
 
     // 获取收藏状态（搜索结果页面不检查）
     useEffect(() => {
@@ -700,7 +730,8 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
               - 优化响应式图片加载，避免下载过大图片
             */}
             <ExternalImage
-              src={processedPoster}
+              src={displayPoster}
+              onFallback={handleCoverFallback}
               alt={actualTitle}
               fill
               className={`${
@@ -1142,7 +1173,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
             onClose={() => setShowMobileActions(false)}
             onAfterClose={() => setIsMobileActionSheetMounted(false)}
             title={actualTitle}
-            poster={processImageUrl(actualPoster)}
+            poster={displayPoster}
             actions={mobileActions}
             sources={
               isAggregate && dynamicSourceNames

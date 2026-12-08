@@ -74,7 +74,8 @@ function isDoubanImageHost(hostname: string): boolean {
 
 function toWsrvUrl(absoluteUrl: string, wsrvWidth: number): string {
   const sanitizedTarget = absoluteUrl.replace(/^https?:\/\//i, '');
-  return `https://wsrv.nl/?url=${encodeURIComponent(sanitizedTarget)}&w=${wsrvWidth}&default=blank`;
+  // 不能带 default=blank：原图失败时 wsrv 会返回 200 的空白图，onError 不触发，卡片就一直是空白。
+  return `https://wsrv.nl/?url=${encodeURIComponent(sanitizedTarget)}&w=${wsrvWidth}`;
 }
 
 function getDefaultDoubanImageProxy(): {
@@ -117,7 +118,11 @@ export function rememberDoubanImageProvider(src: string): void {
   let provider: DoubanImageProxyType | null = null;
 
   if (src.startsWith('/api/image-proxy')) {
-    provider = 'server';
+    // 采集站封面也会走 /api/image-proxy，只有被代理的是豆瓣图片时才记作豆瓣的 server 节点。
+    const proxied = toAbsoluteUrl(
+      new URLSearchParams(src.split('?')[1] ?? '').get('url') ?? '',
+    );
+    if (proxied && isDoubanImageHost(proxied.hostname)) provider = 'server';
   } else if (parsedUrl?.hostname === DOUBAN_IMG3_HOST) {
     provider = 'img3';
   } else if (parsedUrl?.hostname === CMLIUSSSS_ALI_HOST) {
@@ -283,7 +288,9 @@ export function resolveImageUrlCandidates(
     return [trimmed, POSTER_FALLBACK_SRC];
   }
 
+  // 采集站封面：服务端磁盘缓存 → wsrv.nl → 直连原图 → 占位图。
   return [
+    `/api/image-proxy?url=${encodeURIComponent(parsedUrl.toString())}`,
     toWsrvUrl(parsedUrl.toString(), normalizeWsrvWidth(options.wsrvWidth)),
     parsedUrl.toString(),
     POSTER_FALLBACK_SRC,

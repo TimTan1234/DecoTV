@@ -50,3 +50,6 @@ public/manifest.json
 .projectmem/
 .codegraph/
 .impeccable/
+
+# image-proxy disk cache (dev)
+/.cache/

@@ -155,6 +155,7 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     '/api/skip-presets',
     '/api/douban',
     '/api/image-proxy',
+    '/api/cover',
     '/api/proxy',
     '/api/playback',
     '/api/tmdb',

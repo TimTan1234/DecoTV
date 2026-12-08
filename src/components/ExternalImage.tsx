@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -20,7 +21,12 @@ type ExternalImageProps = Omit<ImageProps, 'src'> & {
   src: ImageProps['src'];
   fallbackSrc?: string;
   proxyWidth?: number;
+  /** 所有候选地址都失败（或 src 为空）、正在显示占位图时调用。 */
+  onFallback?: () => void;
 };
+
+// 每个候选地址最多等这么久，超时当作失败换下一个。
+export const CANDIDATE_TIMEOUT_MS = 8000;
 
 function resolveSrcCandidates(
   src: ImageProps['src'],
@@ -92,6 +98,7 @@ export default function ExternalImage(props: ExternalImageProps) {
     onError: externalOnError,
     fallbackSrc = POSTER_FALLBACK_SRC,
     proxyWidth = 256,
+    onFallback,
     ...rest
   } = props;
 
@@ -105,6 +112,47 @@ export default function ExternalImage(props: ExternalImageProps) {
     useState<ImageProps['src'][]>(ssrSafeCandidates);
   const [candidateIndex, setCandidateIndex] = useState(0);
   const currentSrc = candidates[candidateIndex] || fallbackSrc;
+  const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onFallbackRef = useRef(onFallback);
+  onFallbackRef.current = onFallback;
+  const isFallbackShown = Object.is(currentSrc, fallbackSrc);
+
+  useEffect(() => {
+    if (isFallbackShown) onFallbackRef.current?.();
+  }, [isFallbackShown, src]);
+
+  // 候选地址超时：懒加载的图片进入视口后才开始计时，屏幕外的图片不会被判成失败。
+  useEffect(() => {
+    if (!imgEl || isFallbackShown) return;
+
+    let observer: IntersectionObserver | undefined;
+    const arm = () => {
+      if (imgEl.complete && imgEl.naturalWidth > 0) return;
+      timerRef.current = setTimeout(
+        () => setCandidateIndex((index) => index + 1),
+        CANDIDATE_TIMEOUT_MS,
+      );
+    };
+
+    if (loading === 'eager' || typeof IntersectionObserver === 'undefined') {
+      arm();
+    } else {
+      observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer?.disconnect();
+          arm();
+        }
+      });
+      observer.observe(imgEl);
+    }
+
+    return () => {
+      observer?.disconnect();
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
+    };
+  }, [imgEl, currentSrc, isFallbackShown, loading]);
 
   // 客户端挂载后再叠加 RUNTIME_CONFIG / localStorage 中的用户/管理员选择。
   useEffect(() => {
@@ -133,6 +181,8 @@ export default function ExternalImage(props: ExternalImageProps) {
 
   const handleLoad = useCallback(
     (e: SyntheticEvent<HTMLImageElement, Event>) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
       if (typeof currentSrc === 'string') {
         rememberDoubanImageProvider(currentSrc);
       }
@@ -162,6 +212,7 @@ export default function ExternalImage(props: ExternalImageProps) {
   return (
     <Image
       {...rest}
+      ref={setImgEl}
       src={currentSrc}
       decoding={decoding}
       loading={loading ?? 'lazy'}
