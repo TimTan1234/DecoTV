@@ -3666,7 +3666,7 @@ function PlayPageClient() {
           </div>
 
           <div
-            className={`grid gap-4 lg:h-125 xl:h-162.5 2xl:h-187.5 transition-all duration-300 ease-in-out ${
+            className={`grid gap-4 transition-all duration-300 ease-in-out ${
               isEpisodeSelectorCollapsed
                 ? 'grid-cols-1'
                 : 'grid-cols-1 md:grid-cols-4'
@@ -3674,11 +3674,11 @@ function PlayPageClient() {
           >
             {/* 播放器 */}
             <div
-              className={`h-full transition-all duration-300 ease-in-out rounded-xl border border-white/0 dark:border-white/30 ${
+              className={`transition-all duration-300 ease-in-out ${
                 isEpisodeSelectorCollapsed ? 'col-span-1' : 'md:col-span-3'
               }`}
             >
-              <div className='relative w-full h-75 lg:h-full'>
+              <div className='relative w-full aspect-video max-h-[80dvh] rounded-xl border border-white/0 dark:border-white/30'>
                 {videoUrl ? (
                   <DecoPlayer
                     ref={playerRef}
@@ -3782,15 +3782,15 @@ function PlayPageClient() {
               </button>
             </div>
 
-            {/* 选集和换源 - 在桌面端显示，在 lg 及以上可折叠 */}
+            {/* 选集和换源 - 在桌面端显示，高度跟随 16:9 播放器，在 lg 及以上可折叠 */}
             <div
-              className={`hidden md:block h-75 lg:h-full md:overflow-hidden transition-all duration-300 ease-in-out ${
+              className={`hidden md:block relative md:overflow-hidden transition-all duration-300 ease-in-out ${
                 isEpisodeSelectorCollapsed
                   ? 'md:col-span-1 lg:hidden lg:opacity-0 lg:scale-95'
                   : 'md:col-span-1 lg:opacity-100 lg:scale-100'
               }`}
             >
-              {renderEpisodeSelector()}
+              <div className='absolute inset-0'>{renderEpisodeSelector()}</div>
             </div>
           </div>
         </div>
