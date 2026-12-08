@@ -32,6 +32,14 @@ import {
 } from '@/lib/db.client';
 import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
+import {
+  buildBetterSourceHintText,
+  hasPreferredResolutionSource,
+  matchesPlayTarget,
+  pickNewMoreSources,
+  pickTopSource,
+  shouldRemindBetterSource,
+} from '@/lib/player/more-sources';
 import { selectImmediatePlaybackUrl } from '@/lib/player/playback-source';
 import {
   clearSourceFailure,
@@ -411,34 +419,6 @@ function loadPlaybackRate(): number {
   }
 }
 
-function normalizeYearForMatch(value: string): string {
-  const normalized = value.trim().toLowerCase();
-  if (
-    !normalized ||
-    normalized === 'unknown' ||
-    normalized === '0' ||
-    normalized === 'null' ||
-    normalized === 'undefined'
-  ) {
-    return '';
-  }
-
-  const matchedYear = normalized.match(/\d{4}/)?.[0];
-  return matchedYear || '';
-}
-
-function matchesRequestedYear(
-  resultYear: string,
-  requestedYear: string,
-): boolean {
-  const normalizedRequestedYear = normalizeYearForMatch(requestedYear);
-  if (!normalizedRequestedYear) {
-    return true;
-  }
-
-  return normalizeYearForMatch(resultYear) === normalizedRequestedYear;
-}
-
 function buildSourceProbePartial(
   message: string,
   failureKind: VideoSourceFailureKind,
@@ -605,6 +585,24 @@ function PlayPageClient() {
   const [sourceSearchError, setSourceSearchError] = useState<string | null>(
     null,
   );
+  // 「搜索更多源」（候选源扩大搜索）状态，每次进入页面只成功执行一次
+  const [moreSources, setMoreSources] = useState<{
+    state: 'idle' | 'searching' | 'done' | 'error';
+    added: number;
+  }>({ state: 'idle', added: 0 });
+  const moreSourcesStateRef = useRef<'idle' | 'searching' | 'done' | 'error'>(
+    'idle',
+  );
+  const moreSourcesAutoTriedRef = useRef(false);
+  // 「发现更好的源」提示：每集每次进入页面最多一次
+  const [betterSourceHint, setBetterSourceHint] = useState<{
+    source: string;
+    id: string;
+    title: string;
+    text: string;
+  } | null>(null);
+  const betterSourceHintEpisodesRef = useRef<Set<number>>(new Set());
+  const availableSourcesRef = useRef<SearchResult[]>([]);
 
   // 优选和测速开关
   const [optimizationEnabled] = useState<boolean>(() => {
@@ -701,6 +699,10 @@ function PlayPageClient() {
   useEffect(() => {
     sourceVideoInfoMapRef.current = sourceVideoInfoMap;
   }, [sourceVideoInfoMap]);
+
+  useEffect(() => {
+    availableSourcesRef.current = availableSources;
+  }, [availableSources]);
 
   const isPrivateLibrarySource = (source: string) =>
     source === 'private_library';
@@ -1480,6 +1482,57 @@ function PlayPageClient() {
     });
   }, [availableSources, runSourceProbeQueue]);
 
+  // 搜索更多源：只搜候选源，匹配的新源追加到换源列表（不改后台配置、不换当前源）
+  const searchMoreSources = async () => {
+    if (
+      moreSourcesStateRef.current === 'searching' ||
+      moreSourcesStateRef.current === 'done'
+    ) {
+      return;
+    }
+    const query = (searchTitle || videoTitleRef.current).trim();
+    if (!query) return;
+
+    const updateMoreSources = (
+      state: 'idle' | 'searching' | 'done' | 'error',
+      added = 0,
+    ) => {
+      moreSourcesStateRef.current = state;
+      setMoreSources({ state, added });
+    };
+    updateMoreSources('searching');
+
+    try {
+      const response = await fetch(
+        `/api/search?q=${encodeURIComponent(query)}&expand=1`,
+      );
+      if (!response.ok) {
+        throw new Error('搜索失败');
+      }
+      const data = await response.json();
+      const newSources = pickNewMoreSources(
+        data.results || [],
+        availableSourcesRef.current,
+        {
+          title: videoTitleRef.current,
+          year: videoYearRef.current,
+          searchType,
+        },
+      );
+      if (newSources.length > 0) {
+        availableSourcesRef.current = [
+          ...availableSourcesRef.current,
+          ...newSources,
+        ];
+        setAvailableSources(availableSourcesRef.current);
+      }
+      updateMoreSources('done', newSources.length);
+    } catch (err) {
+      console.error('搜索更多源失败:', err);
+      updateMoreSources('error');
+    }
+  };
+
   // 播放源优选函数
   const preferBestSource = async (
     sources: SearchResult[],
@@ -1594,18 +1647,24 @@ function PlayPageClient() {
       availableSources,
       currentEpisodeIndex,
     );
-    if (sourceProbeScopeRef.current !== scopeKey) {
+    const previousScope = sourceProbeScopeRef.current;
+    if (previousScope !== scopeKey) {
       sourceProbeScopeRef.current = scopeKey;
-      sourceProbeControllerRef.current?.abort();
-      sourceVideoInfoMapRef.current = new Map();
-      setSourceVideoInfoMap(new Map());
-      setSourceTestingKeys(new Set());
-      setSourceProbeProgress({
-        running: false,
-        mode: 'idle',
-        done: 0,
-        total: availableSources.length,
-      });
+      // 只是在同一集后面追加了源（搜索更多源）时保留已有测速结果，只测新源
+      const isAppendOnly =
+        previousScope !== '' && scopeKey.startsWith(`${previousScope}|`);
+      if (!isAppendOnly) {
+        sourceProbeControllerRef.current?.abort();
+        sourceVideoInfoMapRef.current = new Map();
+        setSourceVideoInfoMap(new Map());
+        setSourceTestingKeys(new Set());
+        setSourceProbeProgress({
+          running: false,
+          mode: 'idle',
+          done: 0,
+          total: availableSources.length,
+        });
+      }
     }
 
     void runSourceProbeQueue(availableSources, {
@@ -1625,6 +1684,65 @@ function PlayPageClient() {
     loading,
     runSourceProbeQueue,
   ]);
+
+  // 当前集所有源测完后（首轮、手动测速、搜索更多源后都会走到这里）：
+  // 1. 没有「1080p 且够快」的源时，自动搜索一次更多源；
+  // 2. 排名第一的源档位严格优于当前源时，提醒一次（不自动切换）。
+  useEffect(() => {
+    const progress = sourceProbeProgress;
+    if (
+      loading ||
+      progress.running ||
+      progress.mode === 'idle' ||
+      progress.total === 0 ||
+      progress.done < progress.total ||
+      progress.total !== availableSources.length
+    ) {
+      return;
+    }
+
+    const topSource = pickTopSource(availableSources, sourceVideoInfoMap);
+    const topResult = topSource
+      ? sourceVideoInfoMap.get(getSourceProbeKey(topSource))
+      : undefined;
+    const isCurrentTop =
+      topSource?.source === currentSource && topSource?.id === currentId;
+    if (
+      topSource &&
+      topResult &&
+      !isCurrentTop &&
+      shouldRemindBetterSource({
+        current: sourceVideoInfoMap.get(
+          getSourceProbeKey({ source: currentSource, id: currentId }),
+        ),
+        top: topResult,
+        alreadyHandled:
+          betterSourceHintEpisodesRef.current.has(currentEpisodeIndex),
+      })
+    ) {
+      betterSourceHintEpisodesRef.current.add(currentEpisodeIndex);
+      setBetterSourceHint({
+        source: topSource.source,
+        id: topSource.id,
+        title: topSource.title,
+        text: buildBetterSourceHintText(topSource, topResult),
+      });
+    }
+
+    if (
+      moreSourcesAutoTriedRef.current ||
+      hasPreferredResolutionSource(availableSources, sourceVideoInfoMap)
+    ) {
+      return;
+    }
+    moreSourcesAutoTriedRef.current = true;
+    void searchMoreSources();
+  });
+
+  // 换集或换源后，旧的提示不再适用
+  useEffect(() => {
+    setBetterSourceHint(null);
+  }, [currentEpisodeIndex, currentSource, currentId]);
 
   // 更新视频地址
   const updateVideoUrl = async (
@@ -1961,15 +2079,12 @@ function PlayPageClient() {
         const data = await response.json();
 
         // 处理搜索结果，根据规则过滤
-        const results = data.results.filter(
-          (result: SearchResult) =>
-            result.title.replaceAll(' ', '').toLowerCase() ===
-              videoTitleRef.current.replaceAll(' ', '').toLowerCase() &&
-            matchesRequestedYear(result.year || '', videoYearRef.current) &&
-            (searchType
-              ? (searchType === 'tv' && result.episodes.length > 1) ||
-                (searchType === 'movie' && result.episodes.length === 1)
-              : true),
+        const results = data.results.filter((result: SearchResult) =>
+          matchesPlayTarget(result, {
+            title: videoTitleRef.current,
+            year: videoYearRef.current,
+            searchType,
+          }),
         );
         setAvailableSources(results);
         return results;
@@ -3350,6 +3465,8 @@ function PlayPageClient() {
       sourceTestingKeys={sourceTestingKeys}
       sourceProbeProgress={sourceProbeProgress}
       onManualSpeedTest={handleManualSourceSpeedTest}
+      moreSources={moreSources}
+      onSearchMoreSources={() => void searchMoreSources()}
     />
   );
 
@@ -3556,6 +3673,23 @@ function PlayPageClient() {
                         ? videoLoadingStage === 'sourceChanging'
                           ? '切换播放源...'
                           : '视频加载中...'
+                        : null
+                    }
+                    sourceHint={
+                      betterSourceHint
+                        ? {
+                            text: betterSourceHint.text,
+                            onSwitch: () => {
+                              const hint = betterSourceHint;
+                              setBetterSourceHint(null);
+                              void handleSourceChange(
+                                hint.source,
+                                hint.id,
+                                hint.title,
+                              );
+                            },
+                            onDismiss: () => setBetterSourceHint(null),
+                          }
                         : null
                     }
                     onSwitchSource={

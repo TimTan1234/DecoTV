@@ -45,6 +45,7 @@ import {
   ResumeToast,
   ShortcutsModal,
   SkipIntroChip,
+  SourceHintToast,
 } from './PlayerOverlays';
 import type { DecoPlayerHandle, DecoPlayerProps } from './types';
 
@@ -102,6 +103,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
       cast,
       loadingText,
       topRightSlot,
+      sourceHint,
     } = props;
 
     // 回调通过 ref 读取最新值，避免事件监听反复重绑
@@ -572,6 +574,13 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
                   if (playerRef.current) playerRef.current.currentTime = 0;
                   setResumeText(null);
                 }}
+              />
+            ) : null}
+            {sourceHint ? (
+              <SourceHintToast
+                text={sourceHint.text}
+                onSwitch={sourceHint.onSwitch}
+                onDismiss={sourceHint.onDismiss}
               />
             ) : null}
             {introEnd > 0 ? <SkipIntroChip introEnd={introEnd} /> : null}

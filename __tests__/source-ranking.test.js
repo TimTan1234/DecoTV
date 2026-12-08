@@ -3,6 +3,8 @@
 const {
   comparePlaybackMetrics,
   getPlaybackEvidenceTier,
+  getResolutionSpeedTier,
+  getSufficientSpeedKBps,
   isPlayableFallbackResult,
   isVerifiedPlaybackResult,
 } = require('../src/lib/player/source-ranking');
@@ -84,5 +86,73 @@ describe('playback source ranking', () => {
         playable: false,
       }),
     ).toBe(false);
+  });
+
+  describe('resolution-aware ranking', () => {
+    const measured = (quality, speedKBps, extra = {}) => ({
+      ...verified,
+      quality,
+      speedKBps,
+      ...extra,
+    });
+
+    it('parses quality strings into sufficient speeds', () => {
+      expect(getSufficientSpeedKBps(2160)).toBe(600);
+      expect(getSufficientSpeedKBps(1080)).toBe(600);
+      expect(getSufficientSpeedKBps(720)).toBe(350);
+      expect(getSufficientSpeedKBps(0)).toBe(600);
+    });
+
+    it('assigns resolution/speed tiers', () => {
+      expect(getResolutionSpeedTier(measured('1080p', 600))).toBe(1);
+      expect(getResolutionSpeedTier(measured('4K', 900))).toBe(1);
+      expect(getResolutionSpeedTier(measured('2K', 900))).toBe(1);
+      expect(getResolutionSpeedTier(measured('720p', 350))).toBe(2);
+      expect(getResolutionSpeedTier(measured('1080p', 599))).toBe(3);
+      expect(getResolutionSpeedTier(measured('720p', 349))).toBe(4);
+      expect(getResolutionSpeedTier(measured('480p', 5000))).toBe(4);
+      expect(getResolutionSpeedTier(measured('SD', 5000))).toBe(4);
+      expect(getResolutionSpeedTier(measured('未知', 5000))).toBe(4);
+      expect(getResolutionSpeedTier(measured('1080p', 0))).toBe(4);
+      expect(getResolutionSpeedTier(undefined)).toBe(4);
+    });
+
+    it('ranks fast 1080p ahead of fast 720p', () => {
+      const hd = measured('1080p', 700, { startupTimeMs: 3000 });
+      const mid = measured('720p', 5000, { startupTimeMs: 800 });
+      expect(comparePlaybackMetrics(hd, mid)).toBeLessThan(0);
+      expect(comparePlaybackMetrics(mid, hd)).toBeGreaterThan(0);
+    });
+
+    it('ranks fast 720p ahead of slow 1080p', () => {
+      const mid = measured('720p', 400, { startupTimeMs: 3000 });
+      const slowHd = measured('1080p', 500, { startupTimeMs: 800 });
+      expect(comparePlaybackMetrics(mid, slowHd)).toBeLessThan(0);
+    });
+
+    it('ranks slow 1080p ahead of other resolutions', () => {
+      const slowHd = measured('1080p', 400);
+      const sd = measured('480p', 5000);
+      expect(comparePlaybackMetrics(slowHd, sd)).toBeLessThan(0);
+    });
+
+    it('keeps startup/speed ordering within the same tier', () => {
+      const a = measured('1080p', 700, { startupTimeMs: 1000 });
+      const b = measured('1080p', 2000, { startupTimeMs: 4000 });
+      expect(comparePlaybackMetrics(a, b)).toBeLessThan(0);
+    });
+
+    it('keeps evidence tier ahead of resolution', () => {
+      const unmeasuredHd = {
+        status: 'ok',
+        hasError: false,
+        playable: true,
+        pingTime: 100,
+        quality: '1080p',
+      };
+      expect(
+        comparePlaybackMetrics(measured('480p', 800), unmeasuredHd),
+      ).toBeLessThan(0);
+    });
   });
 });

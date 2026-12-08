@@ -1,4 +1,10 @@
-import { ArrowDownNarrowWide, Gauge, RefreshCw, Wifi } from 'lucide-react';
+import {
+  ArrowDownNarrowWide,
+  Gauge,
+  RefreshCw,
+  Search,
+  Wifi,
+} from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import React, {
   useCallback,
@@ -131,6 +137,12 @@ interface EpisodeSelectorProps {
   };
   /** 手动重新测速全部源 */
   onManualSpeedTest?: () => void | Promise<void>;
+  /** 「搜索更多源」（候选源扩大搜索）状态与回调 */
+  moreSources?: {
+    state: 'idle' | 'searching' | 'done' | 'error';
+    added: number;
+  };
+  onSearchMoreSources?: () => void;
 }
 
 /**
@@ -158,6 +170,8 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     total: 0,
   },
   onManualSpeedTest,
+  moreSources = { state: 'idle', added: 0 },
+  onSearchMoreSources,
 }) => {
   const router = useRouter();
   const pageCount = Math.ceil(totalEpisodes / episodesPerPage);
@@ -448,6 +462,17 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     );
     return items;
   }, [sourceItems, sourceSortMode]);
+
+  const moreSourcesLabel = (() => {
+    if (moreSources.state === 'searching') return '正在搜索更多源…';
+    if (moreSources.state === 'error') return '搜索失败，点击重试';
+    if (moreSources.state === 'done') {
+      return moreSources.added > 0
+        ? `新增 ${moreSources.added} 个源`
+        : '候选源中没有找到这部剧';
+    }
+    return '搜索更多源';
+  })();
 
   const sourceSortStatusText = (() => {
     if (sourceProbeProgress.running) {
@@ -757,22 +782,44 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                         </div>
                       </div>
                     </div>
-                    <button
-                      type='button'
-                      onClick={handleManualSpeedTest}
-                      disabled={sourceProbeProgress.running}
-                      className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-200'
-                      title='手动重新检测全部播放源'
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${
-                          sourceProbeProgress.running ? 'animate-spin' : ''
-                        }`}
-                      />
-                      {sourceProbeProgress.running
-                        ? `${sourceProbeProgress.done}/${sourceProbeProgress.total}`
-                        : '手动测速'}
-                    </button>
+                    <div className='flex shrink-0 items-center gap-1.5'>
+                      <button
+                        type='button'
+                        onClick={onSearchMoreSources}
+                        disabled={
+                          !onSearchMoreSources ||
+                          moreSources.state === 'searching' ||
+                          moreSources.state === 'done'
+                        }
+                        className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-200'
+                        title={moreSourcesLabel}
+                      >
+                        <Search
+                          className={`h-3.5 w-3.5 ${
+                            moreSources.state === 'searching'
+                              ? 'animate-pulse'
+                              : ''
+                          }`}
+                        />
+                        {moreSourcesLabel}
+                      </button>
+                      <button
+                        type='button'
+                        onClick={handleManualSpeedTest}
+                        disabled={sourceProbeProgress.running}
+                        className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:text-emerald-200'
+                        title='手动重新检测全部播放源'
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            sourceProbeProgress.running ? 'animate-spin' : ''
+                          }`}
+                        />
+                        {sourceProbeProgress.running
+                          ? `${sourceProbeProgress.done}/${sourceProbeProgress.total}`
+                          : '手动测速'}
+                      </button>
+                    </div>
                   </div>
                   <div className='mt-2 flex items-center justify-between gap-2 border-t border-gray-300/70 pt-2 dark:border-white/10'>
                     <div className='inline-flex h-7 shrink-0 rounded-md bg-gray-200/70 p-0.5 dark:bg-black/20'>

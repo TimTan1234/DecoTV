@@ -712,6 +712,12 @@
   padding: 4px 8px;
 }
 
+.dp-source-hint {
+  top: calc(64px + var(--dp-safe-t));
+  flex-wrap: wrap;
+  max-inline-size: calc(100% - 32px - var(--dp-safe-l) - var(--dp-safe-r));
+}
+
 .dp-lock {
   position: absolute;
   left: calc(14px + var(--dp-safe-l));

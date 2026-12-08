@@ -142,6 +142,42 @@ export function ResumeToast({
   );
 }
 
+// ---------- 更好的源提示 ----------
+
+const SOURCE_HINT_AUTO_DISMISS_MS = 10000;
+
+export function SourceHintToast({
+  text,
+  onSwitch,
+  onDismiss,
+}: {
+  text: string;
+  onSwitch: () => void;
+  onDismiss: () => void;
+}) {
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+  useEffect(() => {
+    const timer = setTimeout(
+      () => dismissRef.current(),
+      SOURCE_HINT_AUTO_DISMISS_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [text]);
+
+  return (
+    <div className='dp-toast dp-source-hint' data-show='' role='status'>
+      <span>{text}</span>
+      <button type='button' onClick={onSwitch}>
+        切换
+      </button>
+      <button type='button' onClick={onDismiss}>
+        忽略
+      </button>
+    </div>
+  );
+}
+
 // ---------- 跳过片头 ----------
 
 export function SkipIntroChip({ introEnd }: { introEnd: number }) {

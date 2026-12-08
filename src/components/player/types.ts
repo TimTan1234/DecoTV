@@ -91,6 +91,12 @@ export interface DecoPlayerProps {
   loadingText?: string | null;
   /** 播放器内「切换到下一个源」按钮 */
   onSwitchSource?: () => void;
+  /** 「发现更好的源」提示，全屏时仍然可见；约 10 秒后自动调用 onDismiss */
+  sourceHint?: {
+    text: string;
+    onSwitch: () => void;
+    onDismiss: () => void;
+  } | null;
   /** 渲染在播放器右上角的额外内容（全屏时仍然可见） */
   topRightSlot?: ReactNode;
 
