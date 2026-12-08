@@ -835,8 +835,13 @@ function SearchPageClient() {
   );
 
   useEffect(() => {
-    // 无搜索参数时聚焦搜索框
-    !searchParams.get('q') && document.getElementById('searchInput')?.focus();
+    // 桌面端无搜索参数时自动聚焦搜索框；移动端跳过以避免触发异常滚动与聚焦态遮挡
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: coarse)').matches;
+    if (!searchParams.get('q') && !isCoarsePointer) {
+      document.getElementById('searchInput')?.focus({ preventScroll: true });
+    }
 
     // 初始加载搜索历史
     void getSearchHistory()

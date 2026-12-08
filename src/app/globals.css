@@ -157,6 +157,16 @@ body {
   overflow-x: hidden;
   /* 阻止 iOS Safari 拉动回弹 */
   overscroll-behavior: none;
+  scroll-padding-top: calc(4rem + env(safe-area-inset-top, 0px));
+  scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 768px) {
+  html,
+  body {
+    scroll-padding-top: 5.25rem;
+    scroll-padding-bottom: 1.5rem;
+  }
 }
 
 body {

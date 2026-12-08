@@ -11,12 +11,12 @@ interface PageLayoutProps {
 
 const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
   return (
-    <div className='w-full min-h-screen'>
+    <div className='w-full min-h-dvh'>
       {/* 移动端头部 */}
       <MobileHeader showBackButton={activePath === '/play'} />
 
       {/* 主要布局容器：桌面端移除侧边栏，改为顶部导航占位 */}
-      <div className='w-full min-h-screen md:min-h-auto'>
+      <div className='w-full min-h-dvh md:min-h-auto pt-[calc(3rem+env(safe-area-inset-top))] md:pt-17'>
         {/* 主内容区域 */}
         <div className='relative min-w-0 flex-1 transition-all duration-300'>
           {/* 桌面端左上角返回按钮 */}
@@ -27,12 +27,7 @@ const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
           )}
 
           {/* 主内容 */}
-          <main
-            className='flex-1 md:min-h-0 mb-14 md:mb-0 md:mt-17 mt-[calc(3rem+env(safe-area-inset-top))]'
-            style={{
-              paddingBottom: 'calc(3.5rem + env(safe-area-inset-bottom))',
-            }}
-          >
+          <main className='flex-1 md:min-h-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-0'>
             {children}
           </main>
         </div>

@@ -39,6 +39,8 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
   const pathname = usePathname();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLElement | null)[]>([]);
+  const baseViewportHeightRef = useRef<number>(0);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   // 当前激活路径：优先使用传入的 activePath，否则回退到浏览器地址
   const currentActive = activePath ?? pathname;
@@ -159,17 +161,20 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
     [currentActive],
   );
 
-  // 滚动到激活项
+  // 仅在横向容器内居中滚动激活项，避免 scrollIntoView 触发页面或视觉视口纵向滚动
   const scrollToActiveItem = useCallback(() => {
     const activeIndex = navItems.findIndex((item) => isActive(item.href));
     if (activeIndex === -1) return;
 
+    const container = scrollContainerRef.current;
     const activeItem = itemRefs.current[activeIndex];
-    if (activeItem) {
-      activeItem.scrollIntoView({
+    if (container && activeItem) {
+      const targetLeft =
+        activeItem.offsetLeft -
+        (container.clientWidth - activeItem.clientWidth) / 2;
+      container.scrollTo({
+        left: Math.max(0, targetLeft),
         behavior: 'smooth',
-        block: 'nearest',
-        inline: 'center',
       });
     }
   }, [navItems, isActive]);
@@ -179,6 +184,80 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
     const timer = setTimeout(scrollToActiveItem, 100);
     return () => clearTimeout(timer);
   }, [currentActive, scrollToActiveItem]);
+
+  // 移动端软键盘弹出时隐藏底部导航栏，避免悬浮在键盘上方遮挡内容
+  useEffect(() => {
+    const isTextEntryElement = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.isContentEditable) return true;
+      if (target.tagName === 'TEXTAREA') return true;
+      if (target.tagName === 'INPUT') {
+        const type = (target as HTMLInputElement).type.toLowerCase();
+        return ![
+          'button',
+          'checkbox',
+          'color',
+          'file',
+          'hidden',
+          'image',
+          'radio',
+          'range',
+          'reset',
+          'submit',
+        ].includes(type);
+      }
+      return false;
+    };
+
+    const getViewportHeight = () =>
+      window.visualViewport?.height ?? window.innerHeight;
+
+    baseViewportHeightRef.current = getViewportHeight();
+
+    const updateKeyboardState = () => {
+      const currentHeight = getViewportHeight();
+      const inputFocused = isTextEntryElement(document.activeElement);
+
+      if (!inputFocused) {
+        if (currentHeight > baseViewportHeightRef.current) {
+          baseViewportHeightRef.current = currentHeight;
+        }
+        setIsKeyboardOpen(false);
+        return;
+      }
+
+      const heightDrop = baseViewportHeightRef.current - currentHeight;
+      setIsKeyboardOpen(heightDrop > 120);
+    };
+
+    const handleOrientationChange = () => {
+      baseViewportHeightRef.current = getViewportHeight();
+      updateKeyboardState();
+    };
+
+    const handleFocusOut = () => {
+      window.setTimeout(updateKeyboardState, 0);
+    };
+
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateKeyboardState);
+    window.addEventListener('resize', updateKeyboardState);
+    window.addEventListener('orientationchange', handleOrientationChange);
+    document.addEventListener('focusin', updateKeyboardState);
+    document.addEventListener('focusout', handleFocusOut);
+
+    return () => {
+      vv?.removeEventListener('resize', updateKeyboardState);
+      window.removeEventListener('resize', updateKeyboardState);
+      window.removeEventListener('orientationchange', handleOrientationChange);
+      document.removeEventListener('focusin', updateKeyboardState);
+      document.removeEventListener('focusout', handleFocusOut);
+    };
+  }, []);
+
+  if (isKeyboardOpen) {
+    return null;
+  }
 
   return (
     <nav

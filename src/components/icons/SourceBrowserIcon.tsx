@@ -1,12 +1,14 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, useId } from 'react';
 
 interface SourceBrowserIconProps {
   className?: string;
 }
 
 function SourceBrowserIconComponent({ className }: SourceBrowserIconProps) {
+  const gradientId = useId();
+
   return (
     <svg
       className={className}
@@ -16,7 +18,7 @@ function SourceBrowserIconComponent({ className }: SourceBrowserIconProps) {
       aria-hidden='true'
     >
       <defs>
-        <linearGradient id='sb-gradient' x1='4' y1='4' x2='20' y2='20'>
+        <linearGradient id={gradientId} x1='4' y1='4' x2='20' y2='20'>
           <stop offset='0%' stopColor='currentColor' stopOpacity='0.95' />
           <stop offset='100%' stopColor='currentColor' stopOpacity='0.55' />
         </linearGradient>
@@ -27,7 +29,7 @@ function SourceBrowserIconComponent({ className }: SourceBrowserIconProps) {
         width='14'
         height='9'
         rx='2.5'
-        stroke='url(#sb-gradient)'
+        stroke={`url(#${gradientId})`}
         strokeWidth='1.7'
       />
       <rect
@@ -36,7 +38,7 @@ function SourceBrowserIconComponent({ className }: SourceBrowserIconProps) {
         width='14'
         height='9'
         rx='2.5'
-        stroke='url(#sb-gradient)'
+        stroke={`url(#${gradientId})`}
         strokeWidth='1.7'
       />
       <path
