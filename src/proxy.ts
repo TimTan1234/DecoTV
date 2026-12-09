@@ -129,6 +129,7 @@ function isPublicModeAllowedPath(pathname: string): boolean {
 
   const publicPages = [
     '/',
+    '/me',
     '/search',
     '/douban',
     '/play',

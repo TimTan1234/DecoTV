@@ -1,9 +1,8 @@
-import { Heart, Link, PlayCircleIcon, Trash2 } from 'lucide-react';
+import { Heart, Link, Play, Star, Trash2 } from 'lucide-react';
 import React from 'react';
 
 import ExternalImage from '@/components/ExternalImage';
 import { ImagePlaceholder } from '@/components/ImagePlaceholder';
-import { SimpleRatingBadge } from '@/components/RatingBadge';
 
 import {
   getExternalDetailUrl,
@@ -58,9 +57,17 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
   onDeleteRecord,
   onToggleFavorite,
 }) => {
+  const cleanYear = year && year !== 'unknown' ? year.trim() : '';
+  const hasEpisodes = Boolean(episodes && episodes > 1);
+  const bottomLeftLabel = hasEpisodes
+    ? currentEpisode
+      ? `第 ${currentEpisode}/${episodes} 集`
+      : `${episodes} 集`
+    : cleanYear;
+
   return (
     <div
-      className={`relative aspect-2/3 overflow-hidden rounded-lg ${origin === 'live' ? 'ring-1 ring-gray-300/80 dark:ring-gray-600/80' : ''}`}
+      className='relative aspect-2/3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-300 ease-out group-hover:scale-[1.03] group-hover:border-[var(--border-strong)] group-hover:shadow-[0_12px_28px_rgba(0,0,0,0.45)]'
       style={NO_SELECT_STYLE}
       onContextMenu={preventContextMenu}
     >
@@ -92,142 +99,136 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
         onDragStart={preventDragStart}
       />
 
-      {/* 悬浮遮罩 */}
+      {/* 悬浮暗部遮罩 */}
       <div
-        className='absolute inset-0 bg-linear-to-t from-black/80 via-black/20 to-transparent transition-opacity duration-300 ease-in-out opacity-0 group-hover:opacity-100'
+        className='absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-0 transition-opacity duration-300 ease-out group-hover:opacity-100'
         style={NO_SELECT_STYLE}
         onContextMenu={preventContextMenu}
       />
 
-      {/* 播放按钮 */}
+      {/* 居中播放图标 */}
       {config.showPlayButton && (
         <div
           data-button='true'
-          className='absolute inset-0 flex items-center justify-center opacity-0 transition-all duration-300 ease-in-out delay-75 group-hover:opacity-100 group-hover:scale-100'
+          className='absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
-          <PlayCircleIcon
-            size={50}
-            strokeWidth={0.8}
-            className='text-white fill-transparent transition-all duration-300 ease-out hover:fill-green-500 hover:scale-[1.1]'
-            style={NO_SELECT_STYLE}
-            onContextMenu={preventContextMenu}
-          />
+          <span className='flex h-11 w-11 items-center justify-center rounded-full bg-[var(--action)] text-[var(--action-ink)] shadow-lg transition-transform duration-200 hover:scale-105'>
+            <Play
+              size={18}
+              className='fill-current ml-0.5'
+              style={NO_POINTER_STYLE}
+            />
+          </span>
         </div>
       )}
 
-      {/* 操作按钮 */}
+      {/* 右上角：毛玻璃评分角标 */}
+      {config.showRating && rate && (
+        <div
+          className='absolute top-2 right-2 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)] backdrop-blur-md'
+          style={NO_SELECT_STYLE}
+          onContextMenu={preventContextMenu}
+        >
+          <Star
+            size={10}
+            className='fill-amber-400 text-amber-400'
+            style={NO_POINTER_STYLE}
+          />
+          <span>{rate}</span>
+        </div>
+      )}
+
+      {/* 左下角：毛玻璃集数或年份角标 */}
+      {bottomLeftLabel && (
+        <div
+          className='absolute bottom-2 left-2 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[10px] font-medium tabular-nums text-[var(--ink-primary)] backdrop-blur-md'
+          style={NO_SELECT_STYLE}
+          onContextMenu={preventContextMenu}
+        >
+          {bottomLeftLabel}
+        </div>
+      )}
+
+      {/* 右下角：收藏 / 删除操作按钮（桌面悬停可见） */}
       {(config.showHeart || config.showCheckCircle) && (
         <div
           data-button='true'
-          className='absolute bottom-3 right-3 flex gap-3 opacity-0 translate-y-2 transition-all duration-300 ease-in-out sm:group-hover:opacity-100 sm:group-hover:translate-y-0'
+          className='absolute bottom-2 right-2 flex gap-1.5 opacity-0 translate-y-1 transition-all duration-200 ease-out sm:group-hover:opacity-100 sm:group-hover:translate-y-0'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
           {config.showCheckCircle && (
-            <Trash2
+            <button
+              type='button'
               onClick={onDeleteRecord}
-              size={20}
-              className='text-white transition-all duration-300 ease-out hover:stroke-red-500 hover:scale-[1.1]'
+              aria-label='删除记录'
+              className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/90 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-red-400'
               style={NO_SELECT_STYLE}
               onContextMenu={preventContextMenu}
-            />
+            >
+              <Trash2 size={14} style={NO_POINTER_STYLE} />
+            </button>
           )}
           {config.showHeart && from !== 'search' && (
-            <Heart
+            <button
+              type='button'
               onClick={onToggleFavorite}
-              size={20}
-              className={`transition-all duration-300 ease-out ${
-                favorited
-                  ? 'fill-red-600 stroke-red-600'
-                  : 'fill-transparent stroke-white hover:stroke-red-400'
-              } hover:scale-[1.1]`}
+              aria-label={favorited ? '取消收藏' : '加入收藏'}
+              className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/90 backdrop-blur-md transition-colors hover:bg-black/80'
               style={NO_SELECT_STYLE}
               onContextMenu={preventContextMenu}
-            />
+            >
+              <Heart
+                size={14}
+                className={
+                  favorited
+                    ? 'fill-red-500 stroke-red-500'
+                    : 'fill-transparent stroke-white'
+                }
+                style={NO_POINTER_STYLE}
+              />
+            </button>
           )}
         </div>
       )}
 
-      {/* 年份徽章 */}
-      {config.showYear && year && year !== 'unknown' && year.trim() !== '' && (
-        <div
-          className='absolute top-2 bg-black/75 text-white text-xs font-medium px-2 py-1 rounded shadow-sm transition-all duration-300 ease-out group-hover:opacity-90 left-2'
-          style={NO_SELECT_STYLE}
-          onContextMenu={preventContextMenu}
-        >
-          {year}
-        </div>
-      )}
-
-      {/* 评分徽章 */}
-      {config.showRating && rate && <SimpleRatingBadge rating={rate} />}
-
-      {/* 集数角标 - Netflix/LunaTV 风格 */}
-      {episodes && episodes > 1 && (
-        <div
-          className='absolute top-2 right-2 flex items-stretch overflow-hidden rounded-md shadow-lg transition-all duration-300 ease-out group-hover:scale-105'
-          style={NO_SELECT_STYLE}
-          onContextMenu={preventContextMenu}
-        >
-          {currentEpisode ? (
-            <>
-              <span className='flex items-center bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white'>
-                EP {String(currentEpisode).padStart(2, '0')}
-              </span>
-              <span className='flex items-center bg-black/80 px-1.5 py-0.5 text-[10px] font-medium text-white/60'>
-                / {episodes}
-              </span>
-            </>
-          ) : (
-            <span className='flex items-center bg-black/80 px-2 py-0.5 text-[10px] font-medium text-white/80'>
-              {episodes} 集
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* 豆瓣链接 */}
+      {/* 豆瓣/番组外链 */}
       {config.showDoubanLink && doubanId && doubanId !== 0 && (
         <a
           href={getExternalDetailUrl(doubanId, isBangumi)}
           target='_blank'
           rel='noopener noreferrer'
           onClick={(e) => e.stopPropagation()}
-          className='absolute top-2 left-2 opacity-0 -translate-x-2 transition-all duration-300 ease-in-out delay-100 sm:group-hover:opacity-100 sm:group-hover:translate-x-0'
+          aria-label='查看详情页'
+          className='absolute top-2 left-2 opacity-0 transition-opacity duration-200 ease-out sm:group-hover:opacity-100'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
-          <div
-            className='bg-green-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'
+          <span
+            className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/60 text-[var(--ink-primary)] backdrop-blur-md transition-colors hover:bg-black/80'
             style={NO_SELECT_STYLE}
             onContextMenu={preventContextMenu}
           >
-            <Link size={16} style={NO_POINTER_STYLE} />
-          </div>
+            <Link size={13} style={NO_POINTER_STYLE} />
+          </span>
         </a>
       )}
 
-      {/* 聚合播放源指示器 */}
+      {/* 聚合播放源数量指示器 */}
       {sourceSummary && (
         <div
-          className='absolute bottom-2 right-2 opacity-0 transition-all duration-300 ease-in-out delay-75 sm:group-hover:opacity-100'
+          className='absolute bottom-2 right-2 opacity-0 transition-opacity duration-200 ease-out sm:group-hover:opacity-100'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
           <div
-            className='relative group/sources'
             title={sourceSummary.title}
+            className='flex h-6 min-w-6 items-center justify-center rounded-full border border-white/15 bg-black/65 px-1.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)] backdrop-blur-md'
             style={NO_SELECT_STYLE}
           >
-            <div
-              className='bg-gray-700 text-white text-xs font-bold w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shadow-md hover:bg-gray-600 hover:scale-[1.1] transition-all duration-300 ease-out cursor-pointer'
-              style={NO_SELECT_STYLE}
-              onContextMenu={preventContextMenu}
-            >
-              {sourceSummary.count}
-            </div>
+            {sourceSummary.count}
           </div>
         </div>
       )}

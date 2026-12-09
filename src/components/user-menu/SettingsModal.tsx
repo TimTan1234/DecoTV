@@ -3,10 +3,11 @@
 import { Check, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { useModalVariant } from '@/hooks/useModalVariant';
+
 import { Modal } from '@/components/ui/Modal';
 
 import { DoubanProxySection } from './DoubanProxySection';
-import { useModalVariant } from './useModalVariant';
 
 type BufferMode = 'standard' | 'enhanced' | 'max';
 

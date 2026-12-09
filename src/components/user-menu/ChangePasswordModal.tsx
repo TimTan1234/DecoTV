@@ -2,9 +2,9 @@
 
 import { FormEvent, useEffect, useState } from 'react';
 
-import { Modal } from '@/components/ui/Modal';
+import { useModalVariant } from '@/hooks/useModalVariant';
 
-import { useModalVariant } from './useModalVariant';
+import { Modal } from '@/components/ui/Modal';
 
 interface ChangePasswordModalProps {
   open: boolean;

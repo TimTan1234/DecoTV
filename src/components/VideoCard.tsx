@@ -360,7 +360,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     return (
       <>
         <div
-          className='video-card-root group relative w-full rounded-lg bg-transparent cursor-pointer transition-all duration-150 ease-out hover:shadow-sm hover:shadow-black/20 hover:z-500 active:scale-95 active:opacity-80'
+          className='video-card-root group relative w-full rounded-xl bg-transparent cursor-pointer transition-transform duration-150 ease-out hover:z-20 active:scale-[0.98]'
           onClick={handleClick}
           {...longPressProps}
           style={CARD_ROOT_STYLE}
@@ -392,12 +392,12 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
           {/* 进度条 */}
           {config.showProgress && progress !== undefined && (
             <div
-              className='mt-1 h-1 w-full bg-gray-200 rounded-full overflow-hidden'
+              className='mt-1.5 h-1 w-full bg-[var(--accent-soft)] rounded-full overflow-hidden'
               style={NO_SELECT_STYLE}
               onContextMenu={preventContextMenu}
             >
               <div
-                className='h-full bg-green-500 transition-all duration-500 ease-out'
+                className='h-full bg-[var(--accent)] transition-all duration-300 ease-out'
                 style={{ width: `${progress}%`, ...NO_SELECT_STYLE }}
                 onContextMenu={preventContextMenu}
               />
@@ -406,13 +406,13 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
 
           {/* 标题与来源 */}
           <div
-            className='mt-2 text-center'
+            className='mt-2 px-0.5 text-left'
             style={NO_SELECT_STYLE}
             onContextMenu={preventContextMenu}
           >
             <div className='relative' style={NO_SELECT_STYLE}>
               <span
-                className='block text-sm font-semibold truncate text-slate-800 dark:text-gray-100 transition-colors duration-300 ease-in-out group-hover:text-green-600 dark:group-hover:text-green-400 peer'
+                className='block text-sm font-medium truncate text-[var(--ink-primary)] transition-colors duration-200'
                 title={title}
                 style={NO_SELECT_STYLE}
                 onContextMenu={preventContextMenu}
@@ -422,23 +422,17 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
             </div>
             {config.showSourceName && source_name && (
               <span
-                className='block text-xs text-slate-600 dark:text-gray-400 mt-1'
+                className='mt-0.5 block truncate text-xs text-[var(--ink-muted)]'
                 style={NO_SELECT_STYLE}
                 onContextMenu={preventContextMenu}
               >
-                <span
-                  className='inline-block border rounded px-2 py-0.5 border-gray-500/60 dark:border-gray-400/60 transition-all duration-300 ease-in-out group-hover:border-green-500/60 group-hover:text-green-600 dark:group-hover:text-green-400'
-                  style={NO_SELECT_STYLE}
-                  onContextMenu={preventContextMenu}
-                >
-                  {origin === 'live' && (
-                    <Radio
-                      size={12}
-                      className='inline-block text-gray-500 dark:text-gray-400 mr-1.5'
-                    />
-                  )}
-                  {source_name}
-                </span>
+                {origin === 'live' && (
+                  <Radio
+                    size={11}
+                    className='inline-block text-[var(--ink-muted)] mr-1'
+                  />
+                )}
+                {source_name}
               </span>
             )}
           </div>

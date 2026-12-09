@@ -10,7 +10,9 @@ import {
   tmdbGetSimilar,
   tmdbGetTvDetail,
   tmdbSearch,
+  toTmdbPosterUrl,
 } from '@/lib/tmdb';
+import { matchTmdbSpotlightResult } from '@/lib/tmdb-spotlight';
 
 export const runtime = 'nodejs';
 
@@ -178,4 +180,172 @@ export async function GET(request: NextRequest) {
       { status: mapped.status },
     );
   }
+}
+
+interface SpotlightRequestItem {
+  doubanId: string;
+  title: string;
+  year?: string | number;
+  type: DetailType;
+}
+
+interface SpotlightData {
+  backdrop: string;
+  overview: string;
+}
+
+interface SpotlightCacheEntry {
+  value: SpotlightData | null;
+  expiresAt: number;
+}
+
+const SPOTLIGHT_MAX_ITEMS = 20;
+const SPOTLIGHT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SPOTLIGHT_CACHE_MAX_SIZE = 500;
+const spotlightCache = new Map<string, SpotlightCacheEntry>();
+
+function getSpotlightCache(key: string): SpotlightData | null | undefined {
+  const entry = spotlightCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    spotlightCache.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function setSpotlightCache(key: string, value: SpotlightData | null): void {
+  if (spotlightCache.has(key)) {
+    spotlightCache.delete(key);
+  } else if (spotlightCache.size >= SPOTLIGHT_CACHE_MAX_SIZE) {
+    const oldestKey = spotlightCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      spotlightCache.delete(oldestKey);
+    }
+  }
+  spotlightCache.set(key, {
+    value,
+    expiresAt: Date.now() + SPOTLIGHT_CACHE_TTL_MS,
+  });
+}
+
+function parseSpotlightBody(body: unknown): SpotlightRequestItem[] | null {
+  if (!Array.isArray(body) || body.length > SPOTLIGHT_MAX_ITEMS) {
+    return null;
+  }
+
+  const parsed: SpotlightRequestItem[] = [];
+  for (const raw of body) {
+    if (!raw || typeof raw !== 'object') return null;
+    const item = raw as Record<string, unknown>;
+    const doubanId =
+      typeof item.doubanId === 'string' || typeof item.doubanId === 'number'
+        ? String(item.doubanId).trim()
+        : '';
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    const type = item.type;
+
+    if (!doubanId || !title || !isDetailType(String(type))) {
+      return null;
+    }
+
+    const year =
+      typeof item.year === 'string' || typeof item.year === 'number'
+        ? item.year
+        : undefined;
+
+    parsed.push({ doubanId, title, year, type: type as DetailType });
+  }
+
+  return parsed;
+}
+
+export async function POST(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const action = (searchParams.get('action') || '').trim();
+
+  if (action !== 'spotlight') {
+    return NextResponse.json(
+      { error: '不支持的 TMDB POST action' },
+      { status: 400 },
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: '请求体必须是有效 JSON' },
+      { status: 400 },
+    );
+  }
+
+  const items = parseSpotlightBody(body);
+  if (!items) {
+    return NextResponse.json(
+      {
+        error: `请求体必须为 0–${SPOTLIGHT_MAX_ITEMS} 条合法 Spotlight 项数组`,
+      },
+      { status: 400 },
+    );
+  }
+
+  const responseHeaders = {
+    'Cache-Control': 'private, max-age=86400',
+  };
+
+  if (!(await isTmdbEnabled())) {
+    const emptyResult: Record<string, SpotlightData | null> = {};
+    for (const item of items) {
+      emptyResult[item.doubanId] = null;
+    }
+    return NextResponse.json(emptyResult, {
+      status: 200,
+      headers: responseHeaders,
+    });
+  }
+
+  const output: Record<string, SpotlightData | null> = {};
+  const pending: SpotlightRequestItem[] = [];
+
+  for (const item of items) {
+    const cached = getSpotlightCache(item.doubanId);
+    if (cached !== undefined) {
+      output[item.doubanId] = cached;
+    } else {
+      pending.push(item);
+    }
+  }
+
+  await Promise.all(
+    pending.map(async (item) => {
+      try {
+        const searchRes = await tmdbSearch(item.type, item.title, 1);
+        const matched = matchTmdbSpotlightResult(
+          searchRes.results || [],
+          item.type,
+          item.year,
+        );
+        const value: SpotlightData | null = matched
+          ? {
+              backdrop: matched.backdropPath
+                ? toTmdbPosterUrl(matched.backdropPath, 'w1280')
+                : '',
+              overview: matched.overview,
+            }
+          : null;
+        setSpotlightCache(item.doubanId, value);
+        output[item.doubanId] = value;
+      } catch {
+        // Do not cache transient TMDB failures; retry on the next request.
+        output[item.doubanId] = null;
+      }
+    }),
+  );
+
+  return NextResponse.json(output, {
+    status: 200,
+    headers: responseHeaders,
+  });
 }

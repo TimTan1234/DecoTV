@@ -10,10 +10,9 @@ import {
   UpdateStatus,
   VersionCheckResult,
 } from '@/lib/version_check';
+import { useModalVariant } from '@/hooks/useModalVariant';
 
 import { Modal } from '@/components/ui/Modal';
-
-import { useModalVariant } from './useModalVariant';
 
 interface VersionModalProps {
   open: boolean;
