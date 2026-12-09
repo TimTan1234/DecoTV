@@ -30,7 +30,10 @@ import {
   saveSkipConfig,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
-import { isClientDirectEnabled } from '@/lib/player/direct-manifest';
+import {
+  isClientDirectEnabled,
+  isSamePlayerMedia,
+} from '@/lib/player/direct-manifest';
 import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import {
@@ -1842,6 +1845,11 @@ function PlayPageClient() {
 
     if (newUrl !== videoUrl) {
       setVideoUrl(newUrl);
+    }
+    // 换到的源和当前源是同一个媒体时，播放器不会重新加载，也就不会再触发
+    // canplay / playing，「切换播放源...」遮罩只能在这里收起。
+    if (isSamePlayerMedia(newUrl, videoUrl)) {
+      setIsVideoLoading(false);
     }
   };
 

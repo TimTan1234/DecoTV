@@ -161,6 +161,17 @@ export function resolveDirectManifestUrl(src: string): string | null {
   return direct;
 }
 
+/**
+ * 两个播放地址最终是否让播放器加载同一个媒体。
+ * 多个源常共用同一 CDN 的 m3u8，换源后地址相同（或直连后相同），播放器不会重新加载。
+ */
+export function isSamePlayerMedia(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  return (
+    (resolveDirectManifestUrl(a) || a) === (resolveDirectManifestUrl(b) || b)
+  );
+}
+
 /** 记录直连失败的主机（传入失败时使用的直连地址） */
 export function markDirectManifestFailed(directUrl: string): void {
   markProxyRequiredHost(hostOf(directUrl));

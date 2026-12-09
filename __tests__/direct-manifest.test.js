@@ -6,6 +6,7 @@ const {
   getManifestHost,
   isClientDirectConfigured,
   isProxyRequiredHost,
+  isSamePlayerMedia,
   markProxyRequiredHost,
   parseClientDirectFlag,
   PROXY_HOST_TTL_MS,
@@ -69,6 +70,34 @@ describe('extractDirectManifestUrl', () => {
     expect(getManifestHost('https://other.example.com/a.m3u8')).toBe(
       'other.example.com',
     );
+  });
+});
+
+describe('isSamePlayerMedia', () => {
+  afterEach(() => {
+    delete window.RUNTIME_CONFIG;
+  });
+
+  it('treats identical play urls as the same media', () => {
+    expect(isSamePlayerMedia(proxyUrl(), proxyUrl())).toBe(true);
+    expect(isSamePlayerMedia(proxyUrl(), '')).toBe(false);
+    expect(
+      isSamePlayerMedia(proxyUrl(), proxyUrl(UPSTREAM, '&referer=x&sig=def')),
+    ).toBe(false);
+  });
+
+  it('compares the direct manifest when client direct is on', () => {
+    window.RUNTIME_CONFIG = { M3U8_CLIENT_DIRECT: true };
+    // 两个源共用同一个 CDN 地址，只是签名不同：播放器加载的是同一个直连地址
+    expect(
+      isSamePlayerMedia(proxyUrl(), proxyUrl(UPSTREAM, '&referer=x&sig=def')),
+    ).toBe(true);
+    expect(
+      isSamePlayerMedia(
+        proxyUrl(),
+        proxyUrl('https://cdn.example.com/other.m3u8'),
+      ),
+    ).toBe(false);
   });
 });
 
