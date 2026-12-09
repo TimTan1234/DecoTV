@@ -1231,7 +1231,6 @@ function DoubanPageClient() {
               <VirtualizedVideoGrid
                 data={sourceItems}
                 mode='auto'
-                scrollParent='body'
                 virtualizationThreshold={36}
                 overscan={620}
                 className='justify-start grid grid-cols-3 gap-x-2 gap-y-12 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8 sm:gap-y-20'
@@ -1272,7 +1271,6 @@ function DoubanPageClient() {
             <VirtualizedVideoGrid
               data={doubanData}
               mode='auto'
-              scrollParent='body'
               virtualizationThreshold={36}
               overscan={620}
               className='justify-start grid grid-cols-3 gap-x-2 gap-y-12 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8 sm:gap-y-20'

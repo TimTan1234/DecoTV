@@ -10,68 +10,30 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import {
   type ComponentRef,
   Suspense,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 
-import {
-  deleteFavorite,
-  deletePlayRecord,
-  deleteSkipConfig,
-  generateStorageKey,
-  getAllPlayRecords,
-  getSkipConfig,
-  isFavorited,
-  saveFavorite,
-  savePlayRecord,
-  saveSkipConfig,
-  subscribeToDataUpdates,
-} from '@/lib/db.client';
-import {
-  isClientDirectEnabled,
-  isSamePlayerMedia,
-} from '@/lib/player/direct-manifest';
 import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
-import {
-  buildBetterSourceHintText,
-  hasPreferredResolutionSource,
-  matchesPlayTarget,
-  pickNewMoreSources,
-  pickTopSource,
-  pickTopSources,
-  shouldRemindBetterSource,
-} from '@/lib/player/more-sources';
-import { selectImmediatePlaybackUrl } from '@/lib/player/playback-source';
-import { preconnectManifest } from '@/lib/player/preconnect';
-import {
-  loadCachedSourceResults,
-  pickCachedInitialSource,
-  saveSourceProbeResult,
-} from '@/lib/player/probe-cache';
-import {
-  clearSourceFailure,
-  recordSourceFailure,
-  sortSourcesWithCooldown,
-} from '@/lib/player/source-cooldown';
-import {
-  comparePlaybackMetrics,
-  hasMeasuredMediaThroughput,
-  isPlayableFallbackResult,
-  isVerifiedPlaybackResult,
-} from '@/lib/player/source-ranking';
+import { matchesPlayTarget } from '@/lib/player/more-sources';
+import { clearSourceFailure } from '@/lib/player/source-cooldown';
 import { SearchResult } from '@/lib/types';
 import { generateCacheKey, globalCache } from '@/lib/unified-cache';
+import { type VideoSourceFailureKind } from '@/lib/utils';
+import { useAudioTracks } from '@/hooks/play/useAudioTracks';
+import { usePlayKeyboardAndWakeLock } from '@/hooks/play/usePlayKeyboardAndWakeLock';
 import {
-  type PlaybackMediaType,
-  type VideoSourceFailureKind,
-  type VideoSourceTestResult,
-} from '@/lib/utils';
+  type TmdbSupplementDetail,
+  usePlayMetadata,
+} from '@/hooks/play/usePlayMetadata';
+import { usePlayPersistence } from '@/hooks/play/usePlayPersistence';
+import { formatSkipTime, useSkipConfig } from '@/hooks/play/useSkipConfig';
+import { useSourceProbing } from '@/hooks/play/useSourceProbing';
 import { isIOSPlatform, useCast } from '@/hooks/useCast';
-import { type DoubanCelebrity, useDoubanInfo } from '@/hooks/useDoubanInfo';
+import { useDoubanInfo } from '@/hooks/useDoubanInfo';
 
 import EpisodeSelector from '@/components/EpisodeSelector';
 import ExternalImage from '@/components/ExternalImage';
@@ -101,291 +63,8 @@ declare global {
   }
 }
 
-// Wake Lock API 类型声明
-interface WakeLockSentinel {
-  released: boolean;
-  release(): Promise<void>;
-  addEventListener(type: 'release', listener: () => void): void;
-  removeEventListener(type: 'release', listener: () => void): void;
-}
-
 const PLAYER_PLAYBACK_RATE_KEY = 'decotv_player_playback_rate';
 const PLAYER_VOLUME_KEY = 'decotv_player_volume';
-const PREFERRED_AUDIO_LANG_KEY = 'preferred_audio_lang';
-
-interface AudioTrack {
-  id: number;
-  name: string;
-  lang?: string;
-  isDefault: boolean;
-  hlsIndex?: number;
-}
-
-interface HlsAudioTrackEntry {
-  id?: number;
-  name?: string;
-  lang?: string;
-  default?: boolean;
-}
-
-interface HlsAudioTrackSwitchPayload {
-  id?: number;
-}
-
-interface PlaybackResolveResponse {
-  playbackUrl?: string;
-  resolvedUrl?: string;
-  originalUrl?: string;
-  mediaType?: 'hls' | 'file' | 'page' | 'unknown';
-  resolved?: boolean;
-  proxied?: boolean;
-  error?: string;
-}
-
-interface PlaybackProbeResponse extends VideoSourceTestResult {
-  playbackUrl?: string;
-  originalUrl?: string;
-  resolved?: boolean;
-  proxied?: boolean;
-  error?: string;
-}
-
-type SourceProbeMode = 'idle' | 'auto' | 'manual';
-
-interface SourceProbeProgress {
-  running: boolean;
-  mode: SourceProbeMode;
-  done: number;
-  total: number;
-}
-
-const SOURCE_PROBE_AUTO_CONCURRENCY = 3;
-const SOURCE_PROBE_MANUAL_CONCURRENCY = 2;
-const SOURCE_PROBE_TIMEOUT_MS = 5000;
-const SOURCE_PROBE_MANUAL_TIMEOUT_MS = 10000;
-const INITIAL_PREFER_PROBE_TIMEOUT_MS = 4000;
-const INITIAL_PREFER_MAX_WAIT_MS = 4500;
-const PLAYBACK_STARTUP_FAILOVER_MS = 12000;
-const PLAYBACK_VISUAL_WATCHDOG_DELAY_MS = 6500;
-const PLAYBACK_VISUAL_WATCHDOG_INTERVAL_MS = 1500;
-
-function getSourceProbeKey(source: Pick<SearchResult, 'source' | 'id'>) {
-  return `${source.source}-${source.id}`;
-}
-
-function getSourceProbeScopeKey(sources: SearchResult[], episodeIndex: number) {
-  return `${episodeIndex}|${sources.map(getSourceProbeKey).join('|')}`;
-}
-
-function isAbortError(error: unknown) {
-  return error instanceof DOMException && error.name === 'AbortError';
-}
-
-function inferFailureKind(
-  result: VideoSourceTestResult,
-): VideoSourceFailureKind | undefined {
-  if (result.failureKind) return result.failureKind;
-  const message = result.message || '';
-  if (/超时/.test(message)) return 'timeout';
-  if (/播放清单|manifest/i.test(message)) return 'manifest';
-  if (/分片|frag/i.test(message)) return 'fragment';
-  if (/解码|媒体|media/i.test(message)) return 'media';
-  return result.hasError ? 'unknown' : undefined;
-}
-
-function normalizePlaybackErrorMessage(message: string | undefined): string {
-  const raw = (message || '').trim();
-  if (!raw) return '检测失败';
-  if (/no media url/i.test(raw)) return '播放页中未找到可播放媒体地址';
-  if (/timeout|timed out|abort/i.test(raw)) return '连接超时';
-  if (/failed to fetch|fetch failed|network/i.test(raw)) {
-    return '网络请求失败';
-  }
-  if (/manifest/i.test(raw)) return '播放清单不可访问或格式异常';
-  if (/frag/i.test(raw)) return '媒体分片加载失败，源不稳定';
-  if (/media/i.test(raw)) return '媒体格式不兼容或解码失败';
-  if (/resolver|resolve/i.test(raw)) return '播放地址解析失败';
-  if (/invalid/i.test(raw)) return '播放地址无效';
-  return raw;
-}
-
-function buildSourceProbeFailure(
-  message: string,
-  failureKind: VideoSourceFailureKind,
-  extra: Partial<VideoSourceTestResult> = {},
-): VideoSourceTestResult {
-  return {
-    quality: '未知',
-    loadSpeed: '未知',
-    pingTime: 0,
-    hasError: true,
-    status: 'failed',
-    message: normalizePlaybackErrorMessage(message),
-    failureKind,
-    testedAt: Date.now(),
-    ...extra,
-  };
-}
-
-function normalizeAudioLang(rawLang?: string): string {
-  if (!rawLang) {
-    return '';
-  }
-
-  return rawLang.trim().toLowerCase();
-}
-
-function mapAudioLanguageLabel(rawLang?: string): string {
-  const lang = normalizeAudioLang(rawLang);
-  if (!lang) {
-    return '';
-  }
-
-  if (lang === 'zh-cn' || lang === 'cmn' || lang === 'zh-hans') {
-    return '普通话';
-  }
-
-  if (
-    lang === 'zh-tw' ||
-    lang === 'zh-hk' ||
-    lang === 'yue' ||
-    lang === 'zh-hant'
-  ) {
-    return '粤语/繁中';
-  }
-
-  if (lang === 'zh' || lang === 'chi' || lang === 'zho') {
-    return '中文';
-  }
-
-  if (lang === 'en' || lang === 'eng') {
-    return 'English';
-  }
-
-  if (lang === 'ja' || lang === 'jpn') {
-    return '日语';
-  }
-
-  if (lang === 'ko' || lang === 'kor') {
-    return '韩语';
-  }
-
-  return rawLang || lang;
-}
-
-function isUsefulTrackName(rawName?: string): boolean {
-  if (!rawName) {
-    return false;
-  }
-
-  const normalized = rawName.trim();
-  if (!normalized) {
-    return false;
-  }
-
-  if (/^\d+$/.test(normalized)) {
-    return false;
-  }
-
-  if (/^audio\s*\d+$/i.test(normalized)) {
-    return false;
-  }
-
-  return true;
-}
-
-function resolveAudioTrackName(
-  rawName: string | undefined,
-  rawLang: string | undefined,
-  index: number,
-): string {
-  if (isUsefulTrackName(rawName)) {
-    return (rawName || '').trim();
-  }
-
-  const mappedLanguage = mapAudioLanguageLabel(rawLang);
-  if (mappedLanguage) {
-    return mappedLanguage;
-  }
-
-  return `音轨 ${index + 1}`;
-}
-
-function loadPreferredAudioLang(): string {
-  if (typeof window === 'undefined') {
-    return '';
-  }
-
-  try {
-    return normalizeAudioLang(
-      localStorage.getItem(PREFERRED_AUDIO_LANG_KEY) || '',
-    );
-  } catch {
-    return '';
-  }
-}
-
-function savePreferredAudioLang(rawLang?: string) {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  const normalized = normalizeAudioLang(rawLang);
-  if (!normalized) {
-    return;
-  }
-
-  try {
-    localStorage.setItem(PREFERRED_AUDIO_LANG_KEY, normalized);
-  } catch {
-    // ignore storage failures
-  }
-}
-
-function appendAudioStreamIndex(url: string, audioStreamIndex: number): string {
-  if (!url) {
-    return url;
-  }
-
-  try {
-    const base =
-      typeof window !== 'undefined'
-        ? window.location.origin
-        : 'http://localhost';
-    const parsed = new URL(url, base);
-    parsed.searchParams.set('audioStreamIndex', String(audioStreamIndex));
-
-    if (/^https?:\/\//i.test(url)) {
-      return parsed.toString();
-    }
-
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    const separator = url.includes('?') ? '&' : '?';
-    return `${url}${separator}audioStreamIndex=${encodeURIComponent(String(audioStreamIndex))}`;
-  }
-}
-
-function parseAudioStreamIndexFromUrl(url: string): number {
-  if (!url) {
-    return -1;
-  }
-
-  try {
-    const base =
-      typeof window !== 'undefined'
-        ? window.location.origin
-        : 'http://localhost';
-    const parsed = new URL(url, base);
-    const rawValue = parsed.searchParams.get('audioStreamIndex');
-    if (!rawValue || !/^\d+$/.test(rawValue)) {
-      return -1;
-    }
-    return Number(rawValue);
-  } catch {
-    return -1;
-  }
-}
 
 function sanitizePlaybackRate(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -431,25 +110,6 @@ function loadPlaybackRate(): number {
   }
 }
 
-function buildSourceProbePartial(
-  message: string,
-  failureKind: VideoSourceFailureKind,
-  extra: Partial<VideoSourceTestResult> = {},
-): VideoSourceTestResult {
-  return {
-    quality: '未知',
-    loadSpeed: '未知',
-    pingTime: 0,
-    hasError: false,
-    status: 'partial',
-    message,
-    playable: false,
-    failureKind,
-    testedAt: Date.now(),
-    ...extra,
-  };
-}
-
 function PlayPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -464,47 +124,6 @@ function PlayPageClient() {
   const [loadingMessage, setLoadingMessage] = useState('正在搜索播放源...');
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<SearchResult | null>(null);
-
-  // 收藏状态
-  const [favorited, setFavorited] = useState(false);
-
-  // 跳过片头片尾配置
-  const [skipConfig, setSkipConfig] = useState<{
-    enable: boolean;
-    intro_time: number;
-    outro_time: number;
-    preset_id?: string;
-    preset_name?: string;
-    preset_category?:
-      | '通用'
-      | '动漫'
-      | '欧美剧'
-      | '日剧'
-      | '韩剧'
-      | '综艺'
-      | '纪录片';
-    preset_pinned?: boolean;
-  }>({
-    enable: false,
-    intro_time: 0,
-    outro_time: 0,
-    preset_id: undefined,
-    preset_name: undefined,
-    preset_category: undefined,
-    preset_pinned: undefined,
-  });
-  const skipConfigRef = useRef(skipConfig);
-  useEffect(() => {
-    skipConfigRef.current = skipConfig;
-  }, [
-    skipConfig,
-    skipConfig.enable,
-    skipConfig.intro_time,
-    skipConfig.outro_time,
-  ]);
-
-  // 跳过检查的时间间隔控制
-  const lastSkipCheckRef = useRef(0);
 
   // 去广告开关（从 localStorage 继承，默认 true）
   const [blockAdEnabled, setBlockAdEnabled] = useState<boolean>(() => {
@@ -573,7 +192,6 @@ function PlayPageClient() {
   const videoYearRef = useRef(videoYear);
   const detailRef = useRef<SearchResult | null>(detail);
   const currentEpisodeIndexRef = useRef(currentEpisodeIndex);
-  const privateProgressSyncRef = useRef<number>(0);
 
   // 同步最新值到 refs
   useEffect(() => {
@@ -616,24 +234,6 @@ function PlayPageClient() {
   const [sourceSearchError, setSourceSearchError] = useState<string | null>(
     null,
   );
-  // 「搜索更多源」（候选源扩大搜索）状态，每次进入页面只成功执行一次
-  const [moreSources, setMoreSources] = useState<{
-    state: 'idle' | 'searching' | 'done' | 'error';
-    added: number;
-  }>({ state: 'idle', added: 0 });
-  const moreSourcesStateRef = useRef<'idle' | 'searching' | 'done' | 'error'>(
-    'idle',
-  );
-  const moreSourcesAutoTriedRef = useRef(false);
-  // 「发现更好的源」提示：每集每次进入页面最多一次
-  const [betterSourceHint, setBetterSourceHint] = useState<{
-    source: string;
-    id: string;
-    title: string;
-    text: string;
-  } | null>(null);
-  const betterSourceHintEpisodesRef = useRef<Set<number>>(new Set());
-  const availableSourcesRef = useRef<SearchResult[]>([]);
 
   // 优选和测速开关
   const [optimizationEnabled] = useState<boolean>(() => {
@@ -650,50 +250,9 @@ function PlayPageClient() {
     return true;
   });
 
-  // 当前集各播放源的统一测速结果，由首播优选、后台测速和手动测速共同维护。
-  const [sourceVideoInfoMap, setSourceVideoInfoMap] = useState<
-    Map<string, VideoSourceTestResult>
-  >(new Map());
-  const sourceVideoInfoMapRef = useRef<Map<string, VideoSourceTestResult>>(
-    new Map(),
-  );
-  const [sourceTestingKeys, setSourceTestingKeys] = useState<Set<string>>(
-    new Set(),
-  );
-  const [sourceProbeProgress, setSourceProbeProgress] =
-    useState<SourceProbeProgress>({
-      running: false,
-      mode: 'idle',
-      done: 0,
-      total: 0,
-    });
-  const sourceProbeScopeRef = useRef('');
-  const sourceProbeControllerRef = useRef<AbortController | null>(null);
-  const sourceProbeRunIdRef = useRef(0);
-  const playbackFailureKeysRef = useRef<Set<string>>(new Set());
-  const playbackCanPlayRef = useRef(false);
-  const hlsRecoveryRef = useRef({ network: 0, media: 0 });
-  const playbackStartupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
-  const armPlaybackStartupTimerRef = useRef<(() => void) | null>(null);
-  const playbackVisualWatchdogTimerRef = useRef<ReturnType<
-    typeof setInterval
-  > | null>(null);
-  const playbackVisualWatchdogStartedAtRef = useRef(0);
-  const directPlaybackRetryKeysRef = useRef<Set<string>>(new Set());
-  const autoSwitchToNextVerifiedSourceRef = useRef<
-    (reason: string, failureKind?: VideoSourceFailureKind) => boolean
-  >(() => false);
-  const playbackUrlCacheRef = useRef<Map<string, string>>(new Map());
-  const videoUrlResolveSeqRef = useRef(0);
-
   // 折叠状态（仅在 lg 及以上屏幕有效）
   const [isEpisodeSelectorCollapsed, setIsEpisodeSelectorCollapsed] =
     useState(false);
-
-  // 跳过片头片尾设置面板状态
-  const [isSkipConfigPanelOpen, setIsSkipConfigPanelOpen] = useState(false);
 
   // Toast 通知状态
   const [toast, setToast] = useState<{
@@ -705,20 +264,8 @@ function PlayPageClient() {
     message: '',
     type: 'info',
   });
-  const [audioTracks, setAudioTracks] = useState<AudioTrack[]>([]);
-  const [currentAudioTrack, setCurrentAudioTrack] = useState(-1);
-  const [isAudioTrackSwitching, setIsAudioTrackSwitching] = useState(false);
 
-  const audioTracksRef = useRef<AudioTrack[]>([]);
-  const currentAudioTrackRef = useRef(-1);
   const privateProgressPausedRef = useRef(false);
-  const pendingPrivateAudioSwitchRef = useRef(false);
-  const preferredAudioScopeRef = useRef('');
-
-  useEffect(() => {
-    audioTracksRef.current = audioTracks;
-    currentAudioTrackRef.current = currentAudioTrack;
-  }, [audioTracks, currentAudioTrack]);
 
   // 显示 Toast 通知
   const showToast = (
@@ -728,269 +275,13 @@ function PlayPageClient() {
     setToast({ show: true, message, type });
   };
 
-  useEffect(() => {
-    sourceVideoInfoMapRef.current = sourceVideoInfoMap;
-  }, [sourceVideoInfoMap]);
-
-  useEffect(() => {
-    availableSourcesRef.current = availableSources;
-  }, [availableSources]);
-
-  const isPrivateLibrarySource = (source: string) =>
-    source === 'private_library';
-
-  const getPlayRecordStorageSource = (source: string, _id: string) => {
-    if (!isPrivateLibrarySource(source)) {
-      return source;
-    }
-
-    return 'private_library';
-  };
-
-  const getPrivatePlaybackIdentity = () => {
-    const detailValue = detailRef.current;
-    const activeEpisodeUrl =
-      detailValue?.episodes?.[currentEpisodeIndexRef.current] || videoUrl;
-    let activeEpisodeSourceItemId = '';
-
-    if (typeof window !== 'undefined' && activeEpisodeUrl) {
-      try {
-        activeEpisodeSourceItemId =
-          new URL(activeEpisodeUrl, window.location.origin).searchParams.get(
-            'sourceItemId',
-          ) || '';
-      } catch {
-        activeEpisodeSourceItemId = '';
-      }
-    }
-
-    const connectorId =
-      detailValue?.connector_id ||
-      initialPrivateConnectorId ||
-      currentIdRef.current.split(':')[0];
-    const sourceItemId =
-      activeEpisodeSourceItemId ||
-      detailValue?.source_item_id ||
-      initialPrivateSourceItemId;
-
-    return {
-      connectorId,
-      sourceItemId,
-    };
-  };
-
-  const resolvePlaybackSource = useCallback(
-    async (
-      rawUrl: string,
-      sourceKey?: string,
-      signal?: AbortSignal,
-    ): Promise<PlaybackResolveResponse & { playbackUrl: string }> => {
-      const trimmedUrl = (rawUrl || '').trim();
-      if (!trimmedUrl) {
-        return {
-          playbackUrl: '',
-          resolvedUrl: '',
-          originalUrl: '',
-          mediaType: 'unknown',
-          resolved: false,
-          error: '播放地址为空',
-        };
-      }
-
-      const immediatePlayback = selectImmediatePlaybackUrl({
-        rawUrl: trimmedUrl,
-        sourceKey,
-        currentSourceKey: currentSourceRef.current,
-        cache: playbackUrlCacheRef.current,
-        origin:
-          typeof window !== 'undefined'
-            ? window.location.origin
-            : 'http://localhost',
-      });
-      if (immediatePlayback) {
-        return {
-          playbackUrl: immediatePlayback.url,
-          resolvedUrl: immediatePlayback.url,
-          originalUrl: trimmedUrl,
-          mediaType: isLikelyHlsUrl(immediatePlayback.url) ? 'hls' : 'file',
-          resolved:
-            immediatePlayback.fromCache && immediatePlayback.url !== trimmedUrl,
-        };
-      }
-
-      const cacheKey = `${sourceKey || currentSourceRef.current || ''}|${trimmedUrl}`;
-
-      const params = new URLSearchParams();
-      params.set('url', trimmedUrl);
-      const effectiveSource = sourceKey || currentSourceRef.current;
-      if (effectiveSource) params.set('source', effectiveSource);
-
-      try {
-        if (typeof window !== 'undefined') {
-          const currentUrl = new URL(window.location.href);
-          const adfilter = currentUrl.searchParams.get('adfilter');
-          if (adfilter) params.set('adfilter', adfilter);
-        }
-      } catch {
-        // ignore
-      }
-
-      try {
-        const response = await fetch(`/api/playback/resolve?${params}`, {
-          cache: 'no-store',
-          signal,
-        });
-        if (!response.ok) {
-          throw new Error(`播放地址解析失败：${response.status}`);
-        }
-
-        const payload = (await response.json()) as PlaybackResolveResponse;
-        const resolvedUrl = payload.playbackUrl || payload.resolvedUrl || '';
-        if (resolvedUrl && payload.mediaType !== 'page') {
-          playbackUrlCacheRef.current.set(cacheKey, resolvedUrl);
-          return {
-            ...payload,
-            playbackUrl: resolvedUrl,
-            resolvedUrl,
-            originalUrl: payload.originalUrl || trimmedUrl,
-            mediaType:
-              payload.mediaType ||
-              (isLikelyHlsUrl(resolvedUrl) ? 'hls' : 'unknown'),
-          };
-        }
-
-        return {
-          ...payload,
-          playbackUrl: resolvedUrl || trimmedUrl,
-          resolvedUrl: resolvedUrl || payload.resolvedUrl || trimmedUrl,
-          originalUrl: payload.originalUrl || trimmedUrl,
-          mediaType: payload.mediaType || 'unknown',
-          error: payload.error || '未解析到可播放媒体地址',
-        };
-      } catch (error) {
-        if (!isAbortError(error)) {
-          console.warn('Resolve playback url failed:', error);
-        }
-        if (isAbortError(error)) throw error;
-      }
-
-      return {
-        playbackUrl: trimmedUrl,
-        resolvedUrl: trimmedUrl,
-        originalUrl: trimmedUrl,
-        mediaType: isLikelyHlsUrl(trimmedUrl) ? 'hls' : 'unknown',
-        resolved: false,
-        error: '无法解析播放地址',
-      };
-    },
-    [],
-  );
-
-  const resolvePlaybackUrl = useCallback(
-    async (
-      rawUrl: string,
-      sourceKey?: string,
-      signal?: AbortSignal,
-    ): Promise<string> => {
-      const resolution = await resolvePlaybackSource(rawUrl, sourceKey, signal);
-      return resolution.playbackUrl || resolution.resolvedUrl || rawUrl || '';
-    },
-    [resolvePlaybackSource],
-  );
-
-  const probePlaybackSourceOnServer = useCallback(
-    async (
-      rawUrl: string,
-      sourceKey: string,
-      timeoutMs: number,
-      signal?: AbortSignal,
-    ): Promise<PlaybackProbeResponse> => {
-      const params = new URLSearchParams();
-      params.set('url', rawUrl);
-      params.set('timeoutMs', String(timeoutMs));
-      if (sourceKey) params.set('source', sourceKey);
-
-      try {
-        if (typeof window !== 'undefined') {
-          const currentUrl = new URL(window.location.href);
-          const adfilter = currentUrl.searchParams.get('adfilter');
-          if (adfilter) params.set('adfilter', adfilter);
-        }
-      } catch {
-        // ignore
-      }
-
-      const response = await fetch(`/api/playback/probe?${params}`, {
-        cache: 'no-store',
-        signal,
-      });
-      const payload = (await response.json().catch(() => null)) as
-        | PlaybackProbeResponse
-        | { error?: string }
-        | null;
-
-      if (!response.ok) {
-        throw new Error(payload?.error || `播放源预检失败：${response.status}`);
-      }
-
-      return payload as PlaybackProbeResponse;
-    },
-    [],
-  );
-
-  const isPrivateEmbyLikeSource =
-    isPrivateLibrarySource(currentSource) &&
-    (detail?.connector_type === 'emby' ||
-      detail?.connector_type === 'jellyfin');
-
-  const resetAudioTrackState = useCallback(() => {
-    setAudioTracks([]);
-    setCurrentAudioTrack(-1);
-    setIsAudioTrackSwitching(false);
-  }, []);
-
-  const resolveActiveHlsTrackIndex = useCallback(
-    (
-      hls: Hls,
-      tracks: AudioTrack[],
-      payload?: HlsAudioTrackSwitchPayload,
-    ): number => {
-      if (typeof hls.audioTrack === 'number' && hls.audioTrack >= 0) {
-        return hls.audioTrack;
-      }
-
-      const switchedId =
-        typeof payload?.id === 'number' && payload.id >= 0 ? payload.id : -1;
-      if (switchedId >= 0) {
-        const matchedTrack = tracks.find(
-          (track) => track.id === switchedId || track.hlsIndex === switchedId,
-        );
-        if (typeof matchedTrack?.hlsIndex === 'number') {
-          return matchedTrack.hlsIndex;
-        }
-
-        return switchedId;
-      }
-
-      return -1;
-    },
-    [],
-  );
-
   // 换源加载状态
   const [isVideoLoading, setIsVideoLoading] = useState(true);
   const [videoLoadingStage, setVideoLoadingStage] = useState<
     'initing' | 'sourceChanging'
   >('initing');
 
-  // 播放进度保存相关
-  const saveIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  const lastSaveTimeRef = useRef<number>(0);
-
   const playerRef = useRef<DecoPlayerHandle | null>(null);
-
-  // Wake Lock 相关
-  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
 
   // 投屏 Hook
   const {
@@ -1075,1064 +366,263 @@ function PlayPageClient() {
     }
   };
 
-  useEffect(() => {
-    resetAudioTrackState();
-    privateProgressPausedRef.current = false;
-    pendingPrivateAudioSwitchRef.current = false;
-    preferredAudioScopeRef.current = '';
-  }, [currentSource, currentId, currentEpisodeIndex, resetAudioTrackState]);
-
-  useEffect(() => {
-    if (!isPrivateEmbyLikeSource || !detail) {
-      return;
-    }
-
-    const rawTracks = detail.private_audio_streams || [];
-    if (rawTracks.length < 2) {
-      resetAudioTrackState();
-      return;
-    }
-
-    const mappedTracks = rawTracks
-      .map((stream, index) => {
-        const parsedIndex = Number(stream.index);
-        if (!Number.isFinite(parsedIndex) || parsedIndex < 0) {
-          return null;
-        }
-
-        return {
-          id: Math.floor(parsedIndex),
-          name: resolveAudioTrackName(
-            stream.display_title,
-            stream.language,
-            index,
-          ),
-          lang: stream.language,
-          isDefault: Boolean(stream.is_default),
-        } as AudioTrack;
-      })
-      .filter((track): track is AudioTrack => Boolean(track))
-      .sort((left, right) => left.id - right.id);
-
-    if (mappedTracks.length < 2) {
-      resetAudioTrackState();
-      return;
-    }
-
-    setAudioTracks(mappedTracks);
-
-    const activeUrl =
-      videoUrl ||
-      detail.episodes?.[currentEpisodeIndex] ||
-      detail.episodes?.[0] ||
-      '';
-    let selectedTrackIndex = parseAudioStreamIndexFromUrl(activeUrl);
-    if (selectedTrackIndex < 0) {
-      selectedTrackIndex =
-        mappedTracks.find((track) => track.isDefault)?.id ?? mappedTracks[0].id;
-    }
-    setCurrentAudioTrack(selectedTrackIndex);
-
-    const preferredAudioLang = loadPreferredAudioLang();
-    if (!preferredAudioLang) {
-      return;
-    }
-
-    const scopeKey = `${detail.connector_id || ''}:${detail.source_item_id || ''}`;
-    if (preferredAudioScopeRef.current === scopeKey) {
-      return;
-    }
-
-    preferredAudioScopeRef.current = scopeKey;
-    const preferredTrack = mappedTracks.find(
-      (track) => normalizeAudioLang(track.lang) === preferredAudioLang,
-    );
-
-    if (!preferredTrack || preferredTrack.id === selectedTrackIndex) {
-      return;
-    }
-
-    const targetUrl = appendAudioStreamIndex(activeUrl, preferredTrack.id);
-    setCurrentAudioTrack(preferredTrack.id);
-    if (targetUrl && targetUrl !== activeUrl) {
-      setVideoUrl(targetUrl);
-    }
-  }, [
-    currentEpisodeIndex,
-    detail,
-    isPrivateEmbyLikeSource,
-    resetAudioTrackState,
-    videoUrl,
-  ]);
-
-  useEffect(() => {
-    if (!videoUrl) {
-      return;
-    }
-
-    if (isPrivateEmbyLikeSource || isLikelyHlsUrl(videoUrl)) {
-      return;
-    }
-
-    resetAudioTrackState();
-  }, [isPrivateEmbyLikeSource, resetAudioTrackState, videoUrl]);
-
-  const handleAudioTrackSelect = async (track: AudioTrack) => {
-    if (typeof track.hlsIndex === 'number') {
-      const hls = playerRef.current?.hls;
-      if (!hls) {
-        return;
-      }
-
-      if (hls.audioTrack === track.hlsIndex) {
-        return;
-      }
-
-      try {
-        hls.audioTrack = track.hlsIndex;
-        setCurrentAudioTrack(track.hlsIndex);
-        savePreferredAudioLang(track.lang);
-      } catch (error) {
-        console.warn('切换 HLS 音轨失败:', error);
-      }
-      return;
-    }
-
-    if (!isPrivateEmbyLikeSource) {
-      return;
-    }
-
-    if (track.id === currentAudioTrackRef.current) {
-      return;
-    }
-
-    const currentTime = playerRef.current?.currentTime || 0;
-    resumeTimeRef.current = currentTime;
-    setCurrentAudioTrack(track.id);
-    savePreferredAudioLang(track.lang);
-
-    const nextUrl = appendAudioStreamIndex(videoUrl, track.id);
-    if (!nextUrl || nextUrl === videoUrl) {
-      return;
-    }
-
-    pendingPrivateAudioSwitchRef.current = true;
-    privateProgressPausedRef.current = true;
-    setIsAudioTrackSwitching(true);
-    setVideoUrl(nextUrl);
-  };
-
-  const playerAudioTracks = audioTracks.map((track) => ({
-    key: `${track.id}:${track.hlsIndex ?? ''}`,
-    label: track.name,
-    selected:
-      typeof track.hlsIndex === 'number'
-        ? track.hlsIndex === currentAudioTrack
-        : track.id === currentAudioTrack,
-  }));
-
-  const handlePlayerAudioTrackSelect = (key: string) => {
-    const selectedTrack = audioTracksRef.current.find(
-      (track) => `${track.id}:${track.hlsIndex ?? ''}` === key,
-    );
-    if (selectedTrack) {
-      void handleAudioTrackSelect(selectedTrack);
-    }
-  };
-
-  // -----------------------------------------------------------------------------
-  // 工具函数（Utils）
-  // -----------------------------------------------------------------------------
-
-  const getSourceEpisodeUrl = useCallback((source: SearchResult) => {
-    if (!source.episodes || source.episodes.length === 0) return '';
-    return (
-      source.episodes[currentEpisodeIndexRef.current] || source.episodes[0]
-    );
-  }, []);
-
-  const mergeSourceProbeResult = useCallback(
-    (
-      source: SearchResult,
-      result: VideoSourceTestResult,
-      options: { force?: boolean } = {},
-    ) => {
-      const sourceKey = getSourceProbeKey(source);
-      const episodeUrl = getSourceEpisodeUrl(source);
-      if (episodeUrl) saveSourceProbeResult(source, episodeUrl, result);
-      setSourceVideoInfoMap((prev) => {
-        const next = new Map(prev);
-        // 缓存占位只是实测前的参考，实测结果一律覆盖它
-        const cachedPlaceholder = next.get(sourceKey)?.fromCache;
-        const previous = cachedPlaceholder ? undefined : next.get(sourceKey);
-        if (
-          !options.force &&
-          previous &&
-          isVerifiedPlaybackResult(previous) &&
-          result.hasError
-        ) {
-          sourceVideoInfoMapRef.current = next;
-          return next;
-        }
-        if (
-          !options.force &&
-          previous &&
-          hasMeasuredMediaThroughput(previous) &&
-          !hasMeasuredMediaThroughput(result) &&
-          result.status === 'partial'
-        ) {
-          sourceVideoInfoMapRef.current = next;
-          return next;
-        }
-        next.set(sourceKey, result);
-        sourceVideoInfoMapRef.current = next;
-        return next;
-      });
-    },
-    [getSourceEpisodeUrl],
-  );
-
-  const probePlaybackSource = useCallback(
-    async (
-      source: SearchResult,
-      options: {
-        force?: boolean;
-        timeoutMs?: number;
-        signal?: AbortSignal;
-        track?: boolean;
-      } = {},
-    ): Promise<VideoSourceTestResult> => {
-      const sourceKey = getSourceProbeKey(source);
-      const {
-        force = false,
-        timeoutMs = SOURCE_PROBE_TIMEOUT_MS,
-        signal,
-        track = true,
-      } = options;
-
-      const cached = sourceVideoInfoMapRef.current.get(sourceKey);
-      if (!force && cached && !cached.fromCache) return cached;
-
-      const probeController = new AbortController();
-      const abortFromParent = () => probeController.abort();
-      if (signal?.aborted) {
-        probeController.abort();
-      } else {
-        signal?.addEventListener('abort', abortFromParent, { once: true });
-      }
-      const probeTimer = setTimeout(() => probeController.abort(), timeoutMs);
-
-      if (track) {
-        setSourceTestingKeys((prev) => {
-          const next = new Set(prev);
-          next.add(sourceKey);
-          return next;
-        });
-      }
-
-      try {
-        const episodeUrl = getSourceEpisodeUrl(source);
-        if (!episodeUrl) {
-          const result = buildSourceProbeFailure('没有可用播放地址', 'empty');
-          mergeSourceProbeResult(source, result, { force });
-          return result;
-        }
-
-        const serverProbe = await probePlaybackSourceOnServer(
-          episodeUrl,
-          source.source,
-          timeoutMs,
-          probeController.signal,
-        );
-        if (probeController.signal.aborted) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-
-        const playbackUrl =
-          serverProbe.playbackUrl || serverProbe.resolvedUrl || '';
-        const mediaType = (serverProbe.mediaType ||
-          'unknown') as PlaybackMediaType;
-        if (playbackUrl && mediaType !== 'page') {
-          playbackUrlCacheRef.current.set(
-            `${source.source}|${episodeUrl}`,
-            playbackUrl,
-          );
-        }
-
-        if (!playbackUrl || mediaType === 'page') {
-          const result =
-            serverProbe.status === 'partial' && !serverProbe.hasError
-              ? ({
-                  ...serverProbe,
-                  resolvedUrl: playbackUrl || serverProbe.resolvedUrl,
-                  mediaType,
-                  failureKind: inferFailureKind(serverProbe) || 'resolver',
-                } as VideoSourceTestResult)
-              : buildSourceProbeFailure(
-                  serverProbe.message ||
-                    serverProbe.error ||
-                    '未解析到可播放媒体地址',
-                  'resolver',
-                  {
-                    resolvedUrl: playbackUrl || serverProbe.resolvedUrl,
-                    mediaType,
-                  },
-                );
-          mergeSourceProbeResult(source, result, { force });
-          return result;
-        }
-
-        const result: VideoSourceTestResult = {
-          ...serverProbe,
-          resolvedUrl: playbackUrl,
-          mediaType,
-          failureKind: inferFailureKind(serverProbe),
-        };
-        mergeSourceProbeResult(source, result, { force });
-        return result;
-      } catch (error) {
-        if (isAbortError(error) || signal?.aborted) {
-          if (signal?.aborted) throw error;
-          const result = buildSourceProbePartial(
-            '预检超时，播放时继续验证',
-            'timeout',
-          );
-          mergeSourceProbeResult(source, result, { force });
-          return result;
-        }
-
-        const result = buildSourceProbeFailure(
-          error instanceof Error ? error.message : '检测失败',
-          'unknown',
-        );
-        mergeSourceProbeResult(source, result, { force });
-        return result;
-      } finally {
-        clearTimeout(probeTimer);
-        signal?.removeEventListener('abort', abortFromParent);
-        if (track) {
-          setSourceTestingKeys((prev) => {
-            const next = new Set(prev);
-            next.delete(sourceKey);
-            return next;
-          });
-        }
-      }
-    },
-    [getSourceEpisodeUrl, mergeSourceProbeResult, probePlaybackSourceOnServer],
-  );
-
-  const runSourceProbeQueue = useCallback(
-    async (
-      sources: SearchResult[],
-      options: {
-        mode: Exclude<SourceProbeMode, 'idle'>;
-        force?: boolean;
-        concurrency?: number;
-        timeoutMs?: number;
-      },
-    ) => {
-      sourceProbeControllerRef.current?.abort();
-
-      if (sources.length === 0) {
-        setSourceProbeProgress({
-          running: false,
-          mode: 'idle',
-          done: 0,
-          total: 0,
-        });
-        return;
-      }
-
-      const runId = ++sourceProbeRunIdRef.current;
-      const controller = new AbortController();
-      sourceProbeControllerRef.current = controller;
-      const total = sources.length;
-      let done = 0;
-      let nextIndex = 0;
-      const concurrency = Math.max(
-        1,
-        Math.min(options.concurrency || 2, sources.length),
-      );
-
-      setSourceProbeProgress({
-        running: true,
-        mode: options.mode,
-        done: 0,
-        total,
-      });
-
-      const updateProgress = () => {
-        if (sourceProbeRunIdRef.current !== runId) return;
-        setSourceProbeProgress({
-          running: done < total && !controller.signal.aborted,
-          mode: options.mode,
-          done,
-          total,
-        });
-      };
-
-      const worker = async () => {
-        while (!controller.signal.aborted) {
-          const sourceIndex = nextIndex++;
-          if (sourceIndex >= sources.length) return;
-
-          const source = sources[sourceIndex];
-          try {
-            await probePlaybackSource(source, {
-              force: options.force,
-              timeoutMs: options.timeoutMs,
-              signal: controller.signal,
-            });
-          } catch (error) {
-            if (!isAbortError(error) && !controller.signal.aborted) {
-              console.warn('Source probe failed:', error);
-            }
-          } finally {
-            done += 1;
-            updateProgress();
-          }
-        }
-      };
-
-      await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-      if (sourceProbeRunIdRef.current === runId) {
-        setSourceProbeProgress({
-          running: false,
-          mode: options.mode,
-          done: total,
-          total,
-        });
-      }
-    },
-    [probePlaybackSource],
-  );
-
-  const handleManualSourceSpeedTest = useCallback(async () => {
-    await runSourceProbeQueue(availableSources, {
-      mode: 'manual',
-      force: true,
-      concurrency: SOURCE_PROBE_MANUAL_CONCURRENCY,
-      timeoutMs: SOURCE_PROBE_MANUAL_TIMEOUT_MS,
-    });
-  }, [availableSources, runSourceProbeQueue]);
-
-  // 搜索更多源：只搜候选源，匹配的新源追加到换源列表（不改后台配置、不换当前源）
-  const searchMoreSources = async () => {
-    if (
-      moreSourcesStateRef.current === 'searching' ||
-      moreSourcesStateRef.current === 'done'
-    ) {
-      return;
-    }
-    const query = (searchTitle || videoTitleRef.current).trim();
-    if (!query) return;
-
-    const updateMoreSources = (
-      state: 'idle' | 'searching' | 'done' | 'error',
-      added = 0,
-    ) => {
-      moreSourcesStateRef.current = state;
-      setMoreSources({ state, added });
-    };
-    updateMoreSources('searching');
-
-    try {
-      const response = await fetch(
-        `/api/search?q=${encodeURIComponent(query)}&expand=1`,
-      );
-      if (!response.ok) {
-        throw new Error('搜索失败');
-      }
-      const data = await response.json();
-      const newSources = pickNewMoreSources(
-        data.results || [],
-        availableSourcesRef.current,
-        {
-          title: videoTitleRef.current,
-          year: videoYearRef.current,
-          searchType,
-        },
-      );
-      if (newSources.length > 0) {
-        availableSourcesRef.current = [
-          ...availableSourcesRef.current,
-          ...newSources,
-        ];
-        setAvailableSources(availableSourcesRef.current);
-      }
-      updateMoreSources('done', newSources.length);
-    } catch (err) {
-      console.error('搜索更多源失败:', err);
-      updateMoreSources('error');
-    }
-  };
-
-  // 把当前这集的新鲜测速缓存作为占位放进测速结果（不覆盖已有结果），实测后会被覆盖
-  const seedCachedProbeResults = (sources: SearchResult[]) => {
-    const cached = loadCachedSourceResults(
-      sources,
-      currentEpisodeIndexRef.current,
-    );
-    const next = new Map(sourceVideoInfoMapRef.current);
-    let changed = false;
-    cached.forEach((result, key) => {
-      if (!next.has(key)) {
-        next.set(key, result);
-        changed = true;
-      }
-    });
-    if (!changed) return;
-    sourceVideoInfoMapRef.current = next;
-    setSourceVideoInfoMap(next);
-  };
-
-  // 播放源优选函数
-  const preferBestSource = async (
-    sources: SearchResult[],
-  ): Promise<SearchResult> => {
-    if (sources.length === 1) return sources[0];
-    sourceProbeScopeRef.current = getSourceProbeScopeKey(
-      sources,
-      currentEpisodeIndexRef.current,
-    );
-    // 有新鲜的测速缓存且属于第 1、2 档的源时直接用它起播，不等测速；
-    // 后台的自动测速照常进行，测出更好的源由「更好源提醒」处理。
-    seedCachedProbeResults(sources);
-    const cachedSource = pickCachedInitialSource(
-      sources,
-      currentEpisodeIndexRef.current,
-    );
-    if (cachedSource) return cachedSource;
-
-    const autoProbeTimeoutMs = INITIAL_PREFER_PROBE_TIMEOUT_MS;
-    const acceptableStartupMs = INITIAL_PREFER_PROBE_TIMEOUT_MS;
-
-    // 自动优选只需要尽快找到经过媒体分片验证的可播源，避免首播前阻塞在全量测速。
-    const concurrency = Math.min(3, sources.length);
-    const controller = new AbortController();
-    const allResults: Array<{
-      source: SearchResult;
-      testResult: VideoSourceTestResult;
-    }> = [];
-    let nextSourceIndex = 0;
-    let hasAcceptableResult = false;
-    const deadlineTimer = setTimeout(() => {
-      controller.abort();
-    }, INITIAL_PREFER_MAX_WAIT_MS);
-
-    const probeSource = async (source: SearchResult) => {
-      const testResult = await probePlaybackSource(source, {
-        force: true,
-        timeoutMs: autoProbeTimeoutMs,
-        signal: controller.signal,
-        track: false,
-      });
-      return { source, testResult };
-    };
-
-    const runProbeWorker = async () => {
-      while (!hasAcceptableResult && !controller.signal.aborted) {
-        const sourceIndex = nextSourceIndex++;
-        if (sourceIndex >= sources.length) return;
-
-        try {
-          const result = await probeSource(sources[sourceIndex]);
-          if (controller.signal.aborted && hasAcceptableResult) return;
-          allResults.push(result);
-
-          if (
-            isVerifiedPlaybackResult(result.testResult) &&
-            (result.testResult.startupTimeMs || Number.POSITIVE_INFINITY) <=
-              acceptableStartupMs
-          ) {
-            hasAcceptableResult = true;
-            controller.abort();
-            return;
-          }
-        } catch (error) {
-          if (!isAbortError(error)) {
-            console.warn('播放源优选探测失败:', error);
-          }
-        }
-      }
-    };
-
-    await Promise.all(
-      Array.from({ length: concurrency }, () => runProbeWorker()),
-    );
-    clearTimeout(deadlineTimer);
-
-    // 优先使用取得媒体分片或明确进入可播状态的数据；没有强证据时，
-    // 再使用清单/地址层面可达的候选，避免首片段慢导致盲退默认源。
-    const verifiedResults = allResults.filter((result) =>
-      isVerifiedPlaybackResult(result.testResult),
-    );
-    const selectableResults =
-      verifiedResults.length > 0
-        ? verifiedResults
-        : allResults.filter((result) =>
-            isPlayableFallbackResult(result.testResult),
-          );
-
-    if (selectableResults.length === 0) {
-      console.warn('未找到可确认连通的播放源，使用默认播放源');
-      return sources[0];
-    }
-
-    const rankedResults = [...selectableResults].sort((a, b) =>
-      comparePlaybackMetrics(a.testResult, b.testResult),
-    );
-
-    console.log('播放源首播验证排序结果:');
-    rankedResults.forEach((result, index) => {
-      console.log(
-        `${index + 1}. ${
-          result.source.source_name
-        } - 首片: ${result.testResult.startupTimeMs || 0}ms (${result.testResult.quality}, ${
-          result.testResult.loadSpeed
-        }, 响应 ${result.testResult.pingTime}ms)`,
-      );
-    });
-
-    return rankedResults[0].source;
-  };
-
-  const availableSourceSignature = useMemo(
-    () => availableSources.map(getSourceProbeKey).join('|'),
-    [availableSources],
-  );
-
-  useEffect(() => {
-    if (loading || availableSources.length === 0) return;
-
-    const scopeKey = getSourceProbeScopeKey(
-      availableSources,
-      currentEpisodeIndex,
-    );
-    const previousScope = sourceProbeScopeRef.current;
-    if (previousScope !== scopeKey) {
-      sourceProbeScopeRef.current = scopeKey;
-      // 只是在同一集后面追加了源（搜索更多源）时保留已有测速结果，只测新源
-      const isAppendOnly =
-        previousScope !== '' && scopeKey.startsWith(`${previousScope}|`);
-      if (!isAppendOnly) {
-        sourceProbeControllerRef.current?.abort();
-        sourceVideoInfoMapRef.current = new Map();
-        setSourceVideoInfoMap(new Map());
-        setSourceTestingKeys(new Set());
-        setSourceProbeProgress({
-          running: false,
-          mode: 'idle',
-          done: 0,
-          total: availableSources.length,
-        });
-      }
-    }
-
-    seedCachedProbeResults(availableSources);
-    void runSourceProbeQueue(availableSources, {
-      mode: 'auto',
-      force: false,
-      concurrency: SOURCE_PROBE_AUTO_CONCURRENCY,
-      timeoutMs: SOURCE_PROBE_TIMEOUT_MS,
-    });
-
-    return () => {
-      sourceProbeControllerRef.current?.abort();
-    };
-  }, [
-    availableSourceSignature,
-    availableSources,
-    currentEpisodeIndex,
-    loading,
-    runSourceProbeQueue,
-  ]);
-
-  // 当前集所有源测完后（首轮、手动测速、搜索更多源后都会走到这里）：
-  // 1. 没有「1080p 且够快」的源时，自动搜索一次更多源；
-  // 2. 排名第一的源档位严格优于当前源时，提醒一次（不自动切换）。
-  useEffect(() => {
-    const progress = sourceProbeProgress;
-    if (
-      loading ||
-      progress.running ||
-      progress.mode === 'idle' ||
-      progress.total === 0 ||
-      progress.done < progress.total ||
-      progress.total !== availableSources.length
-    ) {
-      return;
-    }
-
-    const topSource = pickTopSource(availableSources, sourceVideoInfoMap);
-    const topResult = topSource
-      ? sourceVideoInfoMap.get(getSourceProbeKey(topSource))
-      : undefined;
-    const isCurrentTop =
-      topSource?.source === currentSource && topSource?.id === currentId;
-    if (
-      topSource &&
-      topResult &&
-      !isCurrentTop &&
-      shouldRemindBetterSource({
-        current: sourceVideoInfoMap.get(
-          getSourceProbeKey({ source: currentSource, id: currentId }),
-        ),
-        top: topResult,
-        alreadyHandled:
-          betterSourceHintEpisodesRef.current.has(currentEpisodeIndex),
-      })
-    ) {
-      betterSourceHintEpisodesRef.current.add(currentEpisodeIndex);
-      setBetterSourceHint({
-        source: topSource.source,
-        id: topSource.id,
-        title: topSource.title,
-        text: buildBetterSourceHintText(topSource, topResult),
-      });
-    }
-
-    if (
-      moreSourcesAutoTriedRef.current ||
-      hasPreferredResolutionSource(availableSources, sourceVideoInfoMap)
-    ) {
-      return;
-    }
-    moreSourcesAutoTriedRef.current = true;
-    void searchMoreSources();
+  const cleanupPlayerRef = useRef<() => void>(() => {});
+  const wakeLockCallbacksRef = useRef<{
+    requestWakeLock: () => Promise<void>;
+    releaseWakeLock: () => Promise<void>;
+  }>({
+    requestWakeLock: async () => {},
+    releaseWakeLock: async () => {},
   });
 
-  // 换源列表里排名前 2 的源提前建立连接，切过去时少等一次握手
-  useEffect(() => {
-    pickTopSources(availableSources, sourceVideoInfoMap, 2).forEach((source) =>
-      preconnectManifest(
-        source.episodes?.[currentEpisodeIndex] || source.episodes?.[0],
-      ),
-    );
-  }, [availableSources, sourceVideoInfoMap, currentEpisodeIndex]);
+  const {
+    audioTracks,
+    isAudioTrackSwitching,
+    playerAudioTracks,
+    resetPendingPrivateAudioSwitch,
+    handlePlayerAudioTrackSelect,
+    handleHlsAudioTracksUpdated,
+    handleHlsAudioTrackSwitched,
+  } = useAudioTracks({
+    currentSource,
+    currentId,
+    currentEpisodeIndex,
+    detail,
+    videoUrl,
+    setVideoUrl,
+    playerRef,
+    resumeTimeRef,
+    privateProgressPausedRef,
+  });
 
-  // 换集或换源后，旧的提示不再适用
-  useEffect(() => {
-    setBetterSourceHint(null);
-  }, [currentEpisodeIndex, currentSource, currentId]);
+  const {
+    favorited,
+    saveIntervalRef,
+    saveCurrentPlayProgress,
+    deletePreviousPlayRecord,
+    reportPrivateLibraryProgress,
+    maybeSaveProgressOnTimeUpdate,
+    handleToggleFavorite,
+  } = usePlayPersistence({
+    currentSource,
+    currentId,
+    currentEpisodeIndex,
+    detail,
+    videoUrl,
+    searchTitle,
+    initialPrivateConnectorId,
+    initialPrivateSourceItemId,
+    currentSourceRef,
+    currentIdRef,
+    videoTitleRef,
+    detailRef,
+    currentEpisodeIndexRef,
+    playerRef,
+    resumeTimeRef,
+    privateProgressPausedRef,
+    setCurrentEpisodeIndex,
+    onBeforeUnloadCleanup: () => {
+      void wakeLockCallbacksRef.current.releaseWakeLock();
+      cleanupPlayerRef.current();
+    },
+    onVisibilityHidden: () => {
+      void wakeLockCallbacksRef.current.releaseWakeLock();
+    },
+    onVisibilityVisible: () => {
+      if (playerRef.current && !playerRef.current.paused) {
+        void wakeLockCallbacksRef.current.requestWakeLock();
+      }
+    },
+  });
 
-  // 更新视频地址
-  const updateVideoUrl = async (
-    detailData: SearchResult | null,
-    episodeIndex: number,
+  // ---------------------------------------------------------------------------
+  // 集数切换
+  // ---------------------------------------------------------------------------
+  const handleEpisodeChange = (episodeNumber: number) => {
+    if (episodeNumber >= 0 && episodeNumber < totalEpisodes) {
+      // 在更换集数前保存当前播放进度
+      if (playerRef.current && playerRef.current.paused) {
+        saveCurrentPlayProgress();
+      }
+      setCurrentEpisodeIndex(episodeNumber);
+    }
+  };
+
+  const handlePreviousEpisode = () => {
+    const d = detailRef.current;
+    const idx = currentEpisodeIndexRef.current;
+    if (d && d.episodes && idx > 0) {
+      if (playerRef.current && !playerRef.current.paused) {
+        saveCurrentPlayProgress();
+      }
+      setCurrentEpisodeIndex(idx - 1);
+    }
+  };
+
+  const handleNextEpisode = () => {
+    const d = detailRef.current;
+    const idx = currentEpisodeIndexRef.current;
+    if (d && d.episodes && idx < d.episodes.length - 1) {
+      if (playerRef.current && !playerRef.current.paused) {
+        saveCurrentPlayProgress();
+      }
+      setCurrentEpisodeIndex(idx + 1);
+    }
+  };
+
+  const { requestWakeLock, releaseWakeLock } = usePlayKeyboardAndWakeLock({
+    detailRef,
+    currentEpisodeIndexRef,
+    onPreviousEpisode: handlePreviousEpisode,
+    onNextEpisode: handleNextEpisode,
+  });
+  wakeLockCallbacksRef.current = { requestWakeLock, releaseWakeLock };
+
+  const {
+    skipConfig,
+    skipConfigRef,
+    isSkipConfigPanelOpen,
+    setIsSkipConfigPanelOpen,
+    handleSkipConfigChange,
+    migrateSkipConfig,
+    checkAndApplySkip,
+  } = useSkipConfig({
+    currentSource,
+    currentId,
+    currentSourceRef,
+    currentIdRef,
+    currentEpisodeIndexRef,
+    detailRef,
+    playerRef,
+    showToast,
+    onNextEpisode: handleNextEpisode,
+  });
+
+  // 处理换源
+  const handleSourceChange = async (
+    newSource: string,
+    newId: string,
+    newTitle: string,
   ) => {
-    if (
-      !detailData ||
-      !detailData.episodes ||
-      episodeIndex >= detailData.episodes.length
-    ) {
-      setVideoUrl('');
-      return;
-    }
-    const rawUrl = detailData?.episodes[episodeIndex] || '';
-    if (!rawUrl) {
-      setVideoUrl('');
-      return;
-    }
+    try {
+      // 显示换源加载状态
+      setVideoLoadingStage('sourceChanging');
+      setIsVideoLoading(true);
 
-    const resolveSeq = ++videoUrlResolveSeqRef.current;
-    const newUrl = await resolvePlaybackUrl(rawUrl, detailData.source);
-    if (resolveSeq !== videoUrlResolveSeqRef.current) {
-      return;
-    }
+      // 记录当前播放进度（仅在同一集数切换时恢复）
+      const currentPlayTime = playerRef.current?.currentTime || 0;
+      console.log('换源前当前播放时间:', currentPlayTime);
 
-    if (newUrl !== videoUrl) {
-      setVideoUrl(newUrl);
-    }
-    // 换到的源和当前源是同一个媒体时，播放器不会重新加载，也就不会再触发
-    // canplay / playing，「切换播放源...」遮罩只能在这里收起。
-    if (isSamePlayerMedia(newUrl, videoUrl)) {
+      // 清除前一个历史记录
+      await deletePreviousPlayRecord(
+        currentSourceRef.current,
+        currentIdRef.current,
+      );
+
+      // 清除并设置下一个跳过片头片尾配置
+      await migrateSkipConfig(
+        currentSourceRef.current,
+        currentIdRef.current,
+        newSource,
+        newId,
+      );
+
+      const newDetail = availableSources.find(
+        (source) => source.source === newSource && source.id === newId,
+      );
+      if (!newDetail) {
+        setError('未找到匹配结果');
+        return;
+      }
+
+      // 尝试跳转到当前正在播放的集数
+      let targetIndex = currentEpisodeIndex;
+
+      // 如果当前集数超出新源的范围，则跳转到第一集
+      if (!newDetail.episodes || targetIndex >= newDetail.episodes.length) {
+        targetIndex = 0;
+      }
+
+      // 如果仍然是同一集数且播放进度有效，则在播放器就绪后恢复到原始进度
+      if (targetIndex !== currentEpisodeIndex) {
+        resumeTimeRef.current = 0;
+      } else if (
+        (!resumeTimeRef.current || resumeTimeRef.current === 0) &&
+        currentPlayTime > 1
+      ) {
+        resumeTimeRef.current = currentPlayTime;
+      }
+
+      // 更新URL参数（不刷新页面）
+      const newUrl = new URL(window.location.href);
+      newUrl.searchParams.set('source', newSource);
+      newUrl.searchParams.set('id', newId);
+      newUrl.searchParams.set('year', newDetail.year);
+      window.history.replaceState({}, '', newUrl.toString());
+
+      setVideoTitle(newDetail.title || newTitle);
+      setVideoYear(newDetail.year);
+      setVideoCover(newDetail.poster);
+      setVideoDoubanId(newDetail.douban_id || 0);
+      setVideoTmdbId(newDetail.tmdb_id || 0);
+      setCurrentSource(newSource);
+      setCurrentId(newId);
+      setDetail(newDetail);
+      setCurrentEpisodeIndex(targetIndex);
+    } catch (err) {
+      // 隐藏换源加载状态
       setIsVideoLoading(false);
+      setError(err instanceof Error ? err.message : '换源失败');
     }
   };
 
-  const unwrapDirectUrlFromM3u8Proxy = (url: string): string | null => {
-    if (!url || typeof window === 'undefined') return null;
-    try {
-      const parsed = new URL(url, window.location.origin);
-      if (
-        parsed.pathname !== '/api/proxy/m3u8-filter' &&
-        parsed.pathname !== '/api/proxy/m3u8'
-      ) {
-        return null;
-      }
-
-      const upstreamUrl = parsed.searchParams.get('url');
-      if (!upstreamUrl || !/^https?:\/\//i.test(upstreamUrl)) return null;
-      return upstreamUrl;
-    } catch {
-      return null;
-    }
-  };
-
-  const retryCurrentSourceDirectly = (reason: string) => {
-    const activeSource = currentSourceRef.current;
-    const activeId = currentIdRef.current;
-    const episodeIndex = currentEpisodeIndexRef.current;
-    if (!activeSource || !activeId || isPrivateLibrarySource(activeSource)) {
-      return false;
-    }
-    // 播放器已经先直连、失败再走代理；这里再换成裸直连地址会丢掉去广告和代理回退
-    if (isClientDirectEnabled()) return false;
-
-    const directUrl = unwrapDirectUrlFromM3u8Proxy(videoUrl);
-    if (!directUrl || directUrl === videoUrl) return false;
-
-    const retryKey = `${activeSource}-${activeId}-${episodeIndex}`;
-    if (directPlaybackRetryKeysRef.current.has(retryKey)) return false;
-    directPlaybackRetryKeysRef.current.add(retryKey);
-
-    const rawEpisodeUrl =
-      detailRef.current?.episodes?.[episodeIndex] ||
-      detailRef.current?.episodes?.[0] ||
-      '';
-    if (rawEpisodeUrl) {
-      playbackUrlCacheRef.current.set(
-        `${activeSource}|${rawEpisodeUrl}`,
-        directUrl,
-      );
-    }
-
-    resumeTimeRef.current =
-      playerRef.current?.currentTime || resumeTimeRef.current;
-    setVideoLoadingStage('sourceChanging');
-    setIsVideoLoading(true);
-    showToast(`${reason}，正在尝试直连播放`, 'info');
-    setVideoUrl(directUrl);
-    return true;
-  };
-
-  const clearPlaybackVisualWatchdog = () => {
-    if (playbackVisualWatchdogTimerRef.current) {
-      clearInterval(playbackVisualWatchdogTimerRef.current);
-      playbackVisualWatchdogTimerRef.current = null;
-    }
-  };
-
-  const markPlaybackCanStart = () => {
-    playbackCanPlayRef.current = true;
-    if (playbackStartupTimerRef.current) {
-      clearTimeout(playbackStartupTimerRef.current);
-      playbackStartupTimerRef.current = null;
-    }
-  };
-
-  const markPlaybackVisible = () => {
-    markPlaybackCanStart();
-    setIsVideoLoading(false);
-    const video = playerRef.current?.video as HTMLVideoElement | undefined;
-    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
-      clearPlaybackVisualWatchdog();
-    }
-  };
-
-  const startPlaybackVisualWatchdog = () => {
-    clearPlaybackVisualWatchdog();
-    playbackVisualWatchdogStartedAtRef.current = Date.now();
-
-    playbackVisualWatchdogTimerRef.current = setInterval(() => {
-      const player = playerRef.current;
-      const video = player?.video as HTMLVideoElement | undefined;
-      if (!video || video.paused || video.ended) return;
-
-      if (video.videoWidth > 0 && video.videoHeight > 0) {
-        clearPlaybackVisualWatchdog();
-        return;
-      }
-
-      const hasStarted =
-        Number(video.currentTime || player?.currentTime || 0) > 2 ||
-        Number(video.duration || player?.duration || 0) > 0;
-      if (!hasStarted) return;
-
-      if (
-        Date.now() - playbackVisualWatchdogStartedAtRef.current <
-        PLAYBACK_VISUAL_WATCHDOG_DELAY_MS
-      ) {
-        return;
-      }
-
-      clearPlaybackVisualWatchdog();
-      autoSwitchToNextVerifiedSourceRef.current(
-        '当前源音频已播放但没有视频画面，可能是视频编码不兼容',
-        'media',
-      );
-    }, PLAYBACK_VISUAL_WATCHDOG_INTERVAL_MS);
-  };
-
-  // Wake Lock 相关函数
-  const requestWakeLock = async () => {
-    try {
-      if ('wakeLock' in navigator) {
-        wakeLockRef.current = await (navigator as any).wakeLock.request(
-          'screen',
-        );
-        console.log('Wake Lock 已启用');
-      }
-    } catch (err) {
-      console.warn('Wake Lock 请求失败:', err);
-    }
-  };
-
-  const releaseWakeLock = async () => {
-    try {
-      if (wakeLockRef.current) {
-        await wakeLockRef.current.release();
-        wakeLockRef.current = null;
-        console.log('Wake Lock 已释放');
-      }
-    } catch (err) {
-      console.warn('Wake Lock 释放失败:', err);
-    }
-  };
-
-  // 清理播放器相关的定时器和标记（播放器实例本身由 DecoPlayer 随组件卸载销毁）
-  const cleanupPlayer = () => {
-    if (playbackStartupTimerRef.current) {
-      clearTimeout(playbackStartupTimerRef.current);
-      playbackStartupTimerRef.current = null;
-    }
-    clearPlaybackVisualWatchdog();
-    playbackCanPlayRef.current = false;
-  };
-
-  // 跳过片头片尾配置相关函数
-  const handleSkipConfigChange = async (newConfig: {
-    enable: boolean;
-    intro_time: number;
-    outro_time: number;
-    preset_id?: string;
-    preset_name?: string;
-    preset_category?:
-      | '通用'
-      | '动漫'
-      | '欧美剧'
-      | '日剧'
-      | '韩剧'
-      | '综艺'
-      | '纪录片';
-    preset_pinned?: boolean;
-  }) => {
-    if (!currentSourceRef.current || !currentIdRef.current) return;
-
-    try {
-      setSkipConfig(newConfig);
-
-      // 保存到 localStorage 用于持久化
-      const storageKey = `skip_config_${currentSourceRef.current}_${currentIdRef.current}`;
-      localStorage.setItem(storageKey, JSON.stringify(newConfig));
-
-      if (!newConfig.enable && !newConfig.intro_time && !newConfig.outro_time) {
-        await deleteSkipConfig(currentSourceRef.current, currentIdRef.current);
-        localStorage.removeItem(storageKey);
-        showToast('已清除跳过设置', 'info');
-      } else {
-        await saveSkipConfig(
-          currentSourceRef.current,
-          currentIdRef.current,
-          newConfig,
-        );
-
-        // 显示 Toast 通知
-        const introText =
-          newConfig.intro_time > 0
-            ? `片头: ${formatTime(newConfig.intro_time)}`
-            : '';
-        const outroText =
-          newConfig.outro_time < 0
-            ? `片尾: 提前 ${formatTime(Math.abs(newConfig.outro_time))}`
-            : '';
-        const separator = introText && outroText ? '\n' : '';
-        const message = newConfig.enable
-          ? `跳过设置已保存\n${introText}${separator}${outroText}`
-          : '跳过功能已关闭';
-
-        showToast(message, 'success');
-      }
-      console.log('跳过片头片尾配置已保存:', newConfig);
-    } catch (err) {
-      console.error('保存跳过片头片尾配置失败:', err);
-      showToast('保存失败，请重试', 'error');
-    }
-  };
-
-  const formatTime = (seconds: number): string => {
-    if (seconds === 0) return '00:00';
-
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const remainingSeconds = Math.round(seconds % 60);
-
-    if (hours === 0) {
-      // 不到一小时，格式为 00:00
-      return `${minutes.toString().padStart(2, '0')}:${remainingSeconds
-        .toString()
-        .padStart(2, '0')}`;
-    } else {
-      // 超过一小时，格式为 00:00:00
-      return `${hours.toString().padStart(2, '0')}:${minutes
-        .toString()
-        .padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`;
-    }
-  };
-
-  // 当集数索引变化时自动更新视频地址
-  useEffect(() => {
-    void updateVideoUrl(detail, currentEpisodeIndex);
-  }, [detail, currentEpisodeIndex]);
-
-  useEffect(() => {
-    if (playbackStartupTimerRef.current) {
-      clearTimeout(playbackStartupTimerRef.current);
-      playbackStartupTimerRef.current = null;
-    }
-
-    playbackCanPlayRef.current = false;
-    hlsRecoveryRef.current = { network: 0, media: 0 };
-    playbackFailureKeysRef.current.delete(
-      `${currentSource}-${currentId}-${currentEpisodeIndex}`,
-    );
-
-    if (!videoUrl || loading || isPrivateLibrarySource(currentSource)) {
-      armPlaybackStartupTimerRef.current = null;
-      return;
-    }
-
-    const arm = () => {
-      if (playbackStartupTimerRef.current) {
-        clearTimeout(playbackStartupTimerRef.current);
-      }
-      playbackStartupTimerRef.current = setTimeout(() => {
-        if (playbackCanPlayRef.current) return;
-        const player = playerRef.current;
-        const hasStarted =
-          Number(player?.currentTime || 0) > 0 ||
-          Number(player?.duration || 0) > 0;
-        if (hasStarted) return;
-
-        const reason = '首片加载超时，未取得媒体分片';
-        if (retryCurrentSourceDirectly(reason)) return;
-        autoSwitchToNextVerifiedSourceRef.current(reason);
-      }, PLAYBACK_STARTUP_FAILOVER_MS);
-    };
-    armPlaybackStartupTimerRef.current = arm;
-    arm();
-
-    return () => {
-      armPlaybackStartupTimerRef.current = null;
-      if (playbackStartupTimerRef.current) {
-        clearTimeout(playbackStartupTimerRef.current);
-        playbackStartupTimerRef.current = null;
-      }
-    };
-  }, [currentEpisodeIndex, currentId, currentSource, loading, videoUrl]);
+  const {
+    moreSources,
+    betterSourceHint,
+    setBetterSourceHint,
+    sourceVideoInfoMap,
+    sourceTestingKeys,
+    sourceProbeProgress,
+    playbackCanPlayRef,
+    hlsRecoveryRef,
+    armPlaybackStartupTimerRef,
+    autoSwitchToNextVerifiedSourceRef,
+    handleManualSourceSpeedTest,
+    searchMoreSources,
+    preferBestSource,
+    retryCurrentSourceDirectly,
+    clearPlaybackVisualWatchdog,
+    markPlaybackCanStart,
+    markPlaybackVisible,
+    startPlaybackVisualWatchdog,
+    cleanupPlayer,
+  } = useSourceProbing({
+    loading,
+    detail,
+    currentSource,
+    currentId,
+    currentEpisodeIndex,
+    videoUrl,
+    searchTitle,
+    searchType,
+    availableSources,
+    setAvailableSources,
+    currentSourceRef,
+    currentIdRef,
+    videoTitleRef,
+    videoYearRef,
+    detailRef,
+    currentEpisodeIndexRef,
+    playerRef,
+    resumeTimeRef,
+    setVideoUrl,
+    setVideoLoadingStage,
+    setIsVideoLoading,
+    setError,
+    showToast,
+    onSwitchSource: handleSourceChange,
+  });
+  cleanupPlayerRef.current = cleanupPlayer;
 
   // 进入页面时直接获取全部源信息
   useEffect(() => {
@@ -2284,580 +774,9 @@ function PlayPageClient() {
     initAll();
   }, []);
 
-  // 播放记录处理
-  useEffect(() => {
-    // 仅在初次挂载时检查播放记录
-    const initFromHistory = async () => {
-      if (!currentSource || !currentId) return;
-
-      try {
-        const allRecords = await getAllPlayRecords();
-        const storageSource = getPlayRecordStorageSource(
-          currentSource,
-          currentId,
-        );
-        const key = generateStorageKey(storageSource, currentId);
-        const record = allRecords[key];
-
-        if (record) {
-          const targetIndex = record.index - 1;
-          const targetTime = record.play_time;
-
-          // 更新当前选集索引
-          if (targetIndex !== currentEpisodeIndex) {
-            setCurrentEpisodeIndex(targetIndex);
-          }
-
-          // 保存待恢复的播放进度，待播放器就绪后跳转
-          resumeTimeRef.current = targetTime;
-        }
-      } catch (err) {
-        console.error('读取播放记录失败:', err);
-      }
-    };
-
-    initFromHistory();
-  }, []);
-
-  // 跳过片头片尾配置处理
-  useEffect(() => {
-    // 仅在初次挂载时检查跳过片头片尾配置
-    const initSkipConfig = async () => {
-      if (!currentSource || !currentId) return;
-
-      try {
-        // 首先从 localStorage 读取
-        const storageKey = `skip_config_${currentSource}_${currentId}`;
-        const localConfig = localStorage.getItem(storageKey);
-
-        if (localConfig) {
-          const config = JSON.parse(localConfig);
-          setSkipConfig(config);
-          console.log('从 localStorage 恢复跳过配置:', config);
-        } else {
-          // 如果 localStorage 没有，再尝试从数据库读取
-          const config = await getSkipConfig(currentSource, currentId);
-          if (config) {
-            setSkipConfig(config);
-            // 同步到 localStorage
-            localStorage.setItem(storageKey, JSON.stringify(config));
-          }
-        }
-      } catch (err) {
-        console.error('读取跳过片头片尾配置失败:', err);
-      }
-    };
-
-    initSkipConfig();
-  }, [currentSource, currentId]);
-
-  // 处理换源
-  const handleSourceChange = async (
-    newSource: string,
-    newId: string,
-    newTitle: string,
-  ) => {
-    try {
-      // 显示换源加载状态
-      setVideoLoadingStage('sourceChanging');
-      setIsVideoLoading(true);
-
-      // 记录当前播放进度（仅在同一集数切换时恢复）
-      const currentPlayTime = playerRef.current?.currentTime || 0;
-      console.log('换源前当前播放时间:', currentPlayTime);
-
-      // 清除前一个历史记录
-      if (currentSourceRef.current && currentIdRef.current) {
-        try {
-          const previousStorageSource = getPlayRecordStorageSource(
-            currentSourceRef.current,
-            currentIdRef.current,
-          );
-          await deletePlayRecord(previousStorageSource, currentIdRef.current);
-          console.log('已清除前一个播放记录');
-        } catch (err) {
-          console.error('清除播放记录失败:', err);
-        }
-      }
-
-      // 清除并设置下一个跳过片头片尾配置
-      if (currentSourceRef.current && currentIdRef.current) {
-        try {
-          await deleteSkipConfig(
-            currentSourceRef.current,
-            currentIdRef.current,
-          );
-          await saveSkipConfig(newSource, newId, skipConfigRef.current);
-        } catch (err) {
-          console.error('清除跳过片头片尾配置失败:', err);
-        }
-      }
-
-      const newDetail = availableSources.find(
-        (source) => source.source === newSource && source.id === newId,
-      );
-      if (!newDetail) {
-        setError('未找到匹配结果');
-        return;
-      }
-
-      // 尝试跳转到当前正在播放的集数
-      let targetIndex = currentEpisodeIndex;
-
-      // 如果当前集数超出新源的范围，则跳转到第一集
-      if (!newDetail.episodes || targetIndex >= newDetail.episodes.length) {
-        targetIndex = 0;
-      }
-
-      // 如果仍然是同一集数且播放进度有效，则在播放器就绪后恢复到原始进度
-      if (targetIndex !== currentEpisodeIndex) {
-        resumeTimeRef.current = 0;
-      } else if (
-        (!resumeTimeRef.current || resumeTimeRef.current === 0) &&
-        currentPlayTime > 1
-      ) {
-        resumeTimeRef.current = currentPlayTime;
-      }
-
-      // 更新URL参数（不刷新页面）
-      const newUrl = new URL(window.location.href);
-      newUrl.searchParams.set('source', newSource);
-      newUrl.searchParams.set('id', newId);
-      newUrl.searchParams.set('year', newDetail.year);
-      window.history.replaceState({}, '', newUrl.toString());
-
-      setVideoTitle(newDetail.title || newTitle);
-      setVideoYear(newDetail.year);
-      setVideoCover(newDetail.poster);
-      setVideoDoubanId(newDetail.douban_id || 0);
-      setVideoTmdbId(newDetail.tmdb_id || 0);
-      setCurrentSource(newSource);
-      setCurrentId(newId);
-      setDetail(newDetail);
-      setCurrentEpisodeIndex(targetIndex);
-    } catch (err) {
-      // 隐藏换源加载状态
-      setIsVideoLoading(false);
-      setError(err instanceof Error ? err.message : '换源失败');
-    }
-  };
-
-  useEffect(() => {
-    autoSwitchToNextVerifiedSourceRef.current = (
-      reason: string,
-      failureKind: VideoSourceFailureKind = 'fragment',
-    ) => {
-      const activeSource = currentSourceRef.current;
-      const activeId = currentIdRef.current;
-      const episodeIndex = currentEpisodeIndexRef.current;
-      if (!activeSource || !activeId || isPrivateLibrarySource(activeSource)) {
-        return false;
-      }
-
-      const currentFailureKey = `${activeSource}-${activeId}-${episodeIndex}`;
-      if (playbackFailureKeysRef.current.has(currentFailureKey)) {
-        return false;
-      }
-      playbackFailureKeysRef.current.add(currentFailureKey);
-      if (reason !== '手动切换播放源') {
-        recordSourceFailure(activeSource);
-      }
-
-      const currentDetail = availableSources.find(
-        (source) => source.source === activeSource && source.id === activeId,
-      );
-      if (currentDetail) {
-        mergeSourceProbeResult(
-          currentDetail,
-          buildSourceProbeFailure(reason, failureKind, {
-            resolvedUrl: videoUrl,
-            mediaType: isLikelyHlsUrl(videoUrl) ? 'hls' : 'unknown',
-          }),
-          { force: true },
-        );
-      }
-
-      const candidatePool = sortSourcesWithCooldown(
-        availableSources.filter((source) => {
-          if (source.source === activeSource && source.id === activeId) {
-            return false;
-          }
-          if (!source.episodes?.[episodeIndex] && !source.episodes?.[0]) {
-            return false;
-          }
-          const failureKey = `${source.source}-${source.id}-${episodeIndex}`;
-          return !playbackFailureKeysRef.current.has(failureKey);
-        }),
-      );
-
-      const verifiedCandidates = candidatePool
-        .filter((source) => {
-          return isVerifiedPlaybackResult(
-            sourceVideoInfoMapRef.current.get(getSourceProbeKey(source)),
-          );
-        })
-        .sort((a, b) =>
-          comparePlaybackMetrics(
-            sourceVideoInfoMapRef.current.get(getSourceProbeKey(a)),
-            sourceVideoInfoMapRef.current.get(getSourceProbeKey(b)),
-          ),
-        );
-      const fallbackCandidates =
-        verifiedCandidates.length > 0
-          ? verifiedCandidates
-          : candidatePool
-              .filter((source) =>
-                isPlayableFallbackResult(
-                  sourceVideoInfoMapRef.current.get(getSourceProbeKey(source)),
-                ),
-              )
-              .sort((a, b) =>
-                comparePlaybackMetrics(
-                  sourceVideoInfoMapRef.current.get(getSourceProbeKey(a)),
-                  sourceVideoInfoMapRef.current.get(getSourceProbeKey(b)),
-                ),
-              );
-
-      const nextSource = fallbackCandidates[0];
-      if (!nextSource) {
-        setIsVideoLoading(false);
-        setError(reason || '当前播放源不可用，暂无已验证可播放的备用源');
-        return false;
-      }
-
-      const currentPlayTime = playerRef.current?.currentTime || 0;
-      if (currentPlayTime > 1) {
-        resumeTimeRef.current = currentPlayTime;
-      }
-      setVideoLoadingStage('sourceChanging');
-      setIsVideoLoading(true);
-      showToast(
-        `当前源播放失败，已自动切换到 ${nextSource.source_name}`,
-        'info',
-      );
-      void handleSourceChange(
-        nextSource.source,
-        nextSource.id,
-        nextSource.title,
-      );
-      return true;
-    };
-  });
-
-  useEffect(() => {
-    document.addEventListener('keydown', handleKeyboardShortcuts);
-    return () => {
-      document.removeEventListener('keydown', handleKeyboardShortcuts);
-    };
-  }, []);
-
-  // ---------------------------------------------------------------------------
-  // 集数切换
-  // ---------------------------------------------------------------------------
-  // 处理集数切换
-  const handleEpisodeChange = (episodeNumber: number) => {
-    if (episodeNumber >= 0 && episodeNumber < totalEpisodes) {
-      // 在更换集数前保存当前播放进度
-      if (playerRef.current && playerRef.current.paused) {
-        saveCurrentPlayProgress();
-      }
-      setCurrentEpisodeIndex(episodeNumber);
-    }
-  };
-
-  const handlePreviousEpisode = () => {
-    const d = detailRef.current;
-    const idx = currentEpisodeIndexRef.current;
-    if (d && d.episodes && idx > 0) {
-      if (playerRef.current && !playerRef.current.paused) {
-        saveCurrentPlayProgress();
-      }
-      setCurrentEpisodeIndex(idx - 1);
-    }
-  };
-
-  const handleNextEpisode = () => {
-    const d = detailRef.current;
-    const idx = currentEpisodeIndexRef.current;
-    if (d && d.episodes && idx < d.episodes.length - 1) {
-      if (playerRef.current && !playerRef.current.paused) {
-        saveCurrentPlayProgress();
-      }
-      setCurrentEpisodeIndex(idx + 1);
-    }
-  };
-
-  // ---------------------------------------------------------------------------
-  // 键盘快捷键
-  // ---------------------------------------------------------------------------
-  // 处理全局快捷键
-  const handleKeyboardShortcuts = (e: KeyboardEvent) => {
-    // 忽略输入框中的按键事件
-    if (
-      (e.target as HTMLElement).tagName === 'INPUT' ||
-      (e.target as HTMLElement).tagName === 'TEXTAREA'
-    )
-      return;
-
-    // 播放/暂停、快进快退、音量、全屏、? 等快捷键在 DecoPlayer 内部处理，
-    // 这里只保留页面级的换集快捷键。
-
-    // Alt + 左箭头 = 上一集
-    if (e.altKey && e.key === 'ArrowLeft') {
-      if (detailRef.current && currentEpisodeIndexRef.current > 0) {
-        handlePreviousEpisode();
-        e.preventDefault();
-      }
-    }
-
-    // Alt + 右箭头 = 下一集
-    if (e.altKey && e.key === 'ArrowRight') {
-      const d = detailRef.current;
-      const idx = currentEpisodeIndexRef.current;
-      if (d && idx < d.episodes.length - 1) {
-        handleNextEpisode();
-        e.preventDefault();
-      }
-    }
-  };
-
-  // ---------------------------------------------------------------------------
-  // 播放记录相关
-  // ---------------------------------------------------------------------------
-  // 保存播放进度
-  const saveCurrentPlayProgress = async () => {
-    if (
-      !playerRef.current ||
-      !currentSourceRef.current ||
-      !currentIdRef.current ||
-      !videoTitleRef.current ||
-      !detailRef.current?.source_name
-    ) {
-      return;
-    }
-
-    const player = playerRef.current;
-    const currentTime = player.currentTime || 0;
-    const duration = player.duration || 0;
-
-    // 如果播放时间太短（少于5秒）或者视频时长无效，不保存
-    if (currentTime < 1 || !duration) {
-      return;
-    }
-
-    try {
-      const storageSource = getPlayRecordStorageSource(
-        currentSourceRef.current,
-        currentIdRef.current,
-      );
-
-      await savePlayRecord(storageSource, currentIdRef.current, {
-        title: videoTitleRef.current,
-        source_name: detailRef.current?.source_name || '',
-        year: detailRef.current?.year,
-        cover: detailRef.current?.poster || '',
-        index: currentEpisodeIndexRef.current + 1, // 转换为1基索引
-        total_episodes: detailRef.current?.episodes.length || 1,
-        play_time: Math.floor(currentTime),
-        total_time: Math.floor(duration),
-        save_time: Date.now(),
-        search_title: searchTitle || videoTitleRef.current,
-      });
-
-      if (isPrivateLibrarySource(currentSourceRef.current)) {
-        const { connectorId } = getPrivatePlaybackIdentity();
-        if (connectorId) {
-          try {
-            await deletePlayRecord(
-              `private-progress:${connectorId}`,
-              currentIdRef.current,
-            );
-          } catch {
-            // Ignore legacy cleanup failures.
-          }
-        }
-      }
-
-      lastSaveTimeRef.current = Date.now();
-      console.log('播放进度已保存:', {
-        title: videoTitleRef.current,
-        episode: currentEpisodeIndexRef.current + 1,
-        year: detailRef.current?.year,
-        progress: `${Math.floor(currentTime)}/${Math.floor(duration)}`,
-      });
-    } catch (err) {
-      console.error('保存播放进度失败:', err);
-    }
-  };
-
-  const reportPrivateLibraryProgress = async (
-    event: 'progress' | 'stopped' | 'played' = 'progress',
-    force = false,
-  ) => {
-    if (
-      !isPrivateLibrarySource(currentSourceRef.current) ||
-      !playerRef.current
-    ) {
-      return;
-    }
-
-    if (event === 'progress' && !force && privateProgressPausedRef.current) {
-      return;
-    }
-
-    const now = Date.now();
-    if (!force && now - privateProgressSyncRef.current < 30_000) {
-      return;
-    }
-
-    const { connectorId, sourceItemId } = getPrivatePlaybackIdentity();
-    if (!connectorId || !sourceItemId) {
-      return;
-    }
-
-    const currentTime = Math.max(0, playerRef.current.currentTime || 0);
-    const duration = Math.max(0, playerRef.current.duration || 0);
-
-    const payload = {
-      connectorId,
-      sourceItemId,
-      event,
-      positionTicks: Math.floor(currentTime * 10_000_000),
-      runtimeTicks: Math.floor(duration * 10_000_000),
-      paused: Boolean(playerRef.current.paused),
-    };
-
-    try {
-      await fetch('/api/private-library/progress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        keepalive: event !== 'progress',
-      });
-      privateProgressSyncRef.current = now;
-    } catch (error) {
-      console.warn('私人影库进度同步失败:', error);
-    }
-  };
-
-  useEffect(() => {
-    // 页面即将卸载时保存播放进度和清理资源
-    const handleBeforeUnload = () => {
-      saveCurrentPlayProgress();
-      reportPrivateLibraryProgress('stopped', true);
-      releaseWakeLock();
-      cleanupPlayer();
-    };
-
-    // 页面可见性变化时保存播放进度和释放 Wake Lock
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        saveCurrentPlayProgress();
-        reportPrivateLibraryProgress('stopped', true);
-        releaseWakeLock();
-      } else if (document.visibilityState === 'visible') {
-        // 页面重新可见时，如果正在播放则重新请求 Wake Lock
-        if (playerRef.current && !playerRef.current.paused) {
-          requestWakeLock();
-        }
-      }
-    };
-
-    // 添加事件监听器
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    return () => {
-      // 清理事件监听器
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [currentEpisodeIndex, detail, playerRef.current]);
-
-  // 清理定时器
-  useEffect(() => {
-    return () => {
-      if (saveIntervalRef.current) {
-        clearInterval(saveIntervalRef.current);
-      }
-    };
-  }, []);
-
-  // ---------------------------------------------------------------------------
-  // 收藏相关
-  // ---------------------------------------------------------------------------
-  // 每当 source 或 id 变化时检查收藏状态
-  useEffect(() => {
-    if (!currentSource || !currentId) return;
-    (async () => {
-      try {
-        const fav = await isFavorited(currentSource, currentId);
-        setFavorited(fav);
-      } catch (err) {
-        console.error('检查收藏状态失败:', err);
-      }
-    })();
-  }, [currentSource, currentId]);
-
-  // 监听收藏数据更新事件
-  useEffect(() => {
-    if (!currentSource || !currentId) return;
-
-    const unsubscribe = subscribeToDataUpdates(
-      'favoritesUpdated',
-      (favorites: Record<string, any>) => {
-        const key = generateStorageKey(currentSource, currentId);
-        const isFav = !!favorites[key];
-        setFavorited(isFav);
-      },
-    );
-
-    return unsubscribe;
-  }, [currentSource, currentId]);
-
-  // 切换收藏
-  const handleToggleFavorite = async () => {
-    if (
-      !videoTitleRef.current ||
-      !detailRef.current ||
-      !currentSourceRef.current ||
-      !currentIdRef.current
-    )
-      return;
-
-    try {
-      if (favorited) {
-        // 如果已收藏，删除收藏
-        await deleteFavorite(currentSourceRef.current, currentIdRef.current);
-        setFavorited(false);
-      } else {
-        // 如果未收藏，添加收藏
-        await saveFavorite(currentSourceRef.current, currentIdRef.current, {
-          title: videoTitleRef.current,
-          source_name: detailRef.current?.source_name || '',
-          year: detailRef.current?.year,
-          cover: detailRef.current?.poster || '',
-          total_episodes: detailRef.current?.episodes.length || 1,
-          save_time: Date.now(),
-          search_title: searchTitle,
-        });
-        setFavorited(true);
-      }
-    } catch (err) {
-      console.error('切换收藏失败:', err);
-    }
-  };
-
   // ---------------------------------------------------------------------------
   // 播放器回调（DecoPlayer）
   // ---------------------------------------------------------------------------
-  const resetPendingPrivateAudioSwitch = () => {
-    if (!pendingPrivateAudioSwitchRef.current) return;
-    pendingPrivateAudioSwitchRef.current = false;
-    privateProgressPausedRef.current = false;
-    setIsAudioTrackSwitching(false);
-  };
-
   const handlePlayerReady = () => {
     setError(null);
     const player = playerRef.current;
@@ -2987,54 +906,10 @@ function PlayPageClient() {
     }
 
     // 跳过片头片尾，检查频率限制为 1.5 秒一次
-    const skip = skipConfigRef.current;
-    if (skip.enable && now - lastSkipCheckRef.current >= 1500) {
-      lastSkipCheckRef.current = now;
-
-      // 跳过片头
-      if (
-        skip.intro_time > 0 &&
-        currentTime < skip.intro_time &&
-        currentTime > 0.5 // 避免刚开始播放就触发
-      ) {
-        console.log('跳过片头: 从', currentTime, '跳到', skip.intro_time);
-        player.currentTime = skip.intro_time;
-        player.notice(`已跳过片头，跳到 ${formatTime(skip.intro_time)}`);
-      }
-
-      // 跳过片尾
-      if (
-        skip.outro_time < 0 &&
-        duration > 0 &&
-        currentTime >= duration + skip.outro_time &&
-        currentTime < duration - 1 // 避免在最后一秒重复触发
-      ) {
-        console.log('跳过片尾: 在', currentTime, '触发跳转');
-        if (
-          currentEpisodeIndexRef.current <
-          (detailRef.current?.episodes?.length || 1) - 1
-        ) {
-          player.notice('已跳过片尾，自动播放下一集');
-          setTimeout(() => {
-            handleNextEpisode();
-          }, 500);
-        } else {
-          player.notice('已跳过片尾（已是最后一集）');
-          player.pause();
-        }
-      }
-    }
+    checkAndApplySkip(currentTime, duration, now);
 
     // 定时保存播放进度
-    let interval = 5000;
-    if (process.env.NEXT_PUBLIC_STORAGE_TYPE === 'upstash') {
-      interval = 20000;
-    }
-    if (now - lastSaveTimeRef.current > interval) {
-      saveCurrentPlayProgress();
-      lastSaveTimeRef.current = now;
-    }
-    reportPrivateLibraryProgress('progress');
+    maybeSaveProgressOnTimeUpdate(now);
   };
 
   const handlePlayerError = ({ message }: { message: string }) => {
@@ -3064,80 +939,6 @@ function PlayPageClient() {
     }
 
     markPlaybackCanStart();
-  };
-
-  const handleHlsAudioTracksUpdated = (
-    hls: Hls,
-    data: { audioTracks?: HlsAudioTrackEntry[] },
-  ) => {
-    const nextTracks = (
-      Array.isArray(data?.audioTracks)
-        ? data.audioTracks
-        : Array.isArray(hls.audioTracks)
-          ? hls.audioTracks
-          : []
-    ) as HlsAudioTrackEntry[];
-
-    if (nextTracks.length < 2) {
-      resetAudioTrackState();
-      return;
-    }
-
-    const mappedTracks: AudioTrack[] = nextTracks.map((track, index) => ({
-      id:
-        typeof track.id === 'number' && Number.isFinite(track.id)
-          ? track.id
-          : index,
-      name: resolveAudioTrackName(track.name, track.lang, index),
-      lang: track.lang,
-      isDefault: Boolean(track.default),
-      hlsIndex: index,
-    }));
-
-    setAudioTracks(mappedTracks);
-    const activeHlsIndex = resolveActiveHlsTrackIndex(hls, mappedTracks);
-    const fallbackHlsIndex =
-      mappedTracks.find((track) => track.isDefault)?.hlsIndex ??
-      mappedTracks[0].hlsIndex ??
-      -1;
-    setCurrentAudioTrack(
-      activeHlsIndex >= 0 ? activeHlsIndex : fallbackHlsIndex,
-    );
-
-    const preferredAudioLang = loadPreferredAudioLang();
-    if (!preferredAudioLang) {
-      return;
-    }
-
-    const preferredTrack = mappedTracks.find(
-      (track) => normalizeAudioLang(track.lang) === preferredAudioLang,
-    );
-
-    if (
-      preferredTrack &&
-      typeof preferredTrack.hlsIndex === 'number' &&
-      preferredTrack.hlsIndex !==
-        (activeHlsIndex >= 0 ? activeHlsIndex : fallbackHlsIndex)
-    ) {
-      hls.audioTrack = preferredTrack.hlsIndex;
-    }
-  };
-
-  const handleHlsAudioTrackSwitched = (
-    hls: Hls,
-    data: HlsAudioTrackSwitchPayload,
-  ) => {
-    const switchedIndex = resolveActiveHlsTrackIndex(
-      hls,
-      audioTracksRef.current,
-      data,
-    );
-
-    setCurrentAudioTrack(switchedIndex);
-    const switchedTrack = audioTracksRef.current.find(
-      (track) => track.hlsIndex === switchedIndex,
-    );
-    savePreferredAudioLang(switchedTrack?.lang);
   };
 
   const handleHlsError = (hls: Hls, data: any) => {
@@ -3313,7 +1114,7 @@ function PlayPageClient() {
       value:
         skipConfig.intro_time === 0
           ? '未设置'
-          : formatTime(skipConfig.intro_time),
+          : formatSkipTime(skipConfig.intro_time),
       onSelect: () => {
         const currentTime = playerRef.current?.currentTime || 0;
         if (currentTime > 0) {
@@ -3331,7 +1132,7 @@ function PlayPageClient() {
       value:
         skipConfig.outro_time >= 0
           ? '未设置'
-          : `-${formatTime(-skipConfig.outro_time)}`,
+          : `-${formatSkipTime(-skipConfig.outro_time)}`,
       onSelect: () => {
         const player = playerRef.current;
         const outroTime = player ? -(player.duration - player.currentTime) : 0;
@@ -4411,82 +2212,6 @@ const LegacyDoubanInfoSection = ({
 };
 void LegacyDoubanInfoSection;
 
-function normalizeMetadataTitle(value: string): string {
-  return value
-    .replace(/[：:]/g, ' ')
-    .replace(/[（）()【】[\]]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-function extractMetadataYear(value?: string): string {
-  const match = (value || '').match(/\b(19|20)\d{2}\b/);
-  return match ? match[0] : '';
-}
-
-function isMetadataTitleMatch(source: string, target: string): boolean {
-  if (!source || !target) {
-    return false;
-  }
-
-  return (
-    source === target || source.includes(target) || target.includes(source)
-  );
-}
-
-interface TmdbSupplementDetail {
-  title: string;
-  originalTitle?: string;
-  overview?: string;
-  tagline?: string;
-  rating?: number;
-  releaseDate?: string;
-  status?: string;
-  genres: string[];
-  countries: string[];
-  languages: string[];
-  year?: string;
-  durations: string[];
-  seasons?: number;
-  episodes?: number;
-  directors: DoubanCelebrity[];
-  casts: DoubanCelebrity[];
-}
-
-function buildTmdbImageProxyUrl(
-  path?: string | null,
-  size = 'w185',
-): string | undefined {
-  if (!path) {
-    return undefined;
-  }
-
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const rawUrl = `https://image.tmdb.org/t/p/${size}${normalizedPath}`;
-  return `/api/image-proxy?url=${encodeURIComponent(rawUrl)}`;
-}
-
-function mapTmdbCelebrity(
-  id: number,
-  name: string,
-  profilePath?: string | null,
-  roles?: string[],
-): DoubanCelebrity {
-  return {
-    id: String(id),
-    name,
-    avatars: profilePath
-      ? {
-          small: buildTmdbImageProxyUrl(profilePath, 'w92') || '',
-          medium: buildTmdbImageProxyUrl(profilePath, 'w185') || '',
-          large: buildTmdbImageProxyUrl(profilePath, 'w300') || '',
-        }
-      : undefined,
-    roles,
-  };
-}
-
 function TmdbSupplementPanel({
   detail,
   loading,
@@ -4634,444 +2359,29 @@ const DoubanInfoSection = ({
   year: string;
   fallbackOverview?: string;
 }) => {
-  const normalizedTitle = useMemo(() => normalizeMetadataTitle(title), [title]);
-  const normalizedYear = useMemo(() => extractMetadataYear(year), [year]);
-  const fallbackSummary = (fallbackOverview || '').trim();
-
-  const [resolvedDoubanId, setResolvedDoubanId] = useState(initialDoubanId);
-  const [, setIsSearching] = useState(false);
-  const [resolvedTmdbId, setResolvedTmdbId] = useState(initialTmdbId);
-  const [tmdbType, setTmdbType] = useState<'movie' | 'tv'>('movie');
-  const [tmdbEnabled, setTmdbEnabled] = useState(false);
-  const [tmdbLoading, setTmdbLoading] = useState(false);
-  const [tmdbDetail, setTmdbDetail] = useState<TmdbSupplementDetail | null>(
-    null,
-  );
-
-  useEffect(() => {
-    const doubanIdCacheKey = generateCacheKey('douban-resolved-id', {
-      title: normalizedTitle,
-      year: normalizedYear,
-    });
-
-    if (initialDoubanId > 0 || !normalizedTitle) {
-      setResolvedDoubanId(initialDoubanId);
-      if (initialDoubanId > 0 && normalizedTitle) {
-        globalCache.set(doubanIdCacheKey, initialDoubanId, 7 * 24 * 60 * 60);
-      }
-      return;
-    }
-
-    const cachedDoubanId = globalCache.get<number>(doubanIdCacheKey);
-    if (cachedDoubanId && cachedDoubanId > 0) {
-      setResolvedDoubanId(cachedDoubanId);
-      return;
-    }
-
-    const searchDoubanId = async () => {
-      setIsSearching(true);
-      try {
-        const response = await fetch(
-          `/api/douban/proxy?path=movie/search&q=${encodeURIComponent(title.trim())}&count=5`,
-        );
-        if (!response.ok) {
-          return;
-        }
-
-        const data = (await response.json()) as {
-          subjects?: Array<{ title: string; year?: string; id?: string }>;
-        };
-        const subjects = data.subjects || [];
-        const matchedSubject =
-          subjects.find((subject) => {
-            const subjectTitle = normalizeMetadataTitle(subject.title);
-            const subjectYear = extractMetadataYear(subject.year);
-            const titleMatch = isMetadataTitleMatch(
-              subjectTitle,
-              normalizedTitle,
-            );
-            const yearMatch =
-              !normalizedYear || !subjectYear || subjectYear === normalizedYear;
-            return titleMatch && yearMatch;
-          }) || subjects[0];
-
-        if (matchedSubject?.id) {
-          const foundId = parseInt(matchedSubject.id, 10);
-          if (Number.isFinite(foundId) && foundId > 0) {
-            setResolvedDoubanId(foundId);
-            globalCache.set(doubanIdCacheKey, foundId, 7 * 24 * 60 * 60);
-          }
-        }
-      } catch {
-        // 豆瓣搜索失败时静默降级。
-      } finally {
-        setIsSearching(false);
-      }
-    };
-
-    void searchDoubanId();
-  }, [initialDoubanId, normalizedTitle, normalizedYear, title]);
-
-  useEffect(() => {
-    const tmdbIdCacheKey = generateCacheKey('tmdb-resolved-id', {
-      title: normalizedTitle,
-      year: normalizedYear,
-    });
-
-    if (!normalizedTitle) {
-      setResolvedTmdbId(initialTmdbId > 0 ? initialTmdbId : 0);
-      return;
-    }
-
-    if (initialTmdbId > 0) {
-      setResolvedTmdbId(initialTmdbId);
-      setTmdbEnabled(true);
-      globalCache.set(
-        tmdbIdCacheKey,
-        { id: initialTmdbId, type: tmdbType },
-        7 * 24 * 60 * 60,
-      );
-      return;
-    }
-
-    const cached = globalCache.get<{ id: number; type: 'movie' | 'tv' }>(
-      tmdbIdCacheKey,
-    );
-    if (cached?.id) {
-      setResolvedTmdbId(cached.id);
-      setTmdbType(cached.type);
-      setTmdbEnabled(true);
-      return;
-    }
-
-    const searchTmdb = async () => {
-      try {
-        const response = await fetch(
-          `/api/tmdb?action=search&type=multi&query=${encodeURIComponent(title.trim())}`,
-        );
-
-        if (!response.ok) {
-          if (response.status === 400) {
-            setTmdbEnabled(false);
-          }
-          return;
-        }
-
-        setTmdbEnabled(true);
-        const payload = (await response.json()) as {
-          results?: Array<{
-            id: number;
-            media_type?: 'movie' | 'tv' | 'person';
-            title?: string;
-            name?: string;
-            release_date?: string;
-            first_air_date?: string;
-          }>;
-        };
-
-        const list = (payload.results || []).filter(
-          (item) => item.media_type === 'movie' || item.media_type === 'tv',
-        ) as Array<{
-          id: number;
-          media_type: 'movie' | 'tv';
-          title?: string;
-          name?: string;
-          release_date?: string;
-          first_air_date?: string;
-        }>;
-
-        if (list.length === 0) {
-          return;
-        }
-
-        const target =
-          list.find((item) => {
-            const itemTitle = normalizeMetadataTitle(
-              item.title || item.name || '',
-            );
-            const itemYear = extractMetadataYear(
-              item.release_date || item.first_air_date,
-            );
-            const titleMatch = isMetadataTitleMatch(itemTitle, normalizedTitle);
-            const yearMatch =
-              !normalizedYear || !itemYear || itemYear === normalizedYear;
-            return titleMatch && yearMatch;
-          }) || list[0];
-
-        setResolvedTmdbId(target.id);
-        setTmdbType(target.media_type);
-        globalCache.set(
-          tmdbIdCacheKey,
-          { id: target.id, type: target.media_type },
-          7 * 24 * 60 * 60,
-        );
-      } catch {
-        // TMDB 搜索失败时静默降级。
-      }
-    };
-
-    void searchTmdb();
-  }, [initialTmdbId, normalizedTitle, normalizedYear, title, tmdbType]);
-
-  useEffect(() => {
-    if (!tmdbEnabled || !resolvedTmdbId || resolvedTmdbId <= 0) {
-      setTmdbDetail(null);
-      return;
-    }
-
-    let cancelled = false;
-
-    const fetchTmdbDetail = async () => {
-      setTmdbLoading(true);
-      try {
-        const [detailResponse, creditsResponse] = await Promise.all([
-          fetch(
-            `/api/tmdb?action=detail&type=${tmdbType}&id=${resolvedTmdbId}`,
-          ),
-          fetch(
-            `/api/tmdb?action=credits&type=${tmdbType}&id=${resolvedTmdbId}`,
-          ),
-        ]);
-
-        if (!detailResponse.ok) {
-          if (!cancelled) {
-            setTmdbDetail(null);
-          }
-          return;
-        }
-
-        const data = (await detailResponse.json()) as {
-          title?: string;
-          name?: string;
-          original_title?: string;
-          original_name?: string;
-          overview?: string;
-          tagline?: string;
-          vote_average?: number;
-          genres?: Array<{ name: string }>;
-          production_countries?: Array<{ name: string }>;
-          spoken_languages?: Array<{ name: string }>;
-          release_date?: string;
-          first_air_date?: string;
-          runtime?: number;
-          episode_run_time?: number[];
-          number_of_seasons?: number;
-          number_of_episodes?: number;
-          status?: string;
-        };
-        const credits = creditsResponse.ok
-          ? ((await creditsResponse.json()) as {
-              cast?: Array<{
-                id: number;
-                name?: string;
-                character?: string;
-                profile_path?: string | null;
-              }>;
-              crew?: Array<{
-                id: number;
-                name?: string;
-                job?: string;
-                department?: string;
-                profile_path?: string | null;
-              }>;
-            })
-          : null;
-
-        const durations: string[] = [];
-        if (typeof data.runtime === 'number' && data.runtime > 0) {
-          durations.push(`${data.runtime} 分钟`);
-        }
-        if (
-          Array.isArray(data.episode_run_time) &&
-          data.episode_run_time.length > 0
-        ) {
-          durations.push(
-            ...data.episode_run_time
-              .filter((item) => typeof item === 'number' && item > 0)
-              .map((item) => `${item} 分钟 / 集`),
-          );
-        }
-        if (
-          typeof data.number_of_seasons === 'number' &&
-          data.number_of_seasons > 0
-        ) {
-          durations.push(`${data.number_of_seasons} 季`);
-        }
-        if (
-          typeof data.number_of_episodes === 'number' &&
-          data.number_of_episodes > 0
-        ) {
-          durations.push(`${data.number_of_episodes} 集`);
-        }
-
-        const directors =
-          credits?.crew
-            ?.filter(
-              (item) =>
-                Boolean(item.name) &&
-                (item.job === 'Director' ||
-                  item.job === 'Series Director' ||
-                  item.department === 'Directing'),
-            )
-            .slice(0, 8)
-            .map((item) =>
-              mapTmdbCelebrity(
-                item.id,
-                item.name || '',
-                item.profile_path,
-                item.job ? [item.job] : ['导演'],
-              ),
-            ) || [];
-        const casts =
-          credits?.cast
-            ?.filter((item) => Boolean(item.name))
-            .slice(0, 16)
-            .map((item) =>
-              mapTmdbCelebrity(
-                item.id,
-                item.name || '',
-                item.profile_path,
-                item.character ? [item.character] : ['演员'],
-              ),
-            ) || [];
-
-        if (cancelled) {
-          return;
-        }
-
-        setTmdbDetail({
-          title: data.title || data.name || title,
-          originalTitle:
-            data.original_title?.trim() || data.original_name?.trim() || '',
-          overview: data.overview?.trim() || '',
-          tagline: data.tagline?.trim() || '',
-          rating:
-            typeof data.vote_average === 'number' && data.vote_average > 0
-              ? data.vote_average
-              : undefined,
-          releaseDate: data.release_date || data.first_air_date || '',
-          status: data.status?.trim() || '',
-          genres: (data.genres || []).map((item) => item.name).filter(Boolean),
-          countries: (data.production_countries || [])
-            .map((item) => item.name)
-            .filter(Boolean),
-          languages: (data.spoken_languages || [])
-            .map((item) => item.name)
-            .filter(Boolean),
-          year: extractMetadataYear(data.release_date || data.first_air_date),
-          durations: Array.from(new Set(durations)),
-          seasons: data.number_of_seasons,
-          episodes: data.number_of_episodes,
-          directors,
-          casts,
-        });
-      } catch {
-        if (!cancelled) {
-          setTmdbDetail(null);
-        }
-      } finally {
-        if (!cancelled) {
-          setTmdbLoading(false);
-        }
-      }
-    };
-
-    void fetchTmdbDetail();
-    return () => {
-      cancelled = true;
-    };
-  }, [resolvedTmdbId, title, tmdbEnabled, tmdbType]);
-
   const {
-    detail: doubanDetail,
+    resolvedDoubanId,
+    resolvedTmdbId,
+    tmdbEnabled,
+    tmdbLoading,
+    tmdbDetail,
     comments,
     recommends,
     detailLoading,
     commentsLoading,
     recommendsLoading,
     commentsTotal,
-  } = useDoubanInfo(resolvedDoubanId > 0 ? resolvedDoubanId : null);
-
-  const primarySummary = (doubanDetail?.summary || '').trim();
-  const tmdbSummary = (tmdbDetail?.overview || '').trim();
-
-  const mergedDetail = useMemo(() => {
-    if (doubanDetail) {
-      return {
-        ...doubanDetail,
-        title: doubanDetail.title || tmdbDetail?.title || title,
-        original_title:
-          doubanDetail.original_title || tmdbDetail?.originalTitle || '',
-        genres:
-          doubanDetail.genres && doubanDetail.genres.length > 0
-            ? doubanDetail.genres
-            : tmdbDetail?.genres,
-        countries:
-          doubanDetail.countries && doubanDetail.countries.length > 0
-            ? doubanDetail.countries
-            : tmdbDetail?.countries,
-        durations:
-          doubanDetail.durations && doubanDetail.durations.length > 0
-            ? doubanDetail.durations
-            : tmdbDetail?.durations,
-        directors:
-          doubanDetail.directors && doubanDetail.directors.length > 0
-            ? doubanDetail.directors
-            : tmdbDetail?.directors,
-        casts:
-          doubanDetail.casts && doubanDetail.casts.length > 0
-            ? doubanDetail.casts
-            : tmdbDetail?.casts,
-        summary: primarySummary || fallbackSummary || tmdbSummary,
-      };
-    }
-
-    return {
-      id: String(resolvedTmdbId || title || 'fallback'),
-      title: tmdbDetail?.title || title,
-      original_title: tmdbDetail?.originalTitle || '',
-      year: tmdbDetail?.year || normalizedYear || year,
-      summary: fallbackSummary || tmdbSummary,
-      genres: tmdbDetail?.genres || [],
-      countries: tmdbDetail?.countries || [],
-      durations: tmdbDetail?.durations || [],
-      directors: tmdbDetail?.directors || [],
-      casts: tmdbDetail?.casts || [],
-      rating: tmdbDetail?.rating
-        ? {
-            max: 10,
-            average: tmdbDetail.rating,
-            stars: '',
-            min: 0,
-          }
-        : undefined,
-    };
-  }, [
-    doubanDetail,
-    fallbackSummary,
-    normalizedYear,
-    primarySummary,
-    resolvedTmdbId,
+    mergedDetail,
+    primarySummaryLabel,
+    secondarySummary,
+    showMetaLoading,
+  } = usePlayMetadata({
+    initialDoubanId,
+    initialTmdbId,
     title,
-    tmdbDetail,
-    tmdbSummary,
     year,
-  ]);
-
-  const primarySummaryLabel = primarySummary
-    ? '豆瓣简介'
-    : tmdbSummary && !fallbackSummary
-      ? 'TMDB 简介'
-      : '简介';
-  const secondarySummary =
-    tmdbSummary && tmdbSummary !== (primarySummary || fallbackSummary || '')
-      ? tmdbSummary
-      : undefined;
-  const showMetaLoading =
-    (detailLoading || tmdbLoading) &&
-    !primarySummary &&
-    !fallbackSummary &&
-    !tmdbSummary;
+    fallbackOverview,
+  });
 
   if (!title && !mergedDetail.summary && !tmdbLoading && !detailLoading) {
     return null;

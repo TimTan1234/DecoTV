@@ -879,9 +879,8 @@ function SearchPageClient() {
       },
     );
 
-    // 获取滚动位置的函数 - 专门针对 body 滚动
     const getScrollTop = () =>
-      document.body.scrollTop || document.documentElement.scrollTop || 0;
+      window.scrollY || document.documentElement.scrollTop || 0;
 
     const updateBackToTopState = () => {
       setShowBackToTop(getScrollTop() > 300);
@@ -897,12 +896,10 @@ function SearchPageClient() {
 
     updateBackToTopState();
     window.addEventListener('scroll', handleScroll, { passive: true });
-    document.body.addEventListener('scroll', handleScroll, { passive: true });
 
     return () => {
       unsubscribe();
       window.removeEventListener('scroll', handleScroll);
-      document.body.removeEventListener('scroll', handleScroll);
       if (backToTopRafRef.current !== null) {
         cancelAnimationFrame(backToTopRafRef.current);
         backToTopRafRef.current = null;
@@ -1353,14 +1350,12 @@ function SearchPageClient() {
   // 返回顶部功能
   const scrollToTop = () => {
     try {
-      // 根据调试结果，真正的滚动容器是 document.body
-      document.body.scrollTo({
+      window.scrollTo({
         top: 0,
         behavior: 'smooth',
       });
     } catch {
-      // 如果平滑滚动完全失败，使用立即滚动
-      document.body.scrollTop = 0;
+      window.scrollTo(0, 0);
     }
   };
 
@@ -1523,12 +1518,7 @@ function SearchPageClient() {
                     Array.isArray(filteredAggResults) ? (
                       <>
                         <VirtualizedVideoGrid
-                          // The search page currently scrolls with document.body,
-                          // which can break window-scroll virtualization and make
-                          // only the first screenful of cards appear reachable.
-                          // Prefer full rendering here until the scroll container
-                          // is wired to Virtuoso correctly.
-                          mode='never'
+                          mode='auto'
                           data={visibleAggResults}
                           virtualizationThreshold={240}
                           overscan={640}
@@ -1597,9 +1587,7 @@ function SearchPageClient() {
                   ) : Array.isArray(filteredAllResults) ? (
                     <>
                       <VirtualizedVideoGrid
-                        // See the aggregate grid note above. Disable virtualization
-                        // on the search page so all matched results remain reachable.
-                        mode='never'
+                        mode='auto'
                         data={visibleAllResults}
                         virtualizationThreshold={240}
                         overscan={640}

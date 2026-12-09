@@ -13,6 +13,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -21,7 +22,10 @@ import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 import { CURRENT_VERSION } from '@/lib/version';
 import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
 
-import { VersionPanel } from './VersionPanel';
+const VersionPanel = dynamic(
+  () => import('./VersionPanel').then((mod) => mod.VersionPanel),
+  { ssr: false },
+);
 
 interface AuthInfo {
   username?: string;
@@ -1367,10 +1371,12 @@ export const UserMenu: React.FC = () => {
         createPortal(changePasswordPanel, document.body)}
 
       {/* 版本面板 */}
-      <VersionPanel
-        isOpen={isVersionPanelOpen}
-        onClose={() => setIsVersionPanelOpen(false)}
-      />
+      {isVersionPanelOpen && (
+        <VersionPanel
+          isOpen={isVersionPanelOpen}
+          onClose={() => setIsVersionPanelOpen(false)}
+        />
+      )}
     </>
   );
 };

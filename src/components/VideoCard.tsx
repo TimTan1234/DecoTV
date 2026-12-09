@@ -1,13 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/exhaustive-deps, @typescript-eslint/no-unused-vars, unused-imports/no-unused-vars */
-
-import {
-  ExternalLink,
-  Heart,
-  Link,
-  PlayCircleIcon,
-  Radio,
-  Trash2,
-} from 'lucide-react';
+import { Radio } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import React, {
   forwardRef,
@@ -34,41 +25,20 @@ import {
 } from '@/lib/db.client';
 import { useLongPress } from '@/hooks/useLongPress';
 
-import ExternalImage from '@/components/ExternalImage';
-import { ImagePlaceholder } from '@/components/ImagePlaceholder';
-import MobileActionSheet from '@/components/MobileActionSheet';
-import { SimpleRatingBadge } from '@/components/RatingBadge';
+import {
+  buildVideoTargetUrl,
+  CARD_ROOT_STYLE,
+  getSourceSummary,
+  getVideoCardConfig,
+  NO_SELECT_STYLE,
+  preventContextMenu,
+  preventDragStart,
+} from './video-card/helpers';
+import type { VideoCardHandle, VideoCardProps } from './video-card/types';
+import { VideoCardActionSheet } from './video-card/VideoCardActionSheet';
+import { VideoCardPoster } from './video-card/VideoCardPoster';
 
-export interface VideoCardProps {
-  id?: string;
-  source?: string;
-  title?: string;
-  query?: string;
-  poster?: string;
-  episodes?: number;
-  source_name?: string;
-  source_names?: string[];
-  progress?: number;
-  year?: string;
-  from: 'playrecord' | 'favorite' | 'search' | 'douban';
-  currentEpisode?: number;
-  douban_id?: number;
-  onDelete?: () => void;
-  rate?: string;
-  type?: string;
-  isBangumi?: boolean;
-  isAggregate?: boolean;
-  origin?: 'vod' | 'live';
-}
-
-export type VideoCardHandle = {
-  setEpisodes: (episodes?: number) => void;
-  setSourceNames: (names?: string[]) => void;
-  setDoubanId: (id?: number) => void;
-};
-
-const POSTER_BLUR_DATA_URL =
-  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+export type { VideoCardHandle, VideoCardProps };
 
 const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
   function VideoCard(
@@ -103,7 +73,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
       useState(false);
     const [searchFavorited, setSearchFavorited] = useState<boolean | null>(
       null,
-    ); // 搜索结果的收藏状态
+    );
 
     // 可外部修改的可控字段
     const [dynamicEpisodes, setDynamicEpisodes] = useState<number | undefined>(
@@ -131,31 +101,23 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     useImperativeHandle(ref, () => ({
       setEpisodes: (eps?: number) => setDynamicEpisodes(eps),
       setSourceNames: (names?: string[]) => setDynamicSourceNames(names),
-      setDoubanId: (id?: number) => setDynamicDoubanId(id),
+      setDoubanId: (nextId?: number) => setDynamicDoubanId(nextId),
     }));
 
-    const actualTitle = title;
-    const actualPoster = poster;
-    // 原封面全部加载失败（或为空）后，按片名和年份找到的替代封面。
+    // 原封面全部加载失败（或为空）后，按片名和年份找到的替代封面
     const [fallbackPoster, setFallbackPoster] = useState('');
     const fallbackTriedRef = useRef(false);
-    const displayPoster = fallbackPoster || actualPoster;
-    const actualSource = source;
-    const actualId = id;
-    const actualDoubanId = dynamicDoubanId;
-    const actualEpisodes = dynamicEpisodes;
-    const actualYear = year;
-    const actualQuery = query || '';
+    const displayPoster = fallbackPoster || poster;
     const actualSearchType = isAggregate
-      ? actualEpisodes && actualEpisodes === 1
+      ? dynamicEpisodes && dynamicEpisodes === 1
         ? 'movie'
         : 'tv'
       : type;
 
-    const posterFetchPriority = useMemo(() => {
-      if (from === 'douban' || from === 'search') return 'auto' as const;
-      return 'low' as const;
-    }, [from]);
+    const posterFetchPriority = useMemo<'auto' | 'low'>(
+      () => (from === 'douban' || from === 'search' ? 'auto' : 'low'),
+      [from],
+    );
 
     useEffect(() => {
       setIsLoading(false);
@@ -164,7 +126,11 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     useEffect(() => {
       setFallbackPoster('');
       fallbackTriedRef.current = false;
-    }, [actualPoster, title, year]);
+    }, [poster, title, year]);
+
+    const handleImageDone = useCallback(() => {
+      setIsLoading(true);
+    }, []);
 
     const handleCoverFallback = useCallback(() => {
       if (
@@ -176,74 +142,67 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
         return;
       fallbackTriedRef.current = true;
       void fetchFallbackCover(title, year).then((cover) => {
-        if (!cover || cover === actualPoster) return;
+        if (!cover || cover === poster) return;
         setFallbackPoster(cover);
-        // 只有「继续观看」的卡片写回，且只在原封面失败或为空时写。
+        // 只有「继续观看」的卡片写回，且只在原封面失败或为空时写
         if (from === 'playrecord' && source && id) {
-          writeBackPlayRecordCover(source, id, actualPoster, cover).catch(
+          writeBackPlayRecordCover(source, id, poster, cover).catch(
             () => undefined,
           );
         }
       });
-    }, [title, year, actualPoster, fallbackPoster, from, source, id, origin]);
+    }, [title, year, poster, fallbackPoster, from, source, id, origin]);
 
     // 获取收藏状态（搜索结果页面不检查）
     useEffect(() => {
-      if (from === 'douban' || from === 'search' || !actualSource || !actualId)
-        return;
+      if (from === 'douban' || from === 'search' || !source || !id) return;
 
       const fetchFavoriteStatus = async () => {
         try {
-          const fav = await isFavorited(actualSource, actualId);
+          const fav = await isFavorited(source, id);
           setFavorited(fav);
-        } catch (_err) {
+        } catch {
           throw new Error('检查收藏状态失败');
         }
       };
 
       fetchFavoriteStatus();
 
-      // 监听收藏状态更新事件
-      const storageKey = generateStorageKey(actualSource, actualId);
-      const unsubscribe = subscribeToDataUpdates(
+      const storageKey = generateStorageKey(source, id);
+      const unsubscribe = subscribeToDataUpdates<Record<string, unknown>>(
         'favoritesUpdated',
-        (newFavorites: Record<string, any>) => {
-          // 检查当前项目是否在新的收藏列表中
-          const isNowFavorited = !!newFavorites[storageKey];
-          setFavorited(isNowFavorited);
+        (newFavorites) => {
+          setFavorited(!!newFavorites[storageKey]);
         },
       );
 
       return unsubscribe;
-    }, [from, actualSource, actualId]);
+    }, [from, source, id]);
 
     const handleToggleFavorite = useCallback(
-      async (e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (from === 'douban' || !actualSource || !actualId) return;
+      async (e?: React.MouseEvent) => {
+        e?.preventDefault();
+        e?.stopPropagation();
+        if (from === 'douban' || !source || !id) return;
 
         try {
-          // 确定当前收藏状态
           const currentFavorited =
             from === 'search' ? searchFavorited : favorited;
 
           if (currentFavorited) {
-            // 如果已收藏，删除收藏
-            await deleteFavorite(actualSource, actualId);
+            await deleteFavorite(source, id);
             if (from === 'search') {
               setSearchFavorited(false);
             } else {
               setFavorited(false);
             }
           } else {
-            // 如果未收藏，添加收藏
-            await saveFavorite(actualSource, actualId, {
-              title: actualTitle,
+            await saveFavorite(source, id, {
+              title,
               source_name: source_name || '',
-              year: actualYear || '',
-              cover: actualPoster,
-              total_episodes: actualEpisodes ?? 1,
+              year: year || '',
+              cover: poster,
+              total_episodes: dynamicEpisodes ?? 1,
               save_time: Date.now(),
             });
             if (from === 'search') {
@@ -252,831 +211,195 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
               setFavorited(true);
             }
           }
-        } catch (_err) {
+        } catch {
           throw new Error('切换收藏状态失败');
         }
       },
       [
         from,
-        actualSource,
-        actualId,
-        actualTitle,
+        source,
+        id,
+        title,
         source_name,
-        actualYear,
-        actualPoster,
-        actualEpisodes,
+        year,
+        poster,
+        dynamicEpisodes,
         favorited,
         searchFavorited,
       ],
     );
 
     const handleDeleteRecord = useCallback(
-      async (e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (from !== 'playrecord' || !actualSource || !actualId) return;
+      async (e?: React.MouseEvent) => {
+        e?.preventDefault();
+        e?.stopPropagation();
+        if (from !== 'playrecord' || !source || !id) return;
         try {
-          await deletePlayRecord(actualSource, actualId);
+          await deletePlayRecord(source, id);
           onDelete?.();
-        } catch (_err) {
+        } catch {
           throw new Error('删除播放记录失败');
         }
       },
-      [from, actualSource, actualId, onDelete],
+      [from, source, id, onDelete],
     );
 
-    /**
-     * 点击处理器 - 纯净版
-     *
-     * 注意：不再手动触发 NProgress，缓存系统足够快
-     */
+    const targetUrl = useMemo(
+      () =>
+        buildVideoTargetUrl({
+          origin,
+          from,
+          source,
+          id,
+          title,
+          year,
+          isAggregate,
+          query,
+          searchType: actualSearchType,
+        }),
+      [
+        origin,
+        from,
+        source,
+        id,
+        title,
+        year,
+        isAggregate,
+        query,
+        actualSearchType,
+      ],
+    );
+
     const handleClick = useCallback(() => {
-      if (origin === 'live' && actualSource && actualId) {
-        // 直播内容跳转到直播页面
-        const url = `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
-        router.push(url);
-      } else if (
-        from === 'douban' ||
-        (isAggregate && !actualSource && !actualId)
-      ) {
-        const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${
-          actualYear ? `&year=${actualYear}` : ''
-        }${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
-        router.push(url);
-      } else if (actualSource && actualId) {
-        const url = `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
-          actualTitle,
-        )}${actualYear ? `&year=${actualYear}` : ''}${
-          isAggregate ? '&prefer=true' : ''
-        }${
-          actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''
-        }${actualSearchType ? `&stype=${actualSearchType}` : ''}`;
-        router.push(url);
+      if (targetUrl) {
+        router.push(targetUrl);
       }
-    }, [
-      origin,
-      from,
-      actualSource,
-      actualId,
-      router,
-      actualTitle,
-      actualYear,
-      isAggregate,
-      actualQuery,
-      actualSearchType,
-    ]);
+    }, [router, targetUrl]);
 
-    // 新标签页播放处理函数
     const handlePlayInNewTab = useCallback(() => {
-      if (origin === 'live' && actualSource && actualId) {
-        // 直播内容跳转到直播页面
-        const url = `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
-        window.open(url, '_blank');
-      } else if (
-        from === 'douban' ||
-        (isAggregate && !actualSource && !actualId)
-      ) {
-        const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${actualYear ? `&year=${actualYear}` : ''}${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
-        window.open(url, '_blank');
-      } else if (actualSource && actualId) {
-        const url = `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
-          actualTitle,
-        )}${actualYear ? `&year=${actualYear}` : ''}${
-          isAggregate ? '&prefer=true' : ''
-        }${
-          actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''
-        }${actualSearchType ? `&stype=${actualSearchType}` : ''}`;
-        window.open(url, '_blank');
+      if (targetUrl) {
+        window.open(targetUrl, '_blank');
       }
-    }, [
-      origin,
-      from,
-      actualSource,
-      actualId,
-      actualTitle,
-      actualYear,
-      isAggregate,
-      actualQuery,
-      actualSearchType,
-    ]);
+    }, [targetUrl]);
 
-    // 检查搜索结果的收藏状态
     const checkSearchFavoriteStatus = useCallback(async () => {
       if (
         from === 'search' &&
         !isAggregate &&
-        actualSource &&
-        actualId &&
+        source &&
+        id &&
         searchFavorited === null
       ) {
         try {
-          const fav = await isFavorited(actualSource, actualId);
+          const fav = await isFavorited(source, id);
           setSearchFavorited(fav);
-        } catch (_err) {
+        } catch {
           setSearchFavorited(false);
         }
       }
-    }, [from, isAggregate, actualSource, actualId, searchFavorited]);
+    }, [from, isAggregate, source, id, searchFavorited]);
 
-    // 长按操作
-    const handleLongPress = useCallback(() => {
-      if (!showMobileActions) {
-        // 防止重复触发
-        // 立即显示菜单，避免等待数据加载导致动画卡顿
-        setIsMobileActionSheetMounted(true);
-        setShowMobileActions(true);
-
-        // 异步检查收藏状态，不阻塞菜单显示
-        if (
-          from === 'search' &&
-          !isAggregate &&
-          actualSource &&
-          actualId &&
-          searchFavorited === null
-        ) {
-          checkSearchFavoriteStatus();
-        }
+    const openActionSheet = useCallback(() => {
+      setIsMobileActionSheetMounted(true);
+      setShowMobileActions(true);
+      if (
+        from === 'search' &&
+        !isAggregate &&
+        source &&
+        id &&
+        searchFavorited === null
+      ) {
+        checkSearchFavoriteStatus();
       }
     }, [
-      showMobileActions,
       from,
       isAggregate,
-      actualSource,
-      actualId,
+      source,
+      id,
       searchFavorited,
       checkSearchFavoriteStatus,
     ]);
 
-    // 长按手势hook
+    const handleLongPress = useCallback(() => {
+      if (!showMobileActions) {
+        openActionSheet();
+      }
+    }, [showMobileActions, openActionSheet]);
+
+    const handleContextMenu = useCallback(
+      (e: React.MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openActionSheet();
+        return false;
+      },
+      [openActionSheet],
+    );
+
     const longPressProps = useLongPress({
       onLongPress: handleLongPress,
-      onClick: handleClick, // 保持点击播放功能
+      onClick: handleClick,
       longPressDelay: 500,
     });
 
-    const config = useMemo(() => {
-      const configs = {
-        playrecord: {
-          showSourceName: true,
-          showProgress: true,
-          showPlayButton: true,
-          showHeart: true,
-          showCheckCircle: true,
-          showDoubanLink: false,
-          showRating: false,
-          showYear: false,
-        },
-        favorite: {
-          showSourceName: true,
-          showProgress: false,
-          showPlayButton: true,
-          showHeart: true,
-          showCheckCircle: false,
-          showDoubanLink: false,
-          showRating: false,
-          showYear: false,
-        },
-        search: {
-          showSourceName: true,
-          showProgress: false,
-          showPlayButton: true,
-          showHeart: true, // 移动端菜单中需要显示收藏选项
-          showCheckCircle: false,
-          showDoubanLink: true, // 移动端菜单中显示豆瓣链接
-          showRating: false,
-          showYear: true,
-        },
-        douban: {
-          showSourceName: false,
-          showProgress: false,
-          showPlayButton: true,
-          showHeart: false,
-          showCheckCircle: false,
-          showDoubanLink: true,
-          showRating: !!rate,
-          showYear: false,
-        },
-      };
-      return configs[from] || configs.search;
-    }, [from, isAggregate, douban_id, rate]);
+    const config = useMemo(() => getVideoCardConfig(from, rate), [from, rate]);
 
-    const sourceSummary = useMemo(() => {
-      if (!isAggregate || !dynamicSourceNames?.length) return null;
+    const sourceSummary = useMemo(
+      () => getSourceSummary(dynamicSourceNames, isAggregate),
+      [dynamicSourceNames, isAggregate],
+    );
 
-      const prioritySources = [
-        '爱奇艺',
-        '腾讯视频',
-        '优酷',
-        '芒果TV',
-        '哔哩哔哩',
-        'Netflix',
-        'Disney+',
-      ];
-      const uniqueSources = Array.from(new Set(dynamicSourceNames));
-      const sortedSources = uniqueSources.slice().sort((a, b) => {
-        const aIndex = prioritySources.indexOf(a);
-        const bIndex = prioritySources.indexOf(b);
-        if (aIndex !== -1 && bIndex !== -1) return aIndex - bIndex;
-        if (aIndex !== -1) return -1;
-        if (bIndex !== -1) return 1;
-        return a.localeCompare(b);
-      });
+    const handleCloseActions = useCallback(() => {
+      setShowMobileActions(false);
+    }, []);
 
-      return {
-        count: sortedSources.length,
-        title: sortedSources.join(', '),
-      };
-    }, [dynamicSourceNames, isAggregate]);
-
-    // 移动端操作菜单配置
-    const mobileActions = useMemo(() => {
-      const actions = [];
-
-      // 播放操作
-      if (config.showPlayButton) {
-        actions.push({
-          id: 'play',
-          label: origin === 'live' ? '观看直播' : '播放',
-          icon: <PlayCircleIcon size={20} />,
-          onClick: handleClick,
-          color: 'primary' as const,
-        });
-
-        // 新标签页播放
-        actions.push({
-          id: 'play-new-tab',
-          label: origin === 'live' ? '新标签页观看' : '新标签页播放',
-          icon: <ExternalLink size={20} />,
-          onClick: handlePlayInNewTab,
-          color: 'default' as const,
-        });
-      }
-
-      // 聚合源信息 - 直接在菜单中展示，不需要单独的操作项
-
-      // 收藏/取消收藏操作
-      if (config.showHeart && from !== 'douban' && actualSource && actualId) {
-        const currentFavorited =
-          from === 'search' ? searchFavorited : favorited;
-
-        if (from === 'search') {
-          // 搜索结果：根据加载状态显示不同的选项
-          if (searchFavorited !== null) {
-            // 已加载完成，显示实际的收藏状态
-            actions.push({
-              id: 'favorite',
-              label: currentFavorited ? '取消收藏' : '添加收藏',
-              icon: currentFavorited ? (
-                <Heart size={20} className='fill-red-600 stroke-red-600' />
-              ) : (
-                <Heart size={20} className='fill-transparent stroke-red-500' />
-              ),
-              onClick: () => {
-                const mockEvent = {
-                  preventDefault: () => {},
-                  stopPropagation: () => {},
-                } as React.MouseEvent;
-                handleToggleFavorite(mockEvent);
-              },
-              color: currentFavorited
-                ? ('danger' as const)
-                : ('default' as const),
-            });
-          } else {
-            // 正在加载中，显示占位项
-            actions.push({
-              id: 'favorite-loading',
-              label: '收藏加载中...',
-              icon: <Heart size={20} />,
-              onClick: () => {}, // 加载中时不响应点击
-              disabled: true,
-            });
-          }
-        } else {
-          // 非搜索结果：直接显示收藏选项
-          actions.push({
-            id: 'favorite',
-            label: currentFavorited ? '取消收藏' : '添加收藏',
-            icon: currentFavorited ? (
-              <Heart size={20} className='fill-red-600 stroke-red-600' />
-            ) : (
-              <Heart size={20} className='fill-transparent stroke-red-500' />
-            ),
-            onClick: () => {
-              const mockEvent = {
-                preventDefault: () => {},
-                stopPropagation: () => {},
-              } as React.MouseEvent;
-              handleToggleFavorite(mockEvent);
-            },
-            color: currentFavorited
-              ? ('danger' as const)
-              : ('default' as const),
-          });
-        }
-      }
-
-      // 删除播放记录操作
-      if (
-        config.showCheckCircle &&
-        from === 'playrecord' &&
-        actualSource &&
-        actualId
-      ) {
-        actions.push({
-          id: 'delete',
-          label: '删除记录',
-          icon: <Trash2 size={20} />,
-          onClick: () => {
-            const mockEvent = {
-              preventDefault: () => {},
-              stopPropagation: () => {},
-            } as React.MouseEvent;
-            handleDeleteRecord(mockEvent);
-          },
-          color: 'danger' as const,
-        });
-      }
-
-      // 豆瓣链接操作
-      if (config.showDoubanLink && actualDoubanId && actualDoubanId !== 0) {
-        actions.push({
-          id: 'douban',
-          label: isBangumi ? 'Bangumi 详情' : '豆瓣详情',
-          icon: <Link size={20} />,
-          onClick: () => {
-            const url = isBangumi
-              ? `https://bgm.tv/subject/${actualDoubanId.toString()}`
-              : `https://movie.douban.com/subject/${actualDoubanId.toString()}`;
-            window.open(url, '_blank', 'noopener,noreferrer');
-          },
-          color: 'default' as const,
-        });
-      }
-
-      return actions;
-    }, [
-      config,
-      from,
-      actualSource,
-      actualId,
-      favorited,
-      searchFavorited,
-      actualDoubanId,
-      isBangumi,
-      isAggregate,
-      dynamicSourceNames,
-      handleClick,
-      handleToggleFavorite,
-      handleDeleteRecord,
-    ]);
+    const handleAfterCloseActions = useCallback(() => {
+      setIsMobileActionSheetMounted(false);
+    }, []);
 
     return (
       <>
-        {/*
-          卡片容器 - 性能优化版
-
-          移除了 hover:scale-[1.05] 的原因：
-          - scale 变换会触发 Layout Thrashing（布局抖动）
-          - 相邻卡片需要重新计算位置，导致主线程繁忙
-          - 在低端设备上可能阻塞 60fps 渲染
-
-          替代方案：
-          - 使用 translate3d(0,0,0) 创建独立合成层
-          - hover 效果改为阴影/透明度变化（不触发重排）
-          - will-change: transform 提示 GPU 预创建层
-
-          【新增】移动端点击反馈 (iOS 风格按压感)：
-          - active:scale-95: 手指按下时卡片轻微缩小，提供物理反馈
-          - active:opacity-80: 同时变暗，增强"确认感"
-          - transition-transform duration-150: 快速平滑的动画过渡
-          - 解决用户反馈"点击无反应"的体验问题
-        */}
         <div
           className='video-card-root group relative w-full rounded-lg bg-transparent cursor-pointer transition-all duration-150 ease-out hover:shadow-sm hover:shadow-black/20 hover:z-500 active:scale-95 active:opacity-80'
           onClick={handleClick}
           {...longPressProps}
-          style={
-            {
-              // 禁用所有默认的长按和选择效果
-              WebkitUserSelect: 'none',
-              userSelect: 'none',
-              WebkitTouchCallout: 'none',
-              WebkitTapHighlightColor: 'transparent',
-              // 【关键】消除移动端 300ms 触摸延迟
-              touchAction: 'manipulation',
-              // 禁用右键菜单和长按菜单
-              pointerEvents: 'auto',
-              // 【关键】GPU 加速：创建独立合成层
-              contain: 'layout style paint',
-            } as React.CSSProperties
-          }
-          onContextMenu={(e) => {
-            // 阻止默认右键菜单
-            e.preventDefault();
-            e.stopPropagation();
-
-            // 右键弹出操作菜单
-            setIsMobileActionSheetMounted(true);
-            setShowMobileActions(true);
-
-            // 异步检查收藏状态，不阻塞菜单显示
-            if (
-              from === 'search' &&
-              !isAggregate &&
-              actualSource &&
-              actualId &&
-              searchFavorited === null
-            ) {
-              checkSearchFavoriteStatus();
-            }
-
-            return false;
-          }}
-          onDragStart={(e) => {
-            // 阻止拖拽
-            e.preventDefault();
-            return false;
-          }}
+          style={CARD_ROOT_STYLE}
+          onContextMenu={handleContextMenu}
+          onDragStart={preventDragStart}
         >
-          {/* 海报容器 */}
-          <div
-            className={`relative aspect-2/3 overflow-hidden rounded-lg ${origin === 'live' ? 'ring-1 ring-gray-300/80 dark:ring-gray-600/80' : ''}`}
-            style={
-              {
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties
-            }
-            onContextMenu={(e) => {
-              e.preventDefault();
-              return false;
-            }}
-          >
-            {/* 骨架屏 */}
-            {!isLoading && <ImagePlaceholder aspectRatio='aspect-2/3' />}
-            {/* 图片 */}
-            {/*
-              海报图片 - 性能优化配置
-
-              decoding="async"：
-              - 图片解码在单独线程进行，不阻塞主线程
-              - 防止大图解码时点击事件失效的问题
-              - 配合 loading="lazy" 实现渐进式加载
-
-              sizes 属性：
-              - 告诉浏览器不同视口下的实际显示尺寸
-              - 优化响应式图片加载，避免下载过大图片
-            */}
-            <ExternalImage
-              src={displayPoster}
-              onFallback={handleCoverFallback}
-              alt={actualTitle}
-              fill
-              className={`${
-                origin === 'live' ? 'object-contain' : 'object-cover'
-              } transition-opacity duration-300 ${
-                isLoading ? 'opacity-100' : 'opacity-0'
-              }`}
-              referrerPolicy='no-referrer'
-              loading='lazy'
-              fetchPriority={posterFetchPriority}
-              decoding='async'
-              sizes='(max-width: 640px) 31vw, (max-width: 1024px) 18vw, 12vw'
-              placeholder={from === 'douban' ? 'empty' : 'blur'}
-              blurDataURL={POSTER_BLUR_DATA_URL}
-              onLoad={() => setIsLoading(true)}
-              onError={() => {
-                // 图片加载失败时的重试机制
-                setIsLoading(true);
-              }}
-              style={
-                {
-                  // 禁用图片的默认长按效果
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                  pointerEvents: 'none', // 图片不响应任何指针事件
-                } as React.CSSProperties
-              }
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-              onDragStart={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            />
-
-            {/* 悬浮遮罩 */}
-            <div
-              className='absolute inset-0 bg-linear-to-t from-black/80 via-black/20 to-transparent transition-opacity duration-300 ease-in-out opacity-0 group-hover:opacity-100'
-              style={
-                {
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties
-              }
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            />
-
-            {/* 播放按钮 */}
-            {config.showPlayButton && (
-              <div
-                data-button='true'
-                className='absolute inset-0 flex items-center justify-center opacity-0 transition-all duration-300 ease-in-out delay-75 group-hover:opacity-100 group-hover:scale-100'
-                style={
-                  {
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties
-                }
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                <PlayCircleIcon
-                  size={50}
-                  strokeWidth={0.8}
-                  className='text-white fill-transparent transition-all duration-300 ease-out hover:fill-green-500 hover:scale-[1.1]'
-                  style={
-                    {
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                    } as React.CSSProperties
-                  }
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                />
-              </div>
-            )}
-
-            {/* 操作按钮 */}
-            {(config.showHeart || config.showCheckCircle) && (
-              <div
-                data-button='true'
-                className='absolute bottom-3 right-3 flex gap-3 opacity-0 translate-y-2 transition-all duration-300 ease-in-out sm:group-hover:opacity-100 sm:group-hover:translate-y-0'
-                style={
-                  {
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties
-                }
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                {config.showCheckCircle && (
-                  <Trash2
-                    onClick={handleDeleteRecord}
-                    size={20}
-                    className='text-white transition-all duration-300 ease-out hover:stroke-red-500 hover:scale-[1.1]'
-                    style={
-                      {
-                        WebkitUserSelect: 'none',
-                        userSelect: 'none',
-                        WebkitTouchCallout: 'none',
-                      } as React.CSSProperties
-                    }
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      return false;
-                    }}
-                  />
-                )}
-                {config.showHeart && from !== 'search' && (
-                  <Heart
-                    onClick={handleToggleFavorite}
-                    size={20}
-                    className={`transition-all duration-300 ease-out ${
-                      favorited
-                        ? 'fill-red-600 stroke-red-600'
-                        : 'fill-transparent stroke-white hover:stroke-red-400'
-                    } hover:scale-[1.1]`}
-                    style={
-                      {
-                        WebkitUserSelect: 'none',
-                        userSelect: 'none',
-                        WebkitTouchCallout: 'none',
-                      } as React.CSSProperties
-                    }
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      return false;
-                    }}
-                  />
-                )}
-              </div>
-            )}
-
-            {/* 年份徽章 */}
-            {config.showYear &&
-              actualYear &&
-              actualYear !== 'unknown' &&
-              actualYear.trim() !== '' && (
-                <div
-                  className='absolute top-2 bg-black/75 text-white text-xs font-medium px-2 py-1 rounded shadow-sm transition-all duration-300 ease-out group-hover:opacity-90 left-2'
-                  style={
-                    {
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                    } as React.CSSProperties
-                  }
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                >
-                  {actualYear}
-                </div>
-              )}
-
-            {/* 评分徽章 */}
-            {config.showRating && rate && <SimpleRatingBadge rating={rate} />}
-
-            {/* 集数角标 - Netflix/LunaTV 风格 */}
-            {actualEpisodes && actualEpisodes > 1 && (
-              <div
-                className='absolute top-2 right-2 flex items-stretch overflow-hidden rounded-md shadow-lg transition-all duration-300 ease-out group-hover:scale-105'
-                style={
-                  {
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties
-                }
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                {currentEpisode ? (
-                  <>
-                    {/* 左侧：当前集 - 品牌色背景 */}
-                    <span className='flex items-center bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white'>
-                      EP {String(currentEpisode).padStart(2, '0')}
-                    </span>
-                    {/* 右侧：总集数 - 半透明黑背景 */}
-                    <span className='flex items-center bg-black/80 px-1.5 py-0.5 text-[10px] font-medium text-white/60'>
-                      / {actualEpisodes}
-                    </span>
-                  </>
-                ) : (
-                  /* 仅显示总集数 */
-                  <span className='flex items-center bg-black/80 px-2 py-0.5 text-[10px] font-medium text-white/80'>
-                    {actualEpisodes} 集
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* 豆瓣链接 */}
-            {config.showDoubanLink &&
-              actualDoubanId &&
-              actualDoubanId !== 0 && (
-                <a
-                  href={
-                    isBangumi
-                      ? `https://bgm.tv/subject/${actualDoubanId.toString()}`
-                      : `https://movie.douban.com/subject/${actualDoubanId.toString()}`
-                  }
-                  target='_blank'
-                  rel='noopener noreferrer'
-                  onClick={(e) => e.stopPropagation()}
-                  className='absolute top-2 left-2 opacity-0 -translate-x-2 transition-all duration-300 ease-in-out delay-100 sm:group-hover:opacity-100 sm:group-hover:translate-x-0'
-                  style={
-                    {
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                    } as React.CSSProperties
-                  }
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                >
-                  <div
-                    className='bg-green-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'
-                    style={
-                      {
-                        WebkitUserSelect: 'none',
-                        userSelect: 'none',
-                        WebkitTouchCallout: 'none',
-                      } as React.CSSProperties
-                    }
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      return false;
-                    }}
-                  >
-                    <Link
-                      size={16}
-                      style={
-                        {
-                          WebkitUserSelect: 'none',
-                          userSelect: 'none',
-                          WebkitTouchCallout: 'none',
-                          pointerEvents: 'none',
-                        } as React.CSSProperties
-                      }
-                    />
-                  </div>
-                </a>
-              )}
-
-            {/* 聚合播放源指示器 */}
-            {sourceSummary && (
-              <div
-                className='absolute bottom-2 right-2 opacity-0 transition-all duration-300 ease-in-out delay-75 sm:group-hover:opacity-100'
-                style={
-                  {
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties
-                }
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                <div
-                  className='relative group/sources'
-                  title={sourceSummary.title}
-                  style={
-                    {
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                    } as React.CSSProperties
-                  }
-                >
-                  <div
-                    className='bg-gray-700 text-white text-xs font-bold w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shadow-md hover:bg-gray-600 hover:scale-[1.1] transition-all duration-300 ease-out cursor-pointer'
-                    style={
-                      {
-                        WebkitUserSelect: 'none',
-                        userSelect: 'none',
-                        WebkitTouchCallout: 'none',
-                      } as React.CSSProperties
-                    }
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      return false;
-                    }}
-                  >
-                    {sourceSummary.count}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          <VideoCardPoster
+            displayPoster={displayPoster}
+            title={title}
+            from={from}
+            origin={origin}
+            isLoaded={isLoading}
+            posterFetchPriority={posterFetchPriority}
+            config={config}
+            favorited={favorited}
+            year={year}
+            rate={rate}
+            episodes={dynamicEpisodes}
+            currentEpisode={currentEpisode}
+            doubanId={dynamicDoubanId}
+            isBangumi={isBangumi}
+            sourceSummary={sourceSummary}
+            onFallback={handleCoverFallback}
+            onImageDone={handleImageDone}
+            onDeleteRecord={handleDeleteRecord}
+            onToggleFavorite={handleToggleFavorite}
+          />
 
           {/* 进度条 */}
           {config.showProgress && progress !== undefined && (
             <div
               className='mt-1 h-1 w-full bg-gray-200 rounded-full overflow-hidden'
-              style={
-                {
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties
-              }
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
+              style={NO_SELECT_STYLE}
+              onContextMenu={preventContextMenu}
             >
               <div
                 className='h-full bg-green-500 transition-all duration-500 ease-out'
-                style={
-                  {
-                    width: `${progress}%`,
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties
-                }
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
+                style={{ width: `${progress}%`, ...NO_SELECT_STYLE }}
+                onContextMenu={preventContextMenu}
               />
             </div>
           )}
@@ -1084,74 +407,29 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
           {/* 标题与来源 */}
           <div
             className='mt-2 text-center'
-            style={
-              {
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties
-            }
-            onContextMenu={(e) => {
-              e.preventDefault();
-              return false;
-            }}
+            style={NO_SELECT_STYLE}
+            onContextMenu={preventContextMenu}
           >
-            <div
-              className='relative'
-              style={
-                {
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties
-              }
-            >
+            <div className='relative' style={NO_SELECT_STYLE}>
               <span
                 className='block text-sm font-semibold truncate text-slate-800 dark:text-gray-100 transition-colors duration-300 ease-in-out group-hover:text-green-600 dark:group-hover:text-green-400 peer'
-                title={actualTitle}
-                style={
-                  {
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties
-                }
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
+                title={title}
+                style={NO_SELECT_STYLE}
+                onContextMenu={preventContextMenu}
               >
-                {actualTitle}
+                {title}
               </span>
             </div>
             {config.showSourceName && source_name && (
               <span
                 className='block text-xs text-slate-600 dark:text-gray-400 mt-1'
-                style={
-                  {
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                  } as React.CSSProperties
-                }
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
+                style={NO_SELECT_STYLE}
+                onContextMenu={preventContextMenu}
               >
                 <span
                   className='inline-block border rounded px-2 py-0.5 border-gray-500/60 dark:border-gray-400/60 transition-all duration-300 ease-in-out group-hover:border-green-500/60 group-hover:text-green-600 dark:group-hover:text-green-400'
-                  style={
-                    {
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                    } as React.CSSProperties
-                  }
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
+                  style={NO_SELECT_STYLE}
+                  onContextMenu={preventContextMenu}
                 >
                   {origin === 'live' && (
                     <Radio
@@ -1168,23 +446,30 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
 
         {/* 操作菜单 - 支持右键和长按触发 */}
         {isMobileActionSheetMounted && (
-          <MobileActionSheet
+          <VideoCardActionSheet
             isOpen={showMobileActions}
-            onClose={() => setShowMobileActions(false)}
-            onAfterClose={() => setIsMobileActionSheetMounted(false)}
-            title={actualTitle}
-            poster={displayPoster}
-            actions={mobileActions}
-            sources={
-              isAggregate && dynamicSourceNames
-                ? Array.from(new Set(dynamicSourceNames))
-                : undefined
-            }
-            isAggregate={isAggregate}
-            sourceName={source_name}
-            currentEpisode={currentEpisode}
-            totalEpisodes={actualEpisodes}
+            onClose={handleCloseActions}
+            onAfterClose={handleAfterCloseActions}
+            config={config}
+            from={from}
             origin={origin}
+            title={title}
+            poster={displayPoster}
+            source={source}
+            id={id}
+            sourceName={source_name}
+            sourceNames={dynamicSourceNames}
+            isAggregate={isAggregate}
+            isBangumi={isBangumi}
+            doubanId={dynamicDoubanId}
+            currentEpisode={currentEpisode}
+            totalEpisodes={dynamicEpisodes}
+            favorited={favorited}
+            searchFavorited={searchFavorited}
+            onPlay={handleClick}
+            onPlayInNewTab={handlePlayInNewTab}
+            onToggleFavorite={handleToggleFavorite}
+            onDeleteRecord={handleDeleteRecord}
           />
         )}
       </>
