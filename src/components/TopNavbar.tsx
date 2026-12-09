@@ -20,7 +20,6 @@ import {
 import FastLink from './FastLink';
 import SourceBrowserIcon from './icons/SourceBrowserIcon';
 import { useSite } from './SiteProvider';
-import { ThemeToggle } from './ThemeToggle';
 import { UserMenu } from './UserMenu';
 
 interface NavItem {
@@ -316,7 +315,6 @@ function TopNavbar() {
             </div>
 
             <div className='flex shrink-0 items-center gap-2'>
-              <ThemeToggle />
               <UserMenu />
             </div>
           </nav>

@@ -13,7 +13,6 @@ import {
 } from '@/lib/version_check';
 
 import { useSite } from '@/components/SiteProvider';
-import { ThemeToggle } from '@/components/ThemeToggle';
 
 // 状态指示器光点组件
 function StatusIndicator({ status }: { status: UpdateStatus }) {
@@ -279,10 +278,6 @@ function LoginPageClient() {
           <div className='absolute bottom-1/4 left-1/3 w-20 h-20 bg-pink-500/30 rounded-full blur-xl animate-float'></div>
         </>
       )}
-
-      <div className='absolute top-4 right-4 z-20'>
-        <ThemeToggle />
-      </div>
 
       <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-10 dark:border dark:border-zinc-800 login-card'>
         <h1 className='tracking-tight text-center text-4xl font-extrabold mb-8 bg-clip-text neon-text neon-flicker'>

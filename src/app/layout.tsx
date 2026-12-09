@@ -14,10 +14,8 @@ import { GlobalCacheProvider } from '@/contexts/GlobalCacheContext';
 
 import { GlobalErrorIndicator } from '../components/GlobalErrorIndicator';
 import NavbarGate from '../components/NavbarGate';
-import ParticleBackground from '../components/ParticleBackground';
 import ServiceWorkerRegister from '../components/ServiceWorkerRegister';
 import { SiteProvider } from '../components/SiteProvider';
-import { ThemeProvider } from '../components/ThemeProvider';
 import TopNavbar from '../components/TopNavbar';
 
 const inter = Inter({ subsets: ['latin'] });
@@ -49,10 +47,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: 'cover',
   interactiveWidget: 'resizes-content',
-  themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
-    { media: '(prefers-color-scheme: dark)', color: '#000000' },
-  ],
+  themeColor: '#0b0c0f',
 };
 
 export default async function RootLayout({
@@ -127,7 +122,7 @@ export default async function RootLayout({
   };
 
   return (
-    <html lang='zh-CN' suppressHydrationWarning>
+    <html lang='zh-CN' className='dark' suppressHydrationWarning>
       <head>
         <link rel='apple-touch-icon' href='/icons/icon-192x192.png' />
         {/* 将配置序列化后直接写入脚本，浏览器端可通过 window.RUNTIME_CONFIG 获取 */}
@@ -138,11 +133,11 @@ export default async function RootLayout({
         />
       </head>
       <body
-        className={`${inter.className} min-h-screen bg-white text-gray-900 dark:bg-black dark:text-gray-200 bg-animated-gradient`}
+        className={`${inter.className} min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] bg-ambient`}
       >
         {/* 顶部进度条：点击链接瞬间显示，消除"死机感" */}
         <NextTopLoader
-          color='#ec4899'
+          color='#7dd3fc'
           initialPosition={0.08}
           crawlSpeed={200}
           height={3}
@@ -150,27 +145,19 @@ export default async function RootLayout({
           showSpinner={false}
           easing='ease'
           speed={200}
-          shadow='0 0 10px #ec4899,0 0 5px #ec4899'
+          shadow='0 0 10px #7dd3fc,0 0 5px #7dd3fc'
         />
         <GlobalCacheProvider>
-          <ThemeProvider
-            attribute='class'
-            defaultTheme='system'
-            enableSystem
-            disableTransitionOnChange
-          >
-            <SiteProvider siteName={siteName} announcement={announcement}>
-              <ParticleBackground />
-              <ServiceWorkerRegister />
-              <NavbarGate>
-                <Suspense fallback={null}>
-                  <TopNavbar />
-                </Suspense>
-              </NavbarGate>
-              {children}
-              <GlobalErrorIndicator />
-            </SiteProvider>
-          </ThemeProvider>
+          <SiteProvider siteName={siteName} announcement={announcement}>
+            <ServiceWorkerRegister />
+            <NavbarGate>
+              <Suspense fallback={null}>
+                <TopNavbar />
+              </Suspense>
+            </NavbarGate>
+            {children}
+            <GlobalErrorIndicator />
+          </SiteProvider>
         </GlobalCacheProvider>
       </body>
     </html>

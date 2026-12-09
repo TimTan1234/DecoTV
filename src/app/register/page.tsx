@@ -9,7 +9,6 @@ import { CURRENT_VERSION } from '@/lib/version';
 import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
 
 import { useSite } from '@/components/SiteProvider';
-import { ThemeToggle } from '@/components/ThemeToggle';
 
 // 版本显示组件
 function VersionDisplay() {
@@ -234,9 +233,6 @@ function RegisterPageClient() {
     return (
       <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden login-bg'>
         <div className='absolute inset-0 bg-linear-to-br from-purple-900/20 via-blue-900/20 to-pink-900/20 dark:from-purple-900/40 dark:via-blue-900/40 dark:to-pink-900/40 animate-gradient-shift'></div>
-        <div className='absolute top-4 right-4 z-20'>
-          <ThemeToggle />
-        </div>
         <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-10 dark:border dark:border-zinc-800 text-center'>
           <AlertCircle className='w-16 h-16 mx-auto mb-4 text-yellow-500' />
           <h2 className='text-2xl font-bold mb-4 text-gray-900 dark:text-gray-100'>
@@ -262,9 +258,6 @@ function RegisterPageClient() {
     return (
       <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden login-bg'>
         <div className='absolute inset-0 bg-linear-to-br from-purple-900/20 via-blue-900/20 to-pink-900/20 dark:from-purple-900/40 dark:via-blue-900/40 dark:to-pink-900/40 animate-gradient-shift'></div>
-        <div className='absolute top-4 right-4 z-20'>
-          <ThemeToggle />
-        </div>
         <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-10 dark:border dark:border-zinc-800 text-center'>
           <AlertCircle className='w-16 h-16 mx-auto mb-4 text-red-500' />
           <h2 className='text-2xl font-bold mb-4 text-gray-900 dark:text-gray-100'>
@@ -296,10 +289,6 @@ function RegisterPageClient() {
       <div className='absolute top-1/4 left-1/4 w-32 h-32 bg-purple-500/30 rounded-full blur-xl animate-float-slow'></div>
       <div className='absolute top-3/4 right-1/4 w-24 h-24 bg-blue-500/30 rounded-full blur-xl animate-float-slower'></div>
       <div className='absolute bottom-1/4 left-1/3 w-20 h-20 bg-pink-500/30 rounded-full blur-xl animate-float'></div>
-
-      <div className='absolute top-4 right-4 z-20'>
-        <ThemeToggle />
-      </div>
 
       <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-6 sm:p-10 dark:border dark:border-zinc-800 login-card'>
         <div className='text-center mb-6'>

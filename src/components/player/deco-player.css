@@ -1,9 +1,10 @@
-/* DecoPlayer 样式，视觉沿用 prototype/player.html。
- * 主色统一用 --dp-accent，需要换色只改这一处（或在外层覆盖）。 */
+/* DecoPlayer 样式，视觉与全站设计 Token 对齐：
+ * 进度条与焦点环使用 --dp-accent（对齐 --accent），主按钮与选中态使用 --dp-action / --dp-action-ink。 */
 
 .dp-stage {
-  --dp-accent: #f5b53d;
-  --dp-accent-ink: #1a1306;
+  --dp-accent: var(--accent, #7dd3fc);
+  --dp-action: var(--action, #f4f6fa);
+  --dp-action-ink: var(--action-ink, #0b0c0f);
   --dp-surface: #141416;
   --dp-surface-2: #1d1d20;
   --dp-line: rgb(255 255 255 / 0.08);
@@ -271,7 +272,7 @@
   opacity: 0.55;
 }
 .dp-btn.dp-active {
-  color: var(--dp-accent);
+  color: var(--dp-action);
 }
 .dp-time {
   font-size: 13px;
@@ -440,7 +441,8 @@
   background: rgb(255 255 255 / 0.08);
 }
 .dp-opt[aria-checked='true'] {
-  color: var(--dp-accent);
+  background: rgb(255 255 255 / 0.12);
+  color: var(--dp-action);
   font-weight: 600;
 }
 .dp-opt-value {
@@ -477,8 +479,8 @@
   color: var(--dp-muted);
 }
 .dp-opt-chip[aria-pressed='true'] {
-  background: var(--dp-accent);
-  color: var(--dp-accent-ink);
+  background: var(--dp-action);
+  color: var(--dp-action-ink);
   font-weight: 600;
 }
 
@@ -532,8 +534,8 @@
   border-color: var(--dp-line);
 }
 .dp-ep[aria-current='true'] {
-  background: var(--dp-accent);
-  color: var(--dp-accent-ink);
+  background: var(--dp-action);
+  color: var(--dp-action-ink);
   font-weight: 600;
 }
 
@@ -672,7 +674,7 @@
 }
 .dp-chip:hover {
   background: rgb(0 0 0 / 0.85);
-  border-color: var(--dp-accent);
+  border-color: var(--dp-action);
 }
 
 .dp-next-card {
@@ -705,8 +707,9 @@
   font-size: 13px;
 }
 .dp-actions .dp-go {
-  background: var(--dp-accent);
-  color: var(--dp-accent-ink);
+  border-radius: 999px;
+  background: var(--dp-action);
+  color: var(--dp-action-ink);
   font-weight: 600;
 }
 
@@ -725,7 +728,7 @@
   animation: dp-pop 0.2s var(--dp-ease);
 }
 .dp-toast button {
-  color: var(--dp-accent);
+  color: var(--dp-action);
   font-weight: 600;
   padding: 4px 8px;
 }
@@ -771,9 +774,9 @@
 }
 .dp-err button {
   padding: 9px 18px;
-  border-radius: 10px;
-  background: var(--dp-accent);
-  color: var(--dp-accent-ink);
+  border-radius: 999px;
+  background: var(--dp-action);
+  color: var(--dp-action-ink);
   font-weight: 600;
 }
 
