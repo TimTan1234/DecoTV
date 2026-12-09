@@ -2,6 +2,7 @@
 
 'use client';
 
+import { ChevronDown } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import {
   Suspense,
@@ -1154,69 +1155,81 @@ function DoubanPageClient() {
     return activePath;
   };
 
+  const [filtersExpanded, setFiltersExpanded] = useState(true);
+
   return (
     <PageLayout activePath={getActivePath()}>
-      <div className='px-4 sm:px-10 py-4 sm:py-8 overflow-visible'>
-        {/* 页面标题和选择器 */}
-        <div className='mb-6 sm:mb-8 space-y-4 sm:space-y-6'>
-          {/* 页面标题 */}
-          <div>
-            <h1 className='text-2xl sm:text-3xl font-bold text-gray-800 mb-1 sm:mb-2 dark:text-gray-200'>
-              {getPageTitle()}
-            </h1>
-            <p className='text-sm sm:text-base text-gray-600 dark:text-gray-400'>
-              {getPageDescription()}
-            </p>
+      <div className='mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-12 overflow-visible'>
+        {/* 轻玻璃筛选栏（三页统一） */}
+        <section className='mb-6 sm:mb-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
+          <div className='flex flex-wrap items-center justify-between gap-3'>
+            <div>
+              <h1 className='text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink-primary)]'>
+                {getPageTitle()}
+              </h1>
+              <p className='mt-0.5 text-xs sm:text-sm text-[var(--ink-secondary)]'>
+                {getPageDescription()}
+              </p>
+            </div>
+            <button
+              type='button'
+              onClick={() => setFiltersExpanded((prev) => !prev)}
+              aria-expanded={filtersExpanded}
+              className='inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+            >
+              <span>{filtersExpanded ? '收起筛选' : '展开筛选'}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                  filtersExpanded ? 'rotate-180' : ''
+                }`}
+                aria-hidden='true'
+              />
+            </button>
           </div>
 
-          {/* 选择器组件 */}
-          {type !== 'custom' ? (
-            <div className='bg-white/90 dark:bg-gray-900/90 rounded-2xl p-4 sm:p-6 border border-gray-200/40 dark:border-gray-700/40'>
-              <DoubanSelector
-                type={type as 'movie' | 'tv' | 'show' | 'anime'}
-                primarySelection={primarySelection}
-                secondarySelection={secondarySelection}
-                onPrimaryChange={handlePrimaryChange}
-                onSecondaryChange={handleSecondaryChange}
-                onMultiLevelChange={handleMultiLevelChange}
-                onWeekdayChange={handleWeekdayChange}
-                // 数据源相关 props
-                currentSource={currentSource}
-                // 【核心修复】使用 filteredSourceCategories state 而非 getFilteredCategories
-                // 这样确保渲染的分类与 handleSourceChange 处理的分类一致
-                sourceCategories={
-                  currentSource !== 'auto'
-                    ? filteredSourceCategories
-                    : getFilteredCategories(
-                        type as 'movie' | 'tv' | 'anime' | 'show',
-                      )
-                }
-                isLoadingCategories={isLoadingCategories}
-                onSourceCategoryChange={handleSourceCategoryChange}
-                selectedSourceCategory={selectedSourceCategory}
-                hideSourceSelector
-              />
-            </div>
-          ) : (
-            <div className='bg-white/90 dark:bg-gray-900/90 rounded-2xl p-4 sm:p-6 border border-gray-200/40 dark:border-gray-700/40'>
-              <DoubanCustomSelector
-                customCategories={customCategories}
-                primarySelection={primarySelection}
-                secondarySelection={secondarySelection}
-                onPrimaryChange={handlePrimaryChange}
-                onSecondaryChange={handleSecondaryChange}
-              />
+          {filtersExpanded && (
+            <div className='mt-4 border-t border-[var(--border-subtle)] pt-4'>
+              {type !== 'custom' ? (
+                <DoubanSelector
+                  type={type as 'movie' | 'tv' | 'show' | 'anime'}
+                  primarySelection={primarySelection}
+                  secondarySelection={secondarySelection}
+                  onPrimaryChange={handlePrimaryChange}
+                  onSecondaryChange={handleSecondaryChange}
+                  onMultiLevelChange={handleMultiLevelChange}
+                  onWeekdayChange={handleWeekdayChange}
+                  currentSource={currentSource}
+                  sourceCategories={
+                    currentSource !== 'auto'
+                      ? filteredSourceCategories
+                      : getFilteredCategories(
+                          type as 'movie' | 'tv' | 'anime' | 'show',
+                        )
+                  }
+                  isLoadingCategories={isLoadingCategories}
+                  onSourceCategoryChange={handleSourceCategoryChange}
+                  selectedSourceCategory={selectedSourceCategory}
+                  hideSourceSelector
+                />
+              ) : (
+                <DoubanCustomSelector
+                  customCategories={customCategories}
+                  primarySelection={primarySelection}
+                  secondarySelection={secondarySelection}
+                  onPrimaryChange={handlePrimaryChange}
+                  onSecondaryChange={handleSecondaryChange}
+                />
+              )}
             </div>
           )}
-        </div>
+        </section>
 
         {/* 内容展示区域 */}
-        <div className='max-w-[95%] mx-auto mt-8 overflow-visible'>
-          {/* 内容网格 - 使用 content-visibility 优化渲染性能 */}
+        <div className='overflow-visible'>
           {loading ||
           (isSourceMode && isLoadingSourceItems) ||
           !selectorsReady ? (
-            <div className='justify-start grid grid-cols-3 gap-x-2 gap-y-12 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8 sm:gap-y-20'>
+            <div className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'>
               {skeletonData.map((index) => (
                 <DoubanCardSkeleton key={index} />
               ))}
@@ -1233,7 +1246,7 @@ function DoubanPageClient() {
                 mode='auto'
                 virtualizationThreshold={36}
                 overscan={620}
-                className='justify-start grid grid-cols-3 gap-x-2 gap-y-12 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8 sm:gap-y-20'
+                className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'
                 itemClassName='w-full'
                 itemKey={(item) =>
                   `source-${item.id || item.title}-${item.year || ''}`
@@ -1258,14 +1271,18 @@ function DoubanPageClient() {
               {sourceCategoryError}
             </div>
           ) : isSourceMode && selectedSourceCategory ? (
-            <div className='text-center py-12 text-gray-500 dark:text-gray-400'>
+            <div className='py-12 text-center text-[var(--ink-secondary)]'>
               <p>该分类暂无内容</p>
-              <p className='text-sm mt-2'>请尝试切换其他分类</p>
+              <p className='mt-2 text-sm text-[var(--ink-muted)]'>
+                请尝试切换其他分类
+              </p>
             </div>
           ) : isSourceMode && !selectedSourceCategory ? (
-            <div className='text-center py-12 text-gray-500 dark:text-gray-400'>
+            <div className='py-12 text-center text-[var(--ink-secondary)]'>
               <p>请选择一个分类</p>
-              <p className='text-sm mt-2'>可在上方分类列表中进行选择</p>
+              <p className='mt-2 text-sm text-[var(--ink-muted)]'>
+                可在上方分类列表中进行选择
+              </p>
             </div>
           ) : doubanData.length > 0 ? (
             <VirtualizedVideoGrid
@@ -1273,7 +1290,7 @@ function DoubanPageClient() {
               mode='auto'
               virtualizationThreshold={36}
               overscan={620}
-              className='justify-start grid grid-cols-3 gap-x-2 gap-y-12 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8 sm:gap-y-20'
+              className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'
               itemClassName='w-full'
               itemKey={(item) =>
                 `douban-${item.id || item.title}-${item.year || ''}`
@@ -1292,7 +1309,9 @@ function DoubanPageClient() {
               )}
             />
           ) : (
-            <div className='text-center text-gray-500 py-8'>暂无相关内容</div>
+            <div className='py-8 text-center text-sm text-[var(--ink-muted)]'>
+              暂无相关内容
+            </div>
           )}
 
           {!loading && activeItemsCount > 0 && (
@@ -1306,12 +1325,12 @@ function DoubanPageClient() {
                 type='button'
                 onClick={handleLoadMore}
                 disabled={!activeHasMore || activeIsLoadingMore}
-                className='inline-flex min-w-40 items-center justify-center gap-2 rounded-xl border border-white/20 bg-slate-900/70 px-5 py-2.5 text-sm font-medium text-slate-100 shadow-[0_0_0_1px_rgba(148,163,184,0.14)_inset,0_10px_30px_-16px_rgba(16,185,129,0.65)] backdrop-blur-md transition hover:border-emerald-300/50 hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:border-slate-600/60 disabled:bg-slate-800/45 disabled:text-slate-400'
+                className='inline-flex min-w-40 items-center justify-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2.5 text-sm font-medium text-[var(--ink-primary)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-45'
               >
                 {activeIsLoadingMore ? (
                   <>
                     <span
-                      className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-400/50 border-t-emerald-300'
+                      className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)]'
                       aria-hidden='true'
                     />
                     加载中...
@@ -1325,7 +1344,7 @@ function DoubanPageClient() {
                 )}
               </button>
               {hasReachedDomLimit && (
-                <p className='text-xs text-slate-400'>
+                <p className='tabular-nums text-xs text-[var(--ink-muted)]'>
                   已限制最大渲染数量（{MAX_GRID_ITEMS}），请切换分类继续浏览。
                 </p>
               )}

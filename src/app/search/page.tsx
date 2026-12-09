@@ -1,7 +1,14 @@
 /* eslint-disable react-hooks/exhaustive-deps, @typescript-eslint/no-explicit-any,@typescript-eslint/no-non-null-assertion,no-empty,no-console */
 'use client';
 
-import { ChevronLeft, ChevronRight, ChevronUp, Search, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Search,
+  X,
+} from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import React, {
   Suspense,
@@ -108,19 +115,19 @@ function SearchResultPagination({
         type='button'
         disabled={currentPage <= 1}
         onClick={() => onPageChange(currentPage - 1)}
-        className='inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'
+        className='inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-sm text-[var(--ink-secondary)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40'
       >
         <ChevronLeft className='h-4 w-4' />
         上一页
       </button>
-      <span className='text-sm text-gray-500 dark:text-gray-400'>
+      <span className='tabular-nums text-sm text-[var(--ink-secondary)]'>
         第 {currentPage} / {totalPages} 页
       </span>
       <button
         type='button'
         disabled={currentPage >= totalPages}
         onClick={() => onPageChange(currentPage + 1)}
-        className='inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'
+        className='inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-sm text-[var(--ink-secondary)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40'
       >
         下一页
         <ChevronRight className='h-4 w-4' />
@@ -138,11 +145,11 @@ const SearchResultLoadMoreSentinel = React.forwardRef<
   return (
     <div
       ref={ref}
-      className='mt-8 flex min-h-12 items-center justify-center gap-2 text-sm text-gray-500 dark:text-gray-400'
+      className='mt-8 flex min-h-12 items-center justify-center gap-2 text-sm text-[var(--ink-secondary)]'
       aria-live='polite'
     >
       <span
-        className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-green-500'
+        className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)]'
         aria-hidden='true'
       />
       下滑加载更多
@@ -157,6 +164,8 @@ function SearchPageClient() {
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   // 返回顶部按钮显示状态
   const [showBackToTop, setShowBackToTop] = useState(false);
+  // 筛选栏折叠/展开状态（三页统一）
+  const [filtersExpanded, setFiltersExpanded] = useState(true);
 
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -1361,12 +1370,12 @@ function SearchPageClient() {
 
   return (
     <PageLayout activePath='/search'>
-      <div className='px-4 sm:px-10 py-4 sm:py-8 overflow-visible mb-10'>
+      <div className='mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-12 overflow-visible'>
         {/* 搜索框 */}
-        <div className='mb-8'>
+        <div className='mb-6 sm:mb-8'>
           <form onSubmit={handleSearch} className='max-w-2xl mx-auto'>
             <div className='relative'>
-              <Search className='absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-400 dark:text-gray-500' />
+              <Search className='pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]' />
               <input
                 id='searchInput'
                 type='text'
@@ -1375,7 +1384,7 @@ function SearchPageClient() {
                 onFocus={handleInputFocus}
                 placeholder='搜索电影、电视剧...'
                 autoComplete='off'
-                className='w-full h-12 rounded-lg bg-gray-50/80 py-3 pl-10 pr-12 text-sm text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-green-400 focus:bg-white border border-gray-200/50 shadow-sm dark:bg-gray-800 dark:text-gray-300 dark:placeholder-gray-500 dark:focus:bg-gray-700 dark:border-gray-700'
+                className='h-12 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-11 pr-11 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:bg-[var(--bg-elevated)]'
               />
 
               {/* 清除按钮 */}
@@ -1387,10 +1396,10 @@ function SearchPageClient() {
                     setShowSuggestions(false);
                     document.getElementById('searchInput')?.focus();
                   }}
-                  className='absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors dark:text-gray-500 dark:hover:text-gray-300'
+                  className='absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-[var(--ink-muted)] transition-colors hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
                   aria-label='清除搜索内容'
                 >
-                  <X className='h-5 w-5' />
+                  <X className='h-4 w-4' />
                 </button>
               )}
 
@@ -1401,11 +1410,9 @@ function SearchPageClient() {
                 onSelect={handleSuggestionSelect}
                 onClose={() => setShowSuggestions(false)}
                 onEnterKey={() => {
-                  // 当用户按回车键时，使用搜索框的实际内容进行搜索
                   const trimmed = searchQuery.trim().replace(/\s+/g, ' ');
                   if (!trimmed) return;
 
-                  // 回显搜索框
                   setSearchQuery(trimmed);
                   setIsLoading(true);
                   setHasSearchError(false);
@@ -1420,80 +1427,105 @@ function SearchPageClient() {
         </div>
 
         {/* 搜索结果或搜索历史 */}
-        <div className='max-w-[95%] mx-auto mt-12 overflow-visible'>
+        <div className='overflow-visible'>
           {showResults ? (
             <section ref={resultsSectionRef} className='mb-12'>
-              {/* 标题 */}
-              <div className='mb-4'>
-                <h2 className='text-xl font-bold text-gray-800 dark:text-gray-200'>
-                  搜索结果
-                  <span className='ml-2 text-sm font-normal text-gray-500 dark:text-gray-400'>
-                    {viewMode === 'agg'
-                      ? `当前展示 ${visibleDisplayedResultCount}/${displayedResultCount} 组 / 原始 ${searchResults.length} 条`
-                      : `当前展示 ${visibleDisplayedResultCount}/${displayedResultCount} 条 / 原始 ${searchResults.length} 条`}
-                  </span>
-                  <span className='ml-2 text-xs font-normal text-gray-400 dark:text-gray-500'>
-                    {resultLoadMode === 'pagination' ? '分页显示' : '触底加载'}
-                  </span>
-                  {totalSources > 0 && useFluidSearch && (
-                    <span className='ml-2 text-sm font-normal text-gray-500 dark:text-gray-400'>
-                      {completedSources}/{totalSources}
+              {/* 轻玻璃筛选栏（三页统一） */}
+              <div className='mb-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
+                <div className='flex flex-wrap items-center justify-between gap-3'>
+                  <div className='flex flex-wrap items-baseline gap-x-2.5 gap-y-1'>
+                    <h2 className='text-lg sm:text-xl font-semibold tracking-tight text-[var(--ink-primary)]'>
+                      搜索结果
+                    </h2>
+                    <span className='tabular-nums text-xs sm:text-sm text-[var(--ink-secondary)]'>
+                      {viewMode === 'agg'
+                        ? `${visibleDisplayedResultCount}/${displayedResultCount} 组 · 原始 ${searchResults.length} 条`
+                        : `${visibleDisplayedResultCount}/${displayedResultCount} 条 · 原始 ${searchResults.length} 条`}
                     </span>
-                  )}
-                  {isLoading && useFluidSearch && (
-                    <span className='ml-2 inline-block align-middle'>
-                      <span className='inline-block h-3 w-3 border-2 border-gray-300 border-t-green-500 rounded-full animate-spin'></span>
+                    <span className='text-xs text-[var(--ink-muted)]'>
+                      {resultLoadMode === 'pagination'
+                        ? '分页显示'
+                        : '触底加载'}
                     </span>
-                  )}
-                </h2>
-              </div>
-              {/* 筛选器 + 聚合开关 同行 */}
-              <div className='mb-8 flex items-center justify-between gap-3'>
-                <div className='flex-1 min-w-0'>
-                  {viewMode === 'agg' ? (
-                    <SearchResultFilter
-                      categories={filterOptions.categoriesAgg}
-                      values={filterAgg}
-                      onChange={(v) => setFilterAgg(v as any)}
-                    />
-                  ) : (
-                    <SearchResultFilter
-                      categories={filterOptions.categoriesAll}
-                      values={filterAll}
-                      onChange={(v) => setFilterAll(v as any)}
-                    />
-                  )}
-                </div>
-                {/* 聚合开关 */}
-                <label className='flex items-center gap-2 cursor-pointer select-none shrink-0'>
-                  <span className='text-xs sm:text-sm text-gray-700 dark:text-gray-300'>
-                    聚合
-                  </span>
-                  <div className='relative'>
-                    <input
-                      type='checkbox'
-                      className='sr-only peer'
-                      checked={viewMode === 'agg'}
-                      onChange={() =>
-                        setViewMode(viewMode === 'agg' ? 'all' : 'agg')
-                      }
-                    />
-                    <div className='w-9 h-5 bg-gray-300 rounded-full peer-checked:bg-green-500 transition-colors dark:bg-gray-600'></div>
-                    <div className='absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4'></div>
+                    {totalSources > 0 && useFluidSearch && (
+                      <span className='tabular-nums text-xs text-[var(--ink-secondary)]'>
+                        {completedSources}/{totalSources}
+                      </span>
+                    )}
+                    {isLoading && useFluidSearch && (
+                      <span
+                        className='inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)] align-middle'
+                        aria-hidden='true'
+                      />
+                    )}
                   </div>
-                </label>
+
+                  <div className='flex items-center gap-3'>
+                    {/* 聚合开关 */}
+                    <label className='flex cursor-pointer select-none items-center gap-2 shrink-0'>
+                      <span className='text-xs sm:text-sm text-[var(--ink-secondary)]'>
+                        聚合
+                      </span>
+                      <div className='relative'>
+                        <input
+                          type='checkbox'
+                          className='sr-only peer'
+                          checked={viewMode === 'agg'}
+                          onChange={() =>
+                            setViewMode(viewMode === 'agg' ? 'all' : 'agg')
+                          }
+                        />
+                        <div className='h-5 w-9 rounded-full bg-white/15 transition-colors peer-checked:bg-[var(--action)]' />
+                        <div className='absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-[var(--ink-primary)] transition-transform peer-checked:translate-x-4 peer-checked:bg-[var(--action-ink)]' />
+                      </div>
+                    </label>
+
+                    <button
+                      type='button'
+                      onClick={() => setFiltersExpanded((prev) => !prev)}
+                      aria-expanded={filtersExpanded}
+                      className='inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                    >
+                      <span>{filtersExpanded ? '收起筛选' : '展开筛选'}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                          filtersExpanded ? 'rotate-180' : ''
+                        }`}
+                        aria-hidden='true'
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {filtersExpanded && (
+                  <div className='mt-4 border-t border-[var(--border-subtle)] pt-3.5'>
+                    {viewMode === 'agg' ? (
+                      <SearchResultFilter
+                        categories={filterOptions.categoriesAgg}
+                        values={filterAgg}
+                        onChange={(v) => setFilterAgg(v as any)}
+                      />
+                    ) : (
+                      <SearchResultFilter
+                        categories={filterOptions.categoriesAll}
+                        values={filterAll}
+                        onChange={(v) => setFilterAll(v as any)}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
               {searchResults.length === 0 ? (
                 isLoading ? (
-                  <div className='flex justify-center items-center h-40'>
-                    <div className='animate-spin rounded-full h-8 w-8 border-b-2 border-green-500'></div>
+                  <div className='flex h-40 items-center justify-center'>
+                    <div className='h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)]' />
                   </div>
                 ) : hasSearchError ? (
-                  <div className='text-center text-rose-500 py-8 dark:text-rose-300'>
+                  <div className='py-8 text-center text-sm text-rose-300'>
                     加载失败，请重试
                   </div>
                 ) : (
-                  <div className='text-center text-gray-500 py-8 dark:text-gray-400'>
+                  <div className='py-8 text-center text-sm text-[var(--ink-muted)]'>
                     未找到相关结果
                   </div>
                 )
@@ -1509,7 +1541,7 @@ function SearchPageClient() {
                     console.error('Search results grid crashed:', error);
                   }}
                   fallback={
-                    <div className='rounded-xl border border-rose-200/70 bg-rose-50 px-4 py-8 text-center text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300'>
+                    <div className='rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-8 text-center text-sm text-rose-300'>
                       加载失败，请重试
                     </div>
                   }
@@ -1522,7 +1554,7 @@ function SearchPageClient() {
                           data={visibleAggResults}
                           virtualizationThreshold={240}
                           overscan={640}
-                          className='justify-start grid grid-cols-3 gap-x-2 gap-y-14 sm:gap-y-20 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] sm:gap-x-8'
+                          className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'
                           itemKey={([mapKey]) => `agg-${mapKey}`}
                           renderItem={([mapKey, group]) => {
                             const safeGroup =
@@ -1580,7 +1612,7 @@ function SearchPageClient() {
                         )}
                       </>
                     ) : (
-                      <div className='text-center text-rose-500 py-8 dark:text-rose-300'>
+                      <div className='py-8 text-center text-sm text-rose-300'>
                         加载失败，请重试
                       </div>
                     )
@@ -1591,7 +1623,7 @@ function SearchPageClient() {
                         data={visibleAllResults}
                         virtualizationThreshold={240}
                         overscan={640}
-                        className='justify-start grid grid-cols-3 gap-x-2 gap-y-14 sm:gap-y-20 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] sm:gap-x-8'
+                        className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'
                         itemKey={(item) => `all-${item.source}-${item.id}`}
                         renderItem={(item) => (
                           <VideoCard
@@ -1629,7 +1661,7 @@ function SearchPageClient() {
                       )}
                     </>
                   ) : (
-                    <div className='text-center text-rose-500 py-8 dark:text-rose-300'>
+                    <div className='py-8 text-center text-sm text-rose-300'>
                       加载失败，请重试
                     </div>
                   )}
@@ -1638,11 +1670,11 @@ function SearchPageClient() {
               {/* 扩大搜索：用候选源再搜一轮 */}
               {expandState === 'running' ? (
                 <div
-                  className='mt-8 flex items-center justify-center gap-2 text-sm text-gray-500 dark:text-gray-400'
+                  className='mt-8 flex items-center justify-center gap-2 text-sm text-[var(--ink-secondary)]'
                   aria-live='polite'
                 >
                   <span
-                    className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-green-500'
+                    className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)]'
                     aria-hidden='true'
                   />
                   {expandSources > 0
@@ -1657,7 +1689,7 @@ function SearchPageClient() {
                     <button
                       type='button'
                       onClick={() => expandSearchRef.current?.()}
-                      className='inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-4 text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'
+                      className='inline-flex h-9 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 text-sm font-medium text-[var(--ink-primary)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08]'
                     >
                       搜索更多源
                     </button>
@@ -1667,45 +1699,47 @@ function SearchPageClient() {
             </section>
           ) : searchHistory.length > 0 ? (
             // 搜索历史
-            <section className='mb-12'>
-              <h2 className='mb-4 text-xl font-bold text-gray-800 text-left dark:text-gray-200'>
-                搜索历史
-                {searchHistory.length > 0 && (
-                  <button
-                    onClick={() => {
-                      clearSearchHistory(); // 事件监听会自动更新界面
-                    }}
-                    className='ml-3 text-sm text-gray-500 hover:text-red-500 transition-colors dark:text-gray-400 dark:hover:text-red-500'
-                  >
-                    清空
-                  </button>
-                )}
-              </h2>
+            <section className='mb-12 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
+              <div className='mb-4 flex items-center justify-between'>
+                <h2 className='text-base sm:text-lg font-semibold text-[var(--ink-primary)]'>
+                  搜索历史
+                </h2>
+                <button
+                  type='button'
+                  onClick={() => {
+                    clearSearchHistory();
+                  }}
+                  className='text-xs sm:text-sm text-[var(--ink-muted)] transition-colors hover:text-red-300'
+                >
+                  清空
+                </button>
+              </div>
               <div className='flex flex-wrap gap-2'>
                 {searchHistory.map((item) => (
-                  <div key={item} className='relative group'>
+                  <div key={item} className='group relative'>
                     <button
+                      type='button'
                       onClick={() => {
                         setSearchQuery(item);
                         router.push(
                           `/search?q=${encodeURIComponent(item.trim())}`,
                         );
                       }}
-                      className='px-4 py-2 bg-gray-500/10 hover:bg-gray-300 rounded-full text-sm text-gray-700 transition-colors duration-200 dark:bg-gray-700/50 dark:hover:bg-gray-600 dark:text-gray-300'
+                      className='rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3.5 py-1.5 text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
                     >
                       {item}
                     </button>
-                    {/* 删除按钮 */}
                     <button
+                      type='button'
                       aria-label='删除搜索历史'
                       onClick={(e) => {
                         e.stopPropagation();
                         e.preventDefault();
-                        deleteSearchHistory(item); // 事件监听会自动更新界面
+                        deleteSearchHistory(item);
                       }}
-                      className='absolute -top-1 -right-1 w-4 h-4 opacity-0 group-hover:opacity-100 bg-gray-400 hover:bg-red-500 text-white rounded-full flex items-center justify-center text-[10px] transition-colors'
+                      className='absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100 focus-visible:opacity-100'
                     >
-                      <X className='w-3 h-3' />
+                      <X className='h-2.5 w-2.5' />
                     </button>
                   </div>
                 ))}
@@ -1717,15 +1751,16 @@ function SearchPageClient() {
 
       {/* 返回顶部悬浮按钮 */}
       <button
+        type='button'
         onClick={scrollToTop}
-        className={`fixed bottom-20 md:bottom-6 right-6 z-500 w-12 h-12 bg-green-500/95 hover:bg-green-500 text-white rounded-full shadow-lg transition-all duration-300 ease-in-out flex items-center justify-center group ${
+        className={`fixed bottom-20 md:bottom-6 right-6 z-500 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-[0_12px_28px_rgba(0,0,0,0.5)] backdrop-blur-md transition-all duration-200 hover:border-[var(--border-strong)] hover:bg-[var(--action)] hover:text-[var(--action-ink)] ${
           showBackToTop
             ? 'opacity-100 translate-y-0 pointer-events-auto'
             : 'opacity-0 translate-y-4 pointer-events-none'
         }`}
         aria-label='返回顶部'
       >
-        <ChevronUp className='w-6 h-6 transition-transform group-hover:scale-110' />
+        <ChevronUp className='h-5 w-5' />
       </button>
     </PageLayout>
   );

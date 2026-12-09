@@ -8,12 +8,13 @@ import {
   Database,
   Grid3X3,
   Loader2,
-  X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 
 import { ApiSite } from '@/lib/config';
+import { useModalVariant } from '@/hooks/useModalVariant';
+
+import { Modal } from '@/components/ui/Modal';
 
 import MultiLevelSelector from './MultiLevelSelector';
 import WeekdaySelector from './WeekdaySelector';
@@ -406,12 +407,12 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
     return (
       <div
         ref={containerRef}
-        className='relative inline-flex bg-gray-200/60 rounded-full p-0.5 sm:p-1 dark:bg-gray-700/60 backdrop-blur-sm'
+        className='relative inline-flex rounded-full border border-[var(--border-subtle)] bg-white/[0.04] p-0.5 sm:p-1 backdrop-blur-sm'
       >
-        {/* 滑动的白色背景指示器 */}
+        {/* 滑动的白色药丸背景指示器 */}
         {indicatorStyle.width > 0 && (
           <div
-            className='absolute top-0.5 bottom-0.5 sm:top-1 sm:bottom-1 bg-white dark:bg-gray-500 rounded-full shadow-sm transition-all duration-300 ease-out'
+            className='absolute top-0.5 bottom-0.5 sm:top-1 sm:bottom-1 rounded-full bg-[var(--action)] shadow-sm transition-all duration-300 ease-out'
             style={{
               left: `${indicatorStyle.left}px`,
               width: `${indicatorStyle.width}px`,
@@ -424,14 +425,15 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
           return (
             <button
               key={option.value}
+              type='button'
               ref={(el) => {
                 buttonRefs.current[index] = el;
               }}
               onClick={() => onChange(option.value)}
-              className={`relative z-10 px-2 py-1 sm:px-4 sm:py-2 text-xs sm:text-sm font-medium rounded-full transition-all duration-200 whitespace-nowrap ${
+              className={`relative z-10 px-2.5 py-1 sm:px-4 sm:py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors whitespace-nowrap ${
                 isActive
-                  ? 'text-gray-900 dark:text-gray-100 cursor-default'
-                  : 'text-gray-700 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100 cursor-pointer'
+                  ? 'text-[var(--action-ink)] font-semibold cursor-default'
+                  : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)] cursor-pointer'
               }`}
             >
               {option.label}
@@ -451,6 +453,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
   // ============================================
   // 数据源选择器状态和逻辑 (单行横滑 + 模态框)
   // ============================================
+  const modalVariant = useModalVariant();
   const [isSourceModalOpen, setIsSourceModalOpen] = useState(false);
   const [showLeftArrow, setShowLeftArrow] = useState(false);
   const [showRightArrow, setShowRightArrow] = useState(false);
@@ -577,18 +580,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
     };
   }, [currentSource, scrollToActiveSource]);
 
-  // 关闭模态框时阻止背景滚动
-  useEffect(() => {
-    if (isSourceModalOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isSourceModalOpen]);
-
   // 处理模态框内的数据源选择
   const handleSourceSelect = (value: string) => {
     onSourceChange?.(value);
@@ -603,16 +594,16 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
 
     return (
       <div className='flex flex-col gap-2 mb-4'>
-        <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 flex items-center gap-1'>
+        <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] flex items-center gap-1'>
           <Database className='w-3.5 h-3.5' />
           数据源
-          <span className='text-xs text-gray-400 dark:text-gray-500 ml-1'>
+          <span className='tabular-nums text-xs text-[var(--ink-muted)] ml-1'>
             ({sourceOptions.length})
           </span>
         </span>
 
         {isLoadingSources ? (
-          <div className='flex items-center gap-2 px-3 py-2 text-sm text-gray-500'>
+          <div className='flex items-center gap-2 px-3 py-2 text-sm text-[var(--ink-secondary)]'>
             <Loader2 className='w-4 h-4 animate-spin' />
             <span>加载中...</span>
           </div>
@@ -620,127 +611,78 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
           <div className='flex items-center gap-2'>
             {/* 左侧固定按钮 - "全部源" */}
             <button
+              type='button'
               onClick={() => setIsSourceModalOpen(true)}
               className={cn(
-                'shrink-0 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg text-xs sm:text-sm font-medium',
-                'transition-all duration-200 border-2',
-                'border-blue-500 dark:border-blue-400 bg-white dark:bg-gray-800',
-                'text-blue-600 dark:text-blue-400',
-                'hover:bg-blue-50 dark:hover:bg-blue-900/20',
+                'shrink-0 px-3 py-1.5 sm:px-3.5 rounded-full text-xs sm:text-sm font-medium',
+                'transition-colors border border-[var(--border-subtle)] bg-white/[0.06]',
+                'text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-white/[0.1]',
                 'flex items-center gap-1.5',
               )}
               title='查看全部数据源'
             >
               <Grid3X3 className='w-3.5 h-3.5' />
               <span className='hidden sm:inline'>全部源</span>
-              <span className='text-xs opacity-75'>
+              <span className='tabular-nums text-xs text-[var(--ink-secondary)]'>
                 ({sourceOptions.length})
               </span>
             </button>
 
             {/* 右侧滚动区域 */}
             <div className='relative flex-1 min-w-0'>
-              {/* 左侧箭头按钮 - 仅 PC 端显示，z-30 确保在遮罩之上 */}
               <button
+                type='button'
                 onClick={scrollSourceLeft}
                 disabled={!showLeftArrow}
                 className={cn(
                   'hidden lg:flex absolute left-0 top-1/2 -translate-y-1/2 z-30',
-                  'w-8 h-8 items-center justify-center',
-                  'rounded-full backdrop-blur-md',
-                  'bg-black/50 dark:bg-black/70',
-                  'text-white shadow-lg',
-                  'transition-all duration-200 ease-out',
-                  'hover:bg-blue-500 hover:scale-110',
-                  'active:scale-95',
+                  'w-8 h-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] backdrop-blur-md',
+                  'text-[var(--ink-primary)] shadow-lg transition-all duration-200 hover:border-[var(--border-strong)]',
                   showLeftArrow
                     ? 'opacity-100'
                     : 'opacity-0 pointer-events-none -translate-x-2',
                 )}
                 aria-label='向左滚动'
               >
-                <ChevronLeft className='w-5 h-5' />
+                <ChevronLeft className='w-4 h-4' />
               </button>
 
-              {/* 右侧箭头按钮 - 仅 PC 端显示，z-30 确保在遮罩之上 */}
               <button
+                type='button'
                 onClick={scrollSourceRight}
                 disabled={!showRightArrow}
                 className={cn(
                   'hidden lg:flex absolute right-0 top-1/2 -translate-y-1/2 z-30',
-                  'w-8 h-8 items-center justify-center',
-                  'rounded-full backdrop-blur-md',
-                  'bg-black/50 dark:bg-black/70',
-                  'text-white shadow-lg',
-                  'transition-all duration-200 ease-out',
-                  'hover:bg-blue-500 hover:scale-110',
-                  'active:scale-95',
+                  'w-8 h-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] backdrop-blur-md',
+                  'text-[var(--ink-primary)] shadow-lg transition-all duration-200 hover:border-[var(--border-strong)]',
                   showRightArrow
                     ? 'opacity-100'
                     : 'opacity-0 pointer-events-none translate-x-2',
                 )}
                 aria-label='向右滚动'
               >
-                <ChevronRight className='w-5 h-5' />
+                <ChevronRight className='w-4 h-4' />
               </button>
 
-              {/* 左侧渐变遮罩 */}
-              <div
-                className={cn(
-                  'hidden lg:block absolute left-0 top-0 bottom-0 w-8 z-10',
-                  'bg-linear-to-r from-white dark:from-gray-900 to-transparent',
-                  'pointer-events-none transition-opacity duration-300',
-                  showLeftArrow ? 'opacity-100' : 'opacity-0',
-                )}
-              />
-
-              {/* 右侧渐变遮罩 */}
-              <div
-                className={cn(
-                  'hidden lg:block absolute right-0 top-0 bottom-0 w-8 z-10',
-                  'bg-linear-to-l from-white dark:from-gray-900 to-transparent',
-                  'pointer-events-none transition-opacity duration-300',
-                  showRightArrow ? 'opacity-100' : 'opacity-0',
-                )}
-              />
-
-              {/* 横向滚动的数据源列表 */}
               <div
                 ref={sourceScrollRef}
-                className={cn(
-                  'flex gap-1.5 sm:gap-2 overflow-x-auto py-1',
-                  'lg:px-8', // PC 端留出箭头按钮空间
-                  'touch-pan-x', // 移动端触摸滚动优化
-                  // 注意：不使用 scroll-smooth，让原生惯性滚动更丝滑
-                  // 不使用 snap-x snap-mandatory，避免回弹问题
-                )}
-                style={{
-                  scrollbarWidth: 'none',
-                  msOverflowStyle: 'none',
-                  WebkitOverflowScrolling: 'touch',
-                }}
+                className='flex gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-1 lg:px-8 touch-pan-x'
               >
-                <style jsx>{`
-                  div::-webkit-scrollbar {
-                    display: none;
-                  }
-                `}</style>
-
                 {sourceOptions.map((option, index) => {
                   const isActive = currentSource === option.value;
                   return (
                     <button
                       key={option.value}
+                      type='button'
                       ref={(el) => {
                         sourceButtonRefs.current[index] = el;
                       }}
                       onClick={() => onSourceChange?.(option.value)}
                       className={cn(
-                        'shrink-0 px-2 py-1 sm:px-3 sm:py-1.5 text-xs sm:text-sm font-medium rounded-lg',
-                        'transition-all duration-200 whitespace-nowrap',
+                        'shrink-0 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors whitespace-nowrap',
                         isActive
-                          ? 'bg-blue-500 text-white shadow-md shadow-blue-500/30 scale-105'
-                          : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 hover:scale-102',
+                          ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                          : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]',
                       )}
                     >
                       {option.label}
@@ -755,118 +697,45 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
     );
   };
 
-  // 渲染数据源模态框
-  const renderSourceModal = () => {
-    if (!isSourceModalOpen) return null;
-
-    const modalContent = (
-      <>
-        {/* 遮罩层 */}
-        <div
-          className='fixed inset-0 bg-black/60 backdrop-blur-sm z-50'
-          onClick={() => setIsSourceModalOpen(false)}
-        />
-
-        {/* PC 端：居中模态框 | 移动端：底部抽屉 */}
-        <div
-          className={cn(
-            'fixed z-50',
-            // 移动端：底部抽屉样式
-            'inset-x-0 bottom-0 max-h-[85vh]',
-            'rounded-t-3xl',
-            // PC 端：居中模态框样式
-            'lg:inset-auto lg:top-1/2 lg:left-1/2 lg:-translate-x-1/2 lg:-translate-y-1/2',
-            'lg:max-w-4xl lg:w-[90vw] lg:max-h-[80vh]',
-            'lg:rounded-2xl',
-            // 通用样式
-            'bg-white dark:bg-gray-900',
-            'border-t lg:border border-gray-200 dark:border-gray-700',
-            'shadow-2xl',
-            'flex flex-col',
-            'animate-in fade-in duration-200',
-            'slide-in-from-bottom lg:slide-in-from-bottom-0 lg:zoom-in-95',
-          )}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* 移动端拖拽指示条 */}
-          <div className='lg:hidden flex justify-center pt-3 pb-2'>
-            <div className='w-10 h-1 bg-gray-300 dark:bg-gray-600 rounded-full' />
-          </div>
-
-          {/* 头部 */}
-          <div className='flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700'>
-            <div className='flex items-center gap-2'>
-              <Database className='w-5 h-5 text-blue-500' />
-              <h2 className='text-lg sm:text-xl font-bold text-gray-900 dark:text-gray-100'>
-                选择数据源
-              </h2>
-              <span className='text-sm text-gray-500 dark:text-gray-400'>
-                ({sourceOptions.length} 个)
-              </span>
-            </div>
-            <button
-              onClick={() => setIsSourceModalOpen(false)}
-              className={cn(
-                'p-2 rounded-full',
-                'text-gray-500 dark:text-gray-400',
-                'hover:bg-gray-100 dark:hover:bg-gray-800',
-                'transition-colors duration-200',
-              )}
-              aria-label='关闭'
-            >
-              <X className='w-5 h-5' />
-            </button>
-          </div>
-
-          {/* 主体 - Grid 布局 */}
-          <div className='flex-1 overflow-y-auto p-4 sm:p-6'>
-            <div className='grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3'>
-              {sourceOptions.map((option) => {
-                const isActive = currentSource === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    onClick={() => handleSourceSelect(option.value)}
-                    className={cn(
-                      'px-3 py-2.5 sm:px-4 sm:py-3 text-sm sm:text-base font-medium rounded-xl',
-                      'transition-all duration-200',
-                      'focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2',
-                      isActive
-                        ? 'bg-blue-500 text-white shadow-lg shadow-blue-500/30 scale-105 ring-2 ring-blue-400'
-                        : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 hover:scale-102 active:scale-98',
-                    )}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 底部操作区 - 移动端 */}
-          <div className='lg:hidden px-4 py-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50'>
-            <button
-              onClick={() => setIsSourceModalOpen(false)}
-              className={cn(
-                'w-full py-3 rounded-xl text-base font-medium',
-                'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300',
-                'hover:bg-gray-300 dark:hover:bg-gray-600',
-                'transition-colors duration-200',
-              )}
-            >
-              关闭
-            </button>
-          </div>
+  // 渲染数据源模态框（统一使用 ui/Modal：桌面 center，移动端 sheet）
+  const renderSourceModal = () => (
+    <Modal
+      open={isSourceModalOpen}
+      onClose={() => setIsSourceModalOpen(false)}
+      variant={modalVariant}
+      title={
+        <div className='flex items-center gap-2'>
+          <Database className='h-4 w-4 text-[var(--ink-secondary)]' />
+          <span>选择数据源</span>
+          <span className='tabular-nums text-xs font-normal text-[var(--ink-muted)]'>
+            ({sourceOptions.length} 个)
+          </span>
         </div>
-      </>
-    );
-
-    // 使用 Portal 渲染到 body，确保 z-index 正确
-    if (typeof window !== 'undefined') {
-      return createPortal(modalContent, document.body);
-    }
-    return null;
-  };
+      }
+      className='md:w-[min(48rem,calc(100vw-2rem))]'
+    >
+      <div className='grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2'>
+        {sourceOptions.map((option) => {
+          const isActive = currentSource === option.value;
+          return (
+            <button
+              key={option.value}
+              type='button'
+              onClick={() => handleSourceSelect(option.value)}
+              className={cn(
+                'px-3 py-2 text-xs sm:text-sm font-medium rounded-full transition-colors truncate',
+                isActive
+                  ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                  : 'border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]',
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </Modal>
+  );
 
   // 渲染源分类选择器（当选择了特定数据源时显示）
   const renderSourceCategorySelector = () => {
@@ -875,15 +744,14 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
     }
 
     if (sourceCategories.length === 0) {
-      // 显示空状态提示而不是直接返回 null
       return (
         <div className='flex flex-col gap-2'>
           <div className='flex items-center justify-between'>
-            <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400'>
+            <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)]'>
               {sources.find((s) => s.key === currentSource)?.name || '源'} 分类
             </span>
           </div>
-          <div className='text-sm text-gray-500 dark:text-gray-400 py-2'>
+          <div className='text-sm text-[var(--ink-muted)] py-2'>
             {isLoadingCategories
               ? '加载中...'
               : '该源暂无分类数据（可能受跨域限制）'}
@@ -895,23 +763,22 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
     return (
       <div className='flex flex-col gap-2 mb-4'>
         <div className='flex items-center justify-between'>
-          <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400'>
+          <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)]'>
             {sources.find((s) => s.key === currentSource)?.name || '源'} 分类
           </span>
-          <span className='text-xs text-gray-400 dark:text-gray-500'>
+          <span className='tabular-nums text-xs text-[var(--ink-muted)]'>
             {sourceCategories.length} 个分类
           </span>
         </div>
-        {/* 多行换行容器 */}
         {isLoadingCategories ? (
-          <div className='flex items-center gap-2 px-3 py-2 text-sm text-gray-500'>
+          <div className='flex items-center gap-2 px-3 py-2 text-sm text-[var(--ink-secondary)]'>
             <Loader2 className='w-4 h-4 animate-spin' />
             <span>加载分类...</span>
           </div>
         ) : (
           <div
             ref={sourceCategoryContainerRef}
-            className='flex flex-wrap gap-1.5 sm:gap-2 p-1 bg-gray-100/50 dark:bg-gray-800/50 rounded-xl'
+            className='flex flex-wrap gap-1.5 sm:gap-2'
           >
             {sourceCategories.map((category, index) => {
               const isActive =
@@ -919,14 +786,15 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
               return (
                 <button
                   key={category.type_id}
+                  type='button'
                   ref={(el) => {
                     sourceCategoryButtonRefs.current[index] = el;
                   }}
                   onClick={() => onSourceCategoryChange?.(category)}
-                  className={`px-2 py-1 sm:px-3 sm:py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-all duration-200 ${
+                  className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors ${
                     isActive
-                      ? 'bg-blue-500 text-white shadow-sm'
-                      : 'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-600 border border-gray-200 dark:border-gray-600'
+                      ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                      : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   {category.type_name}
@@ -961,7 +829,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
           <div className='space-y-3 sm:space-y-4'>
             {/* 一级选择器 */}
             <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-              <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+              <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                 分类
               </span>
               <div className='overflow-x-auto'>
@@ -977,7 +845,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             {/* 二级选择器 - 只在非"全部"时显示 */}
             {primarySelection !== '全部' ? (
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   地区
                 </span>
                 <div className='overflow-x-auto'>
@@ -992,7 +860,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             ) : (
               /* 多级选择器 - 只在选中"全部"时显示 */
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   筛选
                 </span>
                 <div className='overflow-x-auto'>
@@ -1012,7 +880,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
           <div className='space-y-3 sm:space-y-4'>
             {/* 一级选择器 */}
             <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-              <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+              <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                 分类
               </span>
               <div className='overflow-x-auto'>
@@ -1028,7 +896,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             {/* 二级选择器 - 只在选中"最近热门"时显示，选中"全部"时显示多级选择器 */}
             {(primarySelection || tvPrimaryOptions[1].value) === '最近热门' ? (
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   类型
                 </span>
                 <div className='overflow-x-auto'>
@@ -1043,7 +911,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             ) : (primarySelection || tvPrimaryOptions[1].value) === '全部' ? (
               /* 多级选择器 - 只在选中"全部"时显示 */
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   筛选
                 </span>
                 <div className='overflow-x-auto'>
@@ -1062,7 +930,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
         {useDoubanCategories && type === 'anime' && (
           <div className='space-y-3 sm:space-y-4'>
             <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-              <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+              <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                 分类
               </span>
               <div className='overflow-x-auto'>
@@ -1080,7 +948,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             '每日放送' ? (
               // 每日放送分类下显示星期选择器
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   星期
                 </span>
                 <div className='overflow-x-auto'>
@@ -1090,7 +958,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             ) : (
               // 其他分类下显示原有的筛选功能
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   筛选
                 </span>
                 <div className='overflow-x-auto'>
@@ -1119,7 +987,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
           <div className='space-y-3 sm:space-y-4'>
             {/* 一级选择器 */}
             <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-              <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+              <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                 分类
               </span>
               <div className='overflow-x-auto'>
@@ -1136,7 +1004,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             {(primarySelection || showPrimaryOptions[1].value) ===
             '最近热门' ? (
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   类型
                 </span>
                 <div className='overflow-x-auto'>
@@ -1151,7 +1019,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
             ) : (primarySelection || showPrimaryOptions[1].value) === '全部' ? (
               /* 多级选择器 - 只在选中"全部"时显示 */
               <div className='flex flex-col sm:flex-row sm:items-center gap-2'>
-                <span className='text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-400 min-w-12'>
+                <span className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)] min-w-12'>
                   筛选
                 </span>
                 <div className='overflow-x-auto'>

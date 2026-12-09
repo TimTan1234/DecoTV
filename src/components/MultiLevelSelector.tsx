@@ -1,7 +1,12 @@
 'use client';
 
+import { ChevronDown } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+
+import { useModalVariant } from '@/hooks/useModalVariant';
+
+import { Modal } from '@/components/ui/Modal';
 
 interface MultiLevelOption {
   label: string;
@@ -24,6 +29,8 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
   onChange,
   contentType = 'movie',
 }) => {
+  const modalVariant = useModalVariant();
+  const isMobileSheet = modalVariant === 'sheet';
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [dropdownPosition, setDropdownPosition] = useState<{
     x: number;
@@ -470,21 +477,30 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
     };
 
     const handleResize = () => {
-      if (activeCategory) {
+      if (activeCategory && !isMobileSheet) {
         calculateDropdownPosition(activeCategory);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && activeCategory && !isMobileSheet) {
+        setActiveCategory(null);
       }
     };
 
     window.addEventListener('scroll', handleScroll, { passive: true });
     window.addEventListener('resize', handleResize);
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('resize', handleResize);
+      document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [activeCategory]);
+  }, [activeCategory, isMobileSheet]);
 
-  // 点击外部关闭下拉框
+  // 点击外部关闭下拉框（仅桌面端浮层）
   useEffect(() => {
+    if (isMobileSheet) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (
         dropdownRef.current &&
@@ -499,90 +515,98 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
 
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [isMobileSheet]);
+
+  const activeCategoryMeta = categories.find(
+    (cat) => cat.key === activeCategory,
+  );
+
+  const renderOptionsGrid = (category: MultiLevelCategory) => (
+    <div className='grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 sm:gap-2'>
+      {category.options.map((option) => (
+        <button
+          key={option.value}
+          type='button'
+          onClick={() => handleOptionSelect(category.key, option.value)}
+          className={`px-3 py-2 text-xs sm:text-sm rounded-full transition-colors text-left truncate ${
+            isOptionSelected(category.key, option.value)
+              ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+              : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <>
       {/* 胶囊样式筛选栏 */}
-      <div className='relative inline-flex rounded-full p-0.5 sm:p-1 bg-transparent gap-1 sm:gap-2'>
-        {categories.map((category) => (
-          <div
-            key={category.key}
-            ref={(el) => {
-              categoryRefs.current[category.key] = el;
-            }}
-            className='relative'
-          >
-            <button
-              onClick={() => handleCategoryClick(category.key)}
-              className={`relative z-10 px-1.5 py-0.5 sm:px-2 sm:py-1 md:px-4 md:py-2 text-xs sm:text-sm font-medium rounded-full transition-all duration-200 whitespace-nowrap ${
-                activeCategory === category.key
-                  ? isDefaultValue(category.key)
-                    ? 'text-gray-900 dark:text-gray-100 cursor-default'
-                    : 'text-green-600 dark:text-green-400 cursor-default'
-                  : isDefaultValue(category.key)
-                    ? 'text-gray-700 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100 cursor-pointer'
-                    : 'text-green-600 hover:text-green-700 dark:text-green-400 dark:hover:text-green-300 cursor-pointer'
-              }`}
+      <div className='relative flex flex-wrap items-center gap-1.5 sm:gap-2'>
+        {categories.map((category) => {
+          const isOpen = activeCategory === category.key;
+          const isFiltered = !isDefaultValue(category.key);
+          return (
+            <div
+              key={category.key}
+              ref={(el) => {
+                categoryRefs.current[category.key] = el;
+              }}
+              className='relative'
             >
-              <span>{getDisplayText(category.key)}</span>
-              <svg
-                className={`inline-block w-2.5 h-2.5 sm:w-3 sm:h-3 ml-0.5 sm:ml-1 transition-transform duration-200 ${
-                  activeCategory === category.key ? 'rotate-180' : ''
+              <button
+                type='button'
+                onClick={() => handleCategoryClick(category.key)}
+                aria-expanded={isOpen}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                  isFiltered
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : isOpen
+                      ? 'bg-white/[0.1] text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
                 }`}
-                fill='none'
-                stroke='currentColor'
-                viewBox='0 0 24 24'
               >
-                <path
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                  strokeWidth={2}
-                  d='M19 9l-7 7-7-7'
+                <span>{getDisplayText(category.key)}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    isOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden='true'
                 />
-              </svg>
-            </button>
-          </div>
-        ))}
+              </button>
+            </div>
+          );
+        })}
       </div>
 
-      {/* 展开的筛选选项 - 悬浮显示 */}
-      {activeCategory &&
+      {/* 移动端：使用统一 ui/Modal 底部抽屉 */}
+      {isMobileSheet && activeCategoryMeta && (
+        <Modal
+          open={Boolean(activeCategoryMeta)}
+          onClose={() => setActiveCategory(null)}
+          variant='sheet'
+          title={`筛选 · ${activeCategoryMeta.label}`}
+        >
+          {renderOptionsGrid(activeCategoryMeta)}
+        </Modal>
+      )}
+
+      {/* 桌面端：贴触发按钮的小下拉浮层（window 滚动 / Esc / 点外部关闭） */}
+      {!isMobileSheet &&
+        activeCategoryMeta &&
         createPortal(
           <div
             ref={dropdownRef}
-            className='fixed z-[9999] bg-white/95 dark:bg-gray-800/95 rounded-xl border border-gray-200/50 dark:border-gray-700/50 backdrop-blur-sm'
+            className='fixed z-[9999] max-h-[50vh] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 sm:p-4 shadow-[0_20px_48px_rgba(0,0,0,0.55)] backdrop-blur-xl'
             style={{
               left: `${dropdownPosition.x}px`,
-              top: `${dropdownPosition.y}px`,
-              ...(window.innerWidth < 768
-                ? { width: `${dropdownPosition.width}px` } // 移动端使用固定宽度
-                : { minWidth: `${Math.max(dropdownPosition.width, 300)}px` }), // PC端使用最小宽度
+              top: `${dropdownPosition.y + 6}px`,
+              minWidth: `${Math.max(dropdownPosition.width, 300)}px`,
               maxWidth: '600px',
-              position: 'fixed',
             }}
           >
-            <div className='p-2 sm:p-4'>
-              <div className='grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1 sm:gap-2'>
-                {categories
-                  .find((cat) => cat.key === activeCategory)
-                  ?.options.map((option) => (
-                    <button
-                      key={option.value}
-                      onClick={() =>
-                        handleOptionSelect(activeCategory, option.value)
-                      }
-                      className={`px-2 py-1.5 sm:px-3 sm:py-2 text-xs sm:text-sm rounded-lg transition-all duration-200 text-left ${
-                        isOptionSelected(activeCategory, option.value)
-                          ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 border border-green-200 dark:border-green-700'
-                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100/80 dark:hover:bg-gray-700/80'
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-              </div>
-            </div>
+            {renderOptionsGrid(activeCategoryMeta)}
           </div>,
           document.body,
         )}

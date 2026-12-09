@@ -1,6 +1,6 @@
 'use client';
 
-import { CheckCircle2, Loader2, Search, Sparkles } from 'lucide-react';
+import { ChevronDown, Loader2, Search } from 'lucide-react';
 import {
   Suspense,
   useCallback,
@@ -19,18 +19,16 @@ import VideoCard from '@/components/VideoCard';
 import VirtualizedVideoGrid from '@/components/VirtualizedVideoGrid';
 
 const MAX_GRID_ITEMS = 540;
-const HERO_PANEL_CLASS =
-  'rounded-3xl border border-emerald-200/70 bg-linear-to-r from-white/95 via-emerald-50/80 to-teal-100/70 p-5 shadow-[0_10px_32px_-24px_rgba(16,185,129,0.45)] dark:border-emerald-400/20 dark:from-slate-900/92 dark:via-slate-900/86 dark:to-emerald-950/70 dark:shadow-[0_10px_32px_-24px_rgba(16,185,129,0.55)] sm:p-7';
-const SURFACE_PANEL_CLASS =
-  'rounded-2xl border border-slate-200/80 bg-white/85 p-4 shadow-[0_8px_28px_-24px_rgba(14,165,233,0.45)] dark:border-white/10 dark:bg-slate-900/88 dark:shadow-[0_8px_28px_-24px_rgba(14,165,233,0.55)] sm:p-5';
+const FILTER_PANEL_CLASS =
+  'rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md';
 const FILTER_BUTTON_BASE =
-  'rounded-xl border px-3 py-1.5 text-sm transition-all';
+  'rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors';
 const FILTER_BUTTON_ACTIVE =
-  'border-emerald-400/60 bg-emerald-100/85 text-emerald-700 shadow-sm dark:border-emerald-300/60 dark:bg-emerald-500/20 dark:text-emerald-200';
+  'bg-[var(--action)] text-[var(--action-ink)] font-semibold';
 const FILTER_BUTTON_IDLE =
-  'border-slate-200/90 bg-white/85 text-slate-700 hover:border-emerald-300/70 hover:bg-emerald-50/90 hover:text-emerald-700 dark:border-slate-600/70 dark:bg-slate-800/50 dark:text-slate-200 dark:hover:border-emerald-400/50 dark:hover:bg-slate-800/70 dark:hover:text-emerald-200';
+  'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]';
 const EMPTY_STATE_CLASS =
-  'rounded-xl border border-dashed border-slate-200/90 bg-slate-50/75 px-4 text-center text-sm text-slate-600 dark:border-slate-600/70 dark:bg-slate-800/35 dark:text-slate-300';
+  'rounded-2xl border border-dashed border-[var(--border-subtle)] bg-white/[0.02] px-4 text-center text-sm text-[var(--ink-secondary)]';
 
 function filterButtonClass(active: boolean): string {
   return `${FILTER_BUTTON_BASE} ${
@@ -59,6 +57,7 @@ function SourceBrowserPageClient() {
   } = useSourceFilter();
   const [keyword, setKeyword] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState('');
+  const [filtersExpanded, setFiltersExpanded] = useState(true);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const normalizedKeyword = keyword.trim().toLowerCase();
@@ -178,231 +177,239 @@ function SourceBrowserPageClient() {
 
   return (
     <PageLayout activePath='/source-browser'>
-      <div className='px-4 py-4 sm:px-10 sm:py-8'>
-        <div className='mx-auto w-full max-w-6xl space-y-6'>
-          <section className={HERO_PANEL_CLASS}>
-            <div className='flex flex-wrap items-start justify-between gap-4'>
+      <div className='mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-12'>
+        <div className='space-y-6'>
+          {/* 轻玻璃筛选栏（三页统一） */}
+          <section className={FILTER_PANEL_CLASS}>
+            <div className='flex flex-wrap items-center justify-between gap-3'>
               <div className='flex items-center gap-3'>
-                <div className='inline-flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-100/90 text-emerald-600 ring-1 ring-emerald-200/80 dark:bg-emerald-500/20 dark:text-emerald-300 dark:ring-emerald-300/40'>
-                  <SourceBrowserIcon className='h-6 w-6' />
+                <div className='inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] text-[var(--ink-primary)]'>
+                  <SourceBrowserIcon className='h-5 w-5' />
                 </div>
                 <div>
-                  <h1 className='text-2xl font-extrabold tracking-tight text-emerald-600 dark:text-emerald-300'>
-                    源浏览器
-                  </h1>
-                  <p className='text-sm text-slate-600 dark:text-slate-300/90'>
-                    统一浏览资源站分类内容，在当前页面快速切换来源与分类。
+                  <div className='flex items-center gap-2'>
+                    <h1 className='text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink-primary)]'>
+                      源浏览器
+                    </h1>
+                    <span className='tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-2.5 py-0.5 text-xs text-[var(--ink-secondary)]'>
+                      {sourceCount} 个源
+                    </span>
+                  </div>
+                  <p className='mt-0.5 text-xs sm:text-sm text-[var(--ink-secondary)]'>
+                    当前：{currentSourceName}
+                    {currentSource !== 'auto' && selectedCategory
+                      ? ` · ${selectedCategory.type_name}`
+                      : ''}
                   </p>
                 </div>
               </div>
-              <span className='inline-flex items-center rounded-full bg-emerald-100/80 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-200 dark:ring-emerald-300/30'>
-                {sourceCount} 个可用源
-              </span>
-            </div>
 
-            <div className='mt-4 grid gap-3 sm:grid-cols-2'>
-              <label className='relative'>
-                <Search className='pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 dark:text-slate-400' />
-                <input
-                  value={keyword}
-                  onChange={(event) => setKeyword(event.target.value)}
-                  placeholder='按源名称 / 标识筛选...'
-                  className='h-10 w-full rounded-xl border border-slate-200/90 bg-white/85 pl-9 pr-3 text-sm text-slate-900 outline-none shadow-sm transition-colors placeholder:text-slate-400 focus:border-emerald-400/70 dark:border-slate-600/60 dark:bg-slate-900/40 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-emerald-400/60'
-                />
-              </label>
-              <div className='flex items-center justify-between rounded-xl border border-slate-200/90 bg-white/75 px-4 text-sm text-slate-700 shadow-sm dark:border-slate-600/60 dark:bg-slate-900/40 dark:text-slate-200'>
-                <span className='inline-flex items-center gap-2 text-slate-600 dark:text-slate-300'>
-                  <Sparkles className='h-4 w-4 text-emerald-300' />
-                  当前生效
-                </span>
-                <span className='font-semibold text-emerald-700 dark:text-emerald-200'>
-                  {currentSourceName}
-                </span>
-              </div>
-            </div>
-          </section>
-
-          <section className={SURFACE_PANEL_CLASS}>
-            <div className='mb-3 flex items-center justify-between'>
-              <h2 className='text-sm font-semibold text-slate-800 dark:text-slate-200'>
-                选择资源站
-              </h2>
-              {isLoadingSources ? (
-                <span className='text-xs text-slate-500 dark:text-slate-400'>
-                  加载中...
-                </span>
-              ) : null}
-            </div>
-
-            <div className='flex flex-wrap gap-2'>
               <button
                 type='button'
-                onClick={() => setCurrentSource('auto')}
-                className={filterButtonClass(currentSource === 'auto')}
+                onClick={() => setFiltersExpanded((prev) => !prev)}
+                aria-expanded={filtersExpanded}
+                className='inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
               >
-                聚合
+                <span>{filtersExpanded ? '收起筛选' : '展开筛选'}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    filtersExpanded ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden='true'
+                />
               </button>
-
-              {filteredSources.map((source) => {
-                const active = currentSource === source.key;
-                return (
-                  <button
-                    key={source.key}
-                    type='button'
-                    onClick={() => setCurrentSource(source.key)}
-                    className={filterButtonClass(active)}
-                  >
-                    {source.name}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          <section className={SURFACE_PANEL_CLASS}>
-            <div className='flex flex-wrap items-center justify-between gap-3'>
-              <div>
-                <h3 className='text-sm font-semibold text-slate-800 dark:text-slate-200'>
-                  当前源分类浏览
-                </h3>
-                <p className='mt-1 text-xs text-slate-500 dark:text-slate-400'>
-                  自动读取当前源的分类，并在本页直接浏览，不跳转到其他页面。
-                </p>
-              </div>
-              {currentSource !== 'auto' && selectedCategory ? (
-                <span className='inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-200'>
-                  <CheckCircle2 className='h-4 w-4' />
-                  已选分类：{selectedCategory.type_name}
-                </span>
-              ) : null}
             </div>
 
-            {currentSource === 'auto' ? (
-              <div className={`mt-3 py-6 ${EMPTY_STATE_CLASS}`}>
-                请选择一个具体数据源后再浏览分类内容。
-              </div>
-            ) : (
-              <>
-                <div className='mt-3 flex flex-wrap gap-2'>
-                  {isLoadingCategories ? (
-                    <div className='inline-flex items-center gap-1 text-sm text-slate-600 dark:text-slate-300'>
-                      <Loader2 className='h-4 w-4 animate-spin' />
-                      正在读取分类...
-                    </div>
-                  ) : sourceCategories.length === 0 ? (
-                    <div className='text-sm text-amber-700 dark:text-amber-200'>
-                      当前源未返回分类数据，请检查源接口。
-                    </div>
-                  ) : (
-                    sourceCategories.map((category) => {
-                      const categoryId = String(category.type_id);
-                      const active = selectedCategoryId === categoryId;
-                      return (
-                        <button
-                          key={categoryId}
-                          type='button'
-                          onClick={() => setSelectedCategoryId(categoryId)}
-                          className={filterButtonClass(active)}
-                        >
-                          {category.type_name}
-                        </button>
-                      );
-                    })
-                  )}
+            {filtersExpanded && (
+              <div className='mt-4 space-y-4 border-t border-[var(--border-subtle)] pt-4'>
+                {/* 搜索资源站 */}
+                <div className='relative max-w-sm'>
+                  <Search
+                    className='pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]'
+                    aria-hidden='true'
+                  />
+                  <input
+                    value={keyword}
+                    onChange={(event) => setKeyword(event.target.value)}
+                    placeholder='按源名称 / 标识筛选...'
+                    aria-label='按源名称或标识筛选'
+                    className='h-9 w-full rounded-full border border-[var(--border-subtle)] bg-white/[0.04] pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+                  />
                 </div>
 
-                {error ? (
-                  <div className='mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-400/30 dark:bg-red-500/10 dark:text-red-200'>
-                    {error}
+                {/* 资源站选择 */}
+                <div className='space-y-2'>
+                  <div className='flex items-center justify-between'>
+                    <h2 className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)]'>
+                      选择资源站
+                    </h2>
+                    {isLoadingSources ? (
+                      <span className='text-xs text-[var(--ink-muted)]'>
+                        加载中...
+                      </span>
+                    ) : null}
                   </div>
-                ) : null}
+                  <div className='flex flex-wrap gap-1.5 sm:gap-2'>
+                    <button
+                      type='button'
+                      onClick={() => setCurrentSource('auto')}
+                      className={filterButtonClass(currentSource === 'auto')}
+                    >
+                      聚合
+                    </button>
 
-                {categoryError ? (
-                  <div className='mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-400/30 dark:bg-red-500/10 dark:text-red-200'>
-                    {categoryError}
+                    {filteredSources.map((source) => {
+                      const active = currentSource === source.key;
+                      return (
+                        <button
+                          key={source.key}
+                          type='button'
+                          onClick={() => setCurrentSource(source.key)}
+                          className={filterButtonClass(active)}
+                        >
+                          {source.name}
+                        </button>
+                      );
+                    })}
                   </div>
-                ) : null}
+                </div>
 
-                {isLoadingCategoryItems ? (
-                  <div className='mt-4 flex items-center justify-center gap-2 py-8 text-sm text-slate-600 dark:text-slate-300'>
-                    <Loader2 className='h-4 w-4 animate-spin' />
-                    正在拉取分类内容...
-                  </div>
-                ) : categoryItems.length === 0 ? (
-                  <div className={`mt-4 py-8 ${EMPTY_STATE_CLASS}`}>
-                    该分类暂时没有可展示内容。
-                  </div>
-                ) : (
-                  <div className='mt-4'>
-                    <VirtualizedVideoGrid
-                      data={categoryItems}
-                      mode='auto'
-                      virtualizationThreshold={36}
-                      overscan={620}
-                      className='grid grid-cols-3 gap-x-2 gap-y-12 px-0 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-8 sm:gap-y-20'
-                      itemClassName='w-full'
-                      itemKey={(item, index) =>
-                        String(
-                          item.vod_id ||
-                            `${item.vod_name || 'item'}-${item.vod_year || ''}-${item.vod_pic || ''}-${index}`,
-                        )
-                      }
-                      renderItem={(item) => (
-                        <VideoCard
-                          id={String(item.vod_id || '')}
-                          source={currentSource}
-                          source_name={currentSourceName}
-                          title={item.vod_name || 'Untitled'}
-                          poster={item.vod_pic || ''}
-                          year={item.vod_year || ''}
-                          douban_id={parseDoubanId(
-                            item.vod_douban_id ?? item.douban_id,
-                          )}
-                          from='search'
-                        />
+                {/* 当前源分类 */}
+                {currentSource !== 'auto' && (
+                  <div className='space-y-2 border-t border-[var(--border-subtle)] pt-4'>
+                    <h3 className='text-xs sm:text-sm font-medium text-[var(--ink-secondary)]'>
+                      分类
+                    </h3>
+                    <div className='flex flex-wrap gap-1.5 sm:gap-2'>
+                      {isLoadingCategories ? (
+                        <div className='inline-flex items-center gap-1.5 text-sm text-[var(--ink-secondary)]'>
+                          <Loader2 className='h-4 w-4 animate-spin' />
+                          正在读取分类...
+                        </div>
+                      ) : sourceCategories.length === 0 ? (
+                        <div className='text-sm text-amber-300'>
+                          当前源未返回分类数据，请检查源接口。
+                        </div>
+                      ) : (
+                        sourceCategories.map((category) => {
+                          const categoryId = String(category.type_id);
+                          const active = selectedCategoryId === categoryId;
+                          return (
+                            <button
+                              key={categoryId}
+                              type='button'
+                              onClick={() => setSelectedCategoryId(categoryId)}
+                              className={filterButtonClass(active)}
+                            >
+                              {category.type_name}
+                            </button>
+                          );
+                        })
                       )}
-                    />
-
-                    <div className='mt-10 flex flex-col items-center gap-4 pb-2'>
-                      <div
-                        ref={loadMoreSentinelRef}
-                        className='h-1 w-full'
-                        aria-hidden='true'
-                      />
-                      <button
-                        type='button'
-                        onClick={handleLoadMore}
-                        disabled={!activeHasMore || activeIsLoadingMore}
-                        className='inline-flex min-w-40 items-center justify-center gap-2 rounded-xl border border-slate-200/90 bg-white/85 px-5 py-2.5 text-sm font-medium text-slate-700 shadow-[0_10px_30px_-18px_rgba(16,185,129,0.35)] backdrop-blur-md transition hover:border-emerald-300/70 hover:bg-emerald-50/90 hover:text-emerald-700 disabled:cursor-not-allowed disabled:border-slate-200/70 disabled:bg-slate-100/65 disabled:text-slate-400 dark:border-white/20 dark:bg-slate-900/70 dark:text-slate-100 dark:shadow-[0_0_0_1px_rgba(148,163,184,0.14)_inset,0_10px_30px_-16px_rgba(16,185,129,0.65)] dark:hover:border-emerald-300/50 dark:hover:bg-slate-800/80 dark:hover:text-emerald-200 dark:disabled:border-slate-600/60 dark:disabled:bg-slate-800/45 dark:disabled:text-slate-400'
-                      >
-                        {activeIsLoadingMore ? (
-                          <>
-                            <span
-                              className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-400/50 border-t-emerald-300'
-                              aria-hidden='true'
-                            />
-                            加载中...
-                          </>
-                        ) : activeHasMore ? (
-                          '加载更多'
-                        ) : hasReachedDomLimit ? (
-                          '已达性能上限'
-                        ) : (
-                          '已到底部'
-                        )}
-                      </button>
-                      {hasReachedDomLimit ? (
-                        <p className='text-xs text-slate-500 dark:text-slate-400'>
-                          已限制最大渲染数量（{MAX_GRID_ITEMS}
-                          ），请切换分类继续浏览。
-                        </p>
-                      ) : null}
                     </div>
                   </div>
                 )}
-              </>
+              </div>
             )}
           </section>
+
+          {/* 错误提示 */}
+          {error ? (
+            <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-200'>
+              {error}
+            </div>
+          ) : null}
+
+          {categoryError ? (
+            <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-200'>
+              {categoryError}
+            </div>
+          ) : null}
+
+          {/* 内容网格 */}
+          {currentSource === 'auto' ? (
+            <div className={`py-12 ${EMPTY_STATE_CLASS}`}>
+              请选择一个具体数据源后再浏览分类内容。
+            </div>
+          ) : isLoadingCategoryItems ? (
+            <div className='flex items-center justify-center gap-2 py-12 text-sm text-[var(--ink-secondary)]'>
+              <span
+                className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)]'
+                aria-hidden='true'
+              />
+              正在拉取分类内容...
+            </div>
+          ) : categoryItems.length === 0 ? (
+            <div className={`py-12 ${EMPTY_STATE_CLASS}`}>
+              该分类暂时没有可展示内容。
+            </div>
+          ) : (
+            <div>
+              <VirtualizedVideoGrid
+                data={categoryItems}
+                mode='auto'
+                virtualizationThreshold={36}
+                overscan={620}
+                className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'
+                itemClassName='w-full'
+                itemKey={(item, index) =>
+                  String(
+                    item.vod_id ||
+                      `${item.vod_name || 'item'}-${item.vod_year || ''}-${item.vod_pic || ''}-${index}`,
+                  )
+                }
+                renderItem={(item) => (
+                  <VideoCard
+                    id={String(item.vod_id || '')}
+                    source={currentSource}
+                    source_name={currentSourceName}
+                    title={item.vod_name || 'Untitled'}
+                    poster={item.vod_pic || ''}
+                    year={item.vod_year || ''}
+                    douban_id={parseDoubanId(
+                      item.vod_douban_id ?? item.douban_id,
+                    )}
+                    from='search'
+                  />
+                )}
+              />
+
+              <div className='mt-10 flex flex-col items-center gap-4 pb-2'>
+                <div
+                  ref={loadMoreSentinelRef}
+                  className='h-1 w-full'
+                  aria-hidden='true'
+                />
+                <button
+                  type='button'
+                  onClick={handleLoadMore}
+                  disabled={!activeHasMore || activeIsLoadingMore}
+                  className='inline-flex min-w-40 items-center justify-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2.5 text-sm font-medium text-[var(--ink-primary)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-45'
+                >
+                  {activeIsLoadingMore ? (
+                    <>
+                      <span
+                        className='inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)]'
+                        aria-hidden='true'
+                      />
+                      加载中...
+                    </>
+                  ) : activeHasMore ? (
+                    '加载更多'
+                  ) : hasReachedDomLimit ? (
+                    '已达性能上限'
+                  ) : (
+                    '已到底部'
+                  )}
+                </button>
+                {hasReachedDomLimit ? (
+                  <p className='tabular-nums text-xs text-[var(--ink-muted)]'>
+                    已限制最大渲染数量（{MAX_GRID_ITEMS}），请切换分类继续浏览。
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </PageLayout>

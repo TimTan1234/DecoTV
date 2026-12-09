@@ -4,9 +4,14 @@ import {
   ArrowDownWideNarrow,
   ArrowUpDown,
   ArrowUpNarrowWide,
+  ChevronDown,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+
+import { useModalVariant } from '@/hooks/useModalVariant';
+
+import { Modal } from '@/components/ui/Modal';
 
 export type SearchFilterKey =
   | 'source'
@@ -45,6 +50,9 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
   values,
   onChange,
 }) => {
+  const modalVariant = useModalVariant();
+  const isMobileSheet = modalVariant === 'sheet';
+
   const [activeCategory, setActiveCategory] = useState<SearchFilterKey | null>(
     null,
   );
@@ -68,32 +76,18 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
     if (element) {
       const rect = element.getBoundingClientRect();
       const viewportWidth = window.innerWidth;
-      const isMobile = viewportWidth < 768;
+      const minWidth = categoryKey === 'title' ? 400 : 240;
+      const dropdownWidth = Math.max(rect.width, minWidth);
 
       let x = rect.left;
-      // 为标题筛选设置更大的最小宽度，其他保持原来的最小宽度
-      const minWidth = categoryKey === 'title' ? 400 : 240;
-      let dropdownWidth = Math.max(rect.width, minWidth);
-      let useFixedWidth = false;
-
-      if (isMobile) {
-        const padding = 16;
-        const maxWidth = viewportWidth - padding * 2;
-        dropdownWidth = Math.min(dropdownWidth, maxWidth);
-        useFixedWidth = true;
-
-        if (x + dropdownWidth > viewportWidth - padding) {
-          x = viewportWidth - dropdownWidth - padding;
-        }
-        if (x < padding) {
-          x = padding;
-        }
+      if (x + dropdownWidth > viewportWidth - 16) {
+        x = Math.max(16, viewportWidth - dropdownWidth - 16);
       }
 
       setDropdownPosition({
         x,
-        y: rect.bottom,
-        width: useFixedWidth ? dropdownWidth : rect.width,
+        y: rect.bottom + 6,
+        width: rect.width,
       });
     }
   };
@@ -103,7 +97,9 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
       setActiveCategory(null);
     } else {
       setActiveCategory(categoryKey);
-      calculateDropdownPosition(categoryKey);
+      if (!isMobileSheet) {
+        calculateDropdownPosition(categoryKey);
+      }
     }
   };
 
@@ -141,25 +137,21 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
     return value === optionValue;
   };
 
+  // 桌面端浮层在 window 滚动、resize、点击外部或按 Esc 时关闭
   useEffect(() => {
+    if (isMobileSheet || !activeCategory) return;
+
     const handleScroll = () => {
-      // 滚动时直接关闭面板，而不是重新计算位置
-      if (activeCategory) {
+      setActiveCategory(null);
+    };
+    const handleResize = () => {
+      calculateDropdownPosition(activeCategory);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
         setActiveCategory(null);
       }
     };
-    const handleResize = () => {
-      if (activeCategory) calculateDropdownPosition(activeCategory);
-    };
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    window.addEventListener('resize', handleResize);
-    return () => {
-      window.removeEventListener('scroll', handleScroll);
-      window.removeEventListener('resize', handleResize);
-    };
-  }, [activeCategory]);
-
-  useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (
         dropdownRef.current &&
@@ -171,55 +163,90 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
         setActiveCategory(null);
       }
     };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleResize);
+    document.addEventListener('keydown', handleKeyDown);
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleResize);
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [activeCategory, isMobileSheet]);
+
+  const activeCategoryMeta = useMemo(
+    () => categories.find((cat) => cat.key === activeCategory) || null,
+    [categories, activeCategory],
+  );
+
+  const renderOptionsGrid = (category: SearchFilterCategory) => (
+    <div className='grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 sm:gap-2'>
+      {category.options.map((option) => {
+        const selected = isOptionSelected(category.key, option.value);
+        return (
+          <button
+            key={option.value}
+            type='button'
+            onClick={() => handleOptionSelect(category.key, option.value)}
+            className={`px-3 py-2 text-xs sm:text-sm rounded-full transition-colors text-left truncate ${
+              selected
+                ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <>
-      <div className='relative inline-flex rounded-full p-0.5 sm:p-1 bg-transparent gap-1 sm:gap-2'>
-        {categories.map((category) => (
-          <div
-            key={category.key}
-            ref={(el) => {
-              categoryRefs.current[category.key] = el;
-            }}
-            className='relative'
-          >
-            <button
-              onClick={() => handleCategoryClick(category.key)}
-              className={`relative z-10 px-1.5 py-0.5 sm:px-2 sm:py-1 md:px-4 md:py-2 text-xs sm:text-sm font-medium rounded-full transition-all duration-200 whitespace-nowrap ${
-                activeCategory === category.key
-                  ? isDefaultValue(category.key)
-                    ? 'text-gray-900 dark:text-gray-100 cursor-default'
-                    : 'text-green-600 dark:text-green-400 cursor-default'
-                  : isDefaultValue(category.key)
-                    ? 'text-gray-700 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100 cursor-pointer'
-                    : 'text-green-600 hover:text-green-700 dark:text-green-400 dark:hover:text-green-300 cursor-pointer'
-              }`}
+      <div className='relative flex flex-wrap items-center gap-1.5 sm:gap-2'>
+        {categories.map((category) => {
+          const isOpen = activeCategory === category.key;
+          const isFiltered = !isDefaultValue(category.key);
+          return (
+            <div
+              key={category.key}
+              ref={(el) => {
+                categoryRefs.current[category.key] = el;
+              }}
+              className='relative'
             >
-              <span>{getDisplayText(category.key)}</span>
-              <svg
-                className={`inline-block w-2.5 h-2.5 sm:w-3 sm:h-3 ml-0.5 sm:ml-1 transition-transform duration-200 ${activeCategory === category.key ? 'rotate-180' : ''}`}
-                fill='none'
-                stroke='currentColor'
-                viewBox='0 0 24 24'
+              <button
+                type='button'
+                onClick={() => handleCategoryClick(category.key)}
+                aria-expanded={isOpen}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                  isFiltered
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : isOpen
+                      ? 'bg-white/[0.1] text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+                }`}
               >
-                <path
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                  strokeWidth={2}
-                  d='M19 9l-7 7-7-7'
+                <span>{getDisplayText(category.key)}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    isOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden='true'
                 />
-              </svg>
-            </button>
-          </div>
-        ))}
+              </button>
+            </div>
+          );
+        })}
+
         {/* 通用年份排序切换按钮 */}
         <div className='relative'>
           <button
+            type='button'
             onClick={() => {
-              let next;
+              let next: string;
               switch (mergedValues.yearOrder) {
                 case 'none':
                   next = 'desc';
@@ -235,62 +262,53 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
               }
               onChange({ ...mergedValues, yearOrder: next });
             }}
-            className={`relative z-10 px-1.5 py-0.5 sm:px-2 sm:py-1 md:px-4 md:py-2 text-xs sm:text-sm font-medium rounded-full transition-all duration-200 whitespace-nowrap ${
-              mergedValues.yearOrder === 'none'
-                ? 'text-gray-700 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100 cursor-pointer'
-                : 'text-green-600 hover:text-green-700 dark:text-green-400 dark:hover:text-green-300 cursor-pointer'
+            className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              mergedValues.yearOrder !== 'none'
+                ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
             }`}
             aria-label={`按年份${mergedValues.yearOrder === 'none' ? '排序' : mergedValues.yearOrder === 'desc' ? '降序' : '升序'}排序`}
           >
             <span>年份</span>
             {mergedValues.yearOrder === 'none' ? (
-              <ArrowUpDown className='inline-block ml-1 w-4 h-4 sm:w-4 sm:h-4' />
+              <ArrowUpDown className='h-3.5 w-3.5' aria-hidden='true' />
             ) : mergedValues.yearOrder === 'desc' ? (
-              <ArrowDownWideNarrow className='inline-block ml-1 w-4 h-4 sm:w-4 sm:h-4' />
+              <ArrowDownWideNarrow className='h-3.5 w-3.5' aria-hidden='true' />
             ) : (
-              <ArrowUpNarrowWide className='inline-block ml-1 w-4 h-4 sm:w-4 sm:h-4' />
+              <ArrowUpNarrowWide className='h-3.5 w-3.5' aria-hidden='true' />
             )}
           </button>
         </div>
       </div>
 
-      {activeCategory &&
+      {/* 移动端：使用统一 ui/Modal 底部抽屉 */}
+      {isMobileSheet && activeCategoryMeta && (
+        <Modal
+          open={Boolean(activeCategoryMeta)}
+          onClose={() => setActiveCategory(null)}
+          variant='sheet'
+          title={`筛选 · ${activeCategoryMeta.label}`}
+        >
+          {renderOptionsGrid(activeCategoryMeta)}
+        </Modal>
+      )}
+
+      {/* 桌面端：贴触发按钮的小下拉浮层（window 滚动 / Esc / 点外部关闭） */}
+      {!isMobileSheet &&
+        activeCategoryMeta &&
         createPortal(
           <div
             ref={dropdownRef}
-            className='fixed z-[9999] bg-white/95 dark:bg-gray-800/95 rounded-xl border border-gray-200/50 dark:border-gray-700/50 backdrop-blur-sm max-h-[50vh] flex flex-col'
+            className='fixed z-[9999] flex max-h-[50vh] flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[0_20px_48px_rgba(0,0,0,0.55)] backdrop-blur-xl'
             style={{
               left: `${dropdownPosition.x}px`,
               top: `${dropdownPosition.y}px`,
-              ...(typeof window !== 'undefined' && window.innerWidth < 768
-                ? { width: `${dropdownPosition.width}px` }
-                : {
-                    minWidth: `${Math.max(dropdownPosition.width, activeCategory === 'title' ? 400 : 240)}px`,
-                  }),
+              minWidth: `${Math.max(dropdownPosition.width, activeCategoryMeta.key === 'title' ? 400 : 240)}px`,
               maxWidth: '600px',
-              position: 'fixed',
             }}
           >
-            <div className='p-2 sm:p-4 overflow-y-auto flex-1 min-h-0'>
-              <div className='grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1 sm:gap-2'>
-                {categories
-                  .find((cat) => cat.key === activeCategory)
-                  ?.options.map((option) => (
-                    <button
-                      key={option.value}
-                      onClick={() =>
-                        handleOptionSelect(activeCategory, option.value)
-                      }
-                      className={`px-2 py-1.5 sm:px-3 sm:py-2 text-xs sm:text-sm rounded-lg transition-all duration-200 text-left ${
-                        isOptionSelected(activeCategory, option.value)
-                          ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 border border-green-200 dark:border-green-700'
-                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100/80 dark:hover:bg-gray-700/80'
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-              </div>
+            <div className='min-h-0 flex-1 overflow-y-auto p-3 sm:p-4'>
+              {renderOptionsGrid(activeCategoryMeta)}
             </div>
           </div>,
           document.body,

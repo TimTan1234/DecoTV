@@ -121,14 +121,17 @@ export default function SearchSuggestions({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isVisible, onClose]);
 
-  // 处理键盘事件，特别是回车键
+  // 处理键盘事件（回车搜索、Esc 关闭）
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && isVisible) {
-        // 阻止默认行为，避免浏览器自动选择建议
+      if (!isVisible) return;
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        // 关闭搜索建议并触发搜索
         onClose();
         onEnterKey();
       }
@@ -148,15 +151,16 @@ export default function SearchSuggestions({
   return (
     <div
       ref={containerRef}
-      className='absolute top-full left-0 right-0 z-[600] mt-1 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 max-h-80 overflow-y-auto'
+      className='absolute top-full left-0 right-0 z-[600] mt-2 max-h-80 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-[0_20px_48px_rgba(0,0,0,0.55)] backdrop-blur-xl'
     >
       {suggestions.map((suggestion) => (
         <button
           key={`related-${suggestion.text}`}
+          type='button'
           onClick={() => onSelect(suggestion.text)}
-          className='w-full px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors duration-150 flex items-center gap-3'
+          className='flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.06]'
         >
-          <span className='flex-1 text-sm text-gray-700 dark:text-gray-300 truncate'>
+          <span className='flex-1 truncate text-sm text-[var(--ink-primary)]'>
             {suggestion.text}
           </span>
         </button>
