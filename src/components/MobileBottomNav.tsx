@@ -136,7 +136,7 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
             <Link
               key={item.href}
               href={item.href}
-              prefetch={false}
+              prefetch={true}
               aria-current={active ? 'page' : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-medium transition-colors active:scale-95 ${
                 active

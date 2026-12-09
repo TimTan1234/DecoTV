@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 import NextTopLoader from 'nextjs-toploader';
-import React, { Suspense } from 'react';
+import React, { cache, Suspense } from 'react';
 
 import './globals.css';
 
@@ -21,12 +21,14 @@ import TopNavbar, { TopNavbarSkeleton } from '../components/TopNavbar';
 const inter = Inter({ subsets: ['latin'] });
 export const dynamic = 'force-dynamic';
 
+const getRequestConfig = cache(async () => getConfig());
+
 // 动态生成 metadata，支持配置更新后的标题变化
 export async function generateMetadata(): Promise<Metadata> {
   const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';
-  const config = await getConfig();
   let siteName = process.env.NEXT_PUBLIC_SITE_NAME || 'DecoTV';
   if (storageType !== 'localstorage') {
+    const config = await getRequestConfig();
     siteName = config.SiteConfig.SiteName;
   }
 
@@ -80,7 +82,7 @@ export default async function RootLayout({
     query: string;
   }[];
   if (storageType !== 'localstorage') {
-    const config = await getConfig();
+    const config = await getRequestConfig();
     siteName = config.SiteConfig.SiteName;
     announcement = config.SiteConfig.Announcement;
 

@@ -22,6 +22,7 @@ const MobileHeader = ({ showBackButton = false }: MobileHeaderProps) => {
           {showBackButton && <BackButton />}
           <Link
             href='/'
+            prefetch={true}
             className='truncate text-base font-semibold tracking-tight text-[var(--ink-primary)] transition-opacity hover:opacity-85'
           >
             {siteName || 'DecoTV'}
@@ -32,6 +33,7 @@ const MobileHeader = ({ showBackButton = false }: MobileHeaderProps) => {
         <div className='flex shrink-0 items-center gap-2'>
           <Link
             href='/search'
+            prefetch={true}
             aria-label='搜索影片'
             className='inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-3 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
           >

@@ -56,7 +56,10 @@ export const API_CONFIG = {
 };
 
 // 在模块加载时根据环境决定配置来源
-let cachedConfig: AdminConfig;
+let cachedConfig: AdminConfig | undefined;
+let cachedConfigExpiresAt = 0;
+let inFlightConfigPromise: Promise<AdminConfig> | null = null;
+const CONFIG_CACHE_TTL_MS = 15_000;
 
 function getDefaultSearchResultLoadMode(): SearchResultLoadMode {
   return process.env.NEXT_PUBLIC_SEARCH_RESULT_LOAD_MODE === 'pagination'
@@ -101,7 +104,9 @@ function isConfigConsistent(
 
 // 清除配置缓存，强制下次 getConfig() 重新从存储读取
 export function invalidateConfigCache(): void {
-  cachedConfig = undefined as unknown as AdminConfig;
+  cachedConfig = undefined;
+  cachedConfigExpiresAt = 0;
+  inFlightConfigPromise = null;
 }
 
 export async function saveAdminConfigWithVerification(
@@ -130,10 +135,12 @@ export async function saveAdminConfigWithVerification(
       throw new Error('配置自检回写失败：写入后校验不一致');
     }
     cachedConfig = checkedPersisted;
+    cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
     return checkedPersisted;
   }
 
   cachedConfig = persistedConfig;
+  cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
   return persistedConfig;
 }
 
@@ -417,7 +424,7 @@ export function getLocalModeConfig(): AdminConfig {
   return adminConfig;
 }
 
-export async function getConfig(): Promise<AdminConfig> {
+async function loadConfigFromStorage(): Promise<AdminConfig> {
   let adminConfig: AdminConfig | null = null;
   try {
     adminConfig = await db.getAdminConfig();
@@ -446,7 +453,33 @@ export async function getConfig(): Promise<AdminConfig> {
   }
 
   cachedConfig = checkedConfig;
+  cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
   return checkedConfig;
+}
+
+// The config is plain JSON (it is stored as JSON), so a JSON round-trip is
+// a full deep copy.
+function cloneConfig(config: AdminConfig): AdminConfig {
+  return JSON.parse(JSON.stringify(config)) as AdminConfig;
+}
+
+// Callers (admin routes in particular) mutate the returned config in place
+// before saving, so every caller gets its own copy of the cached object.
+export async function getConfig(): Promise<AdminConfig> {
+  if (cachedConfig && Date.now() < cachedConfigExpiresAt) {
+    return cloneConfig(cachedConfig);
+  }
+
+  if (!inFlightConfigPromise) {
+    const promise = loadConfigFromStorage().finally(() => {
+      if (inFlightConfigPromise === promise) {
+        inFlightConfigPromise = null;
+      }
+    });
+    inFlightConfigPromise = promise;
+  }
+
+  return cloneConfig(await inFlightConfigPromise);
 }
 
 export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
@@ -720,4 +753,5 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
 
 export async function setCachedConfig(config: AdminConfig) {
   cachedConfig = config;
+  cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
 }

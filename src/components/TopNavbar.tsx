@@ -90,6 +90,13 @@ function TopNavbar() {
 
   const currentType = useMemo(() => searchParams.get('type'), [searchParams]);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const prefetchedSearchRef = useRef(false);
+
+  const prefetchSearchRoute = useCallback(() => {
+    if (prefetchedSearchRef.current) return;
+    prefetchedSearchRef.current = true;
+    router.prefetch('/search');
+  }, [router]);
 
   const [mounted, setMounted] = useState(false);
   const [hasCustomCategories, setHasCustomCategories] = useState(false);
@@ -118,6 +125,41 @@ function TopNavbar() {
     setActiveTabKey(computeActiveKey(pathname, currentType));
   }, [mounted, pathname, currentType]);
 
+  // 空闲时预热高频路由，首次切页和进入搜索几乎零等待
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const navWithConnection = navigator as typeof navigator & {
+      connection?: { saveData?: boolean };
+    };
+    if (navWithConnection.connection?.saveData) return;
+
+    const warmRoutes = () => {
+      const targets = ['/search', '/douban', '/source-browser', '/me'];
+      targets.forEach((route) => {
+        if (route !== pathname) {
+          router.prefetch(route);
+        }
+      });
+      prefetchedSearchRef.current = true;
+    };
+
+    const win = window as typeof window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        opts?: { timeout: number },
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(warmRoutes, { timeout: 2000 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+
+    const timerId = window.setTimeout(warmRoutes, 1000);
+    return () => window.clearTimeout(timerId);
+  }, [pathname, router]);
+
   // 快捷键 `/` 聚焦搜索框（焦点在输入控件内时不响应）
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -136,6 +178,7 @@ function TopNavbar() {
       const input = searchInputRef.current;
       if (!input) return;
       event.preventDefault();
+      prefetchSearchRoute();
       input.focus();
       input.select();
     };
@@ -144,7 +187,7 @@ function TopNavbar() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, []);
+  }, [prefetchSearchRoute]);
 
   const navItems = useMemo(
     () =>
@@ -188,8 +231,7 @@ function TopNavbar() {
             <div className='flex min-w-0 items-center gap-4 lg:gap-6'>
               <FastLink
                 href='/'
-                prefetch={false}
-                useTransitionNav
+                prefetch={true}
                 onClick={handleTabClick('home')}
                 className='shrink-0 select-none text-lg font-semibold tracking-tight text-[var(--ink-primary)] transition-opacity hover:opacity-85'
               >
@@ -205,8 +247,7 @@ function TopNavbar() {
                     <FastLink
                       key={item.key}
                       href={item.href}
-                      prefetch={false}
-                      useTransitionNav
+                      prefetch={true}
                       onClick={handleTabClick(item.key)}
                       aria-current={active ? 'page' : undefined}
                       className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
@@ -239,7 +280,11 @@ function TopNavbar() {
                   type='search'
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  onFocus={() => setSearchFocused(true)}
+                  onMouseEnter={prefetchSearchRoute}
+                  onFocus={() => {
+                    setSearchFocused(true);
+                    prefetchSearchRoute();
+                  }}
                   onBlur={() => setSearchFocused(false)}
                   placeholder='搜索影片'
                   aria-label='搜索影片'
@@ -257,8 +302,7 @@ function TopNavbar() {
 
               <FastLink
                 href='/me'
-                prefetch={false}
-                useTransitionNav
+                prefetch={true}
                 onClick={handleTabClick('me')}
                 aria-current={isMeActive ? 'page' : undefined}
                 className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
