@@ -1375,7 +1375,7 @@ function SearchPageClient() {
         <div className='mb-6 sm:mb-8'>
           <form onSubmit={handleSearch} className='max-w-2xl mx-auto'>
             <div className='relative'>
-              <Search className='pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]' />
+              <Search className='pointer-events-none absolute z-10 left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]' />
               <input
                 id='searchInput'
                 type='text'

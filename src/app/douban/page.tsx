@@ -3,6 +3,7 @@
 'use client';
 
 import { ChevronDown } from 'lucide-react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   Suspense,
@@ -1163,11 +1164,42 @@ function DoubanPageClient() {
         {/* 轻玻璃筛选栏（三页统一） */}
         <section className='mb-6 sm:mb-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
           <div className='flex flex-wrap items-center justify-between gap-3'>
-            <div>
-              <h1 className='text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink-primary)]'>
-                {getPageTitle()}
-              </h1>
-              <p className='mt-0.5 text-xs sm:text-sm text-[var(--ink-secondary)]'>
+            <div className='min-w-0'>
+              <h1 className='sr-only'>{getPageTitle()}</h1>
+              <nav
+                aria-label='片库类型'
+                className='inline-flex max-w-full gap-1 overflow-x-auto no-scrollbar rounded-full border border-[var(--border-subtle)] bg-white/[0.04] p-1'
+              >
+                {[
+                  { value: 'movie', label: '电影' },
+                  { value: 'tv', label: '剧集' },
+                  { value: 'anime', label: '动漫' },
+                  { value: 'show', label: '综艺' },
+                  ...(customCategories.length > 0
+                    ? [{ value: 'custom', label: '自定义' }]
+                    : []),
+                ].map((tab) => {
+                  const active = type === tab.value;
+                  return (
+                    <Link
+                      key={tab.value}
+                      href={`/douban?type=${tab.value}`}
+                      replace
+                      scroll={false}
+                      prefetch={true}
+                      aria-current={active ? 'page' : undefined}
+                      className={`shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                          : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      {tab.label}
+                    </Link>
+                  );
+                })}
+              </nav>
+              <p className='mt-2 text-xs sm:text-sm text-[var(--ink-secondary)]'>
                 {getPageDescription()}
               </p>
             </div>

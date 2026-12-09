@@ -1530,15 +1530,19 @@ function PlayPageClient() {
             </div>
           </div>
 
-          {/* 桌面端选集与换源面板：标准模式在右侧贴合播放器高度，宽屏模式移至下方展开 */}
+          {/* 选集与换源面板：移动端常驻播放器下方；桌面标准模式在右侧贴合播放器高度，宽屏模式移至下方展开 */}
           <div
             ref={episodePanelRef}
-            className={`hidden md:block relative ${
+            className={`relative h-[min(26rem,60dvh)] md:h-auto ${
               isTheaterMode ? 'col-span-1' : 'md:col-span-1 md:overflow-hidden'
             }`}
           >
             <div
-              className={isTheaterMode ? 'max-h-[420px]' : 'absolute inset-0'}
+              className={
+                isTheaterMode
+                  ? 'absolute inset-0 md:static md:max-h-[420px]'
+                  : 'absolute inset-0'
+              }
             >
               {renderEpisodeSelector()}
             </div>
@@ -1630,20 +1634,16 @@ function PlayPageClient() {
               <button
                 type='button'
                 onClick={() => {
-                  if (isNarrowScreen) {
-                    setIsMobileSheetOpen(true);
-                  } else {
-                    episodePanelRef.current?.scrollIntoView({
-                      behavior: 'smooth',
-                      block: 'nearest',
-                    });
-                  }
+                  episodePanelRef.current?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'nearest',
+                  });
                 }}
-                className='inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-3.5 text-xs sm:text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+                className='hidden md:inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-3.5 text-xs sm:text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
               >
                 <Layers className='h-4 w-4' aria-hidden='true' />
                 <span>
-                  {isNarrowScreen ? '选集 · 换源' : '换源'}
+                  换源
                   {availableSources.length > 0 ? (
                     <span className='ml-1 tabular-nums opacity-75'>
                       ({availableSources.length})
@@ -2035,11 +2035,8 @@ const DoubanInfoSection = ({
         >
           <div>
             <h3 className='text-sm sm:text-base font-semibold text-[var(--ink-primary)]'>
-              TMDB 补充信息
+              信息
             </h3>
-            <p className='mt-0.5 text-xs text-[var(--ink-muted)]'>
-              点击展开加载 TMDB 国际元数据与演职员补充
-            </p>
           </div>
           <ChevronDown
             className={`h-4 w-4 shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ${
@@ -2072,11 +2069,8 @@ const DoubanInfoSection = ({
           >
             <div>
               <h3 className='text-sm sm:text-base font-semibold text-[var(--ink-primary)]'>
-                豆瓣影评
+                影评
               </h3>
-              <p className='mt-0.5 text-xs text-[var(--ink-muted)]'>
-                点击展开加载精选短评
-              </p>
             </div>
             <ChevronDown
               className={`h-4 w-4 shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ${
