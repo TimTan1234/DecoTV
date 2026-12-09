@@ -43,10 +43,8 @@ const RatingStars = memo(function RatingStars({
       {Array.from({ length: max }).map((_, i) => (
         <Star
           key={i}
-          className={`w-3 h-3 ${
-            i < value
-              ? 'text-yellow-400 fill-yellow-400'
-              : 'text-gray-300 dark:text-gray-600'
+          className={`h-3 w-3 ${
+            i < value ? 'fill-amber-400 text-amber-400' : 'text-white/15'
           }`}
         />
       ))}
@@ -82,11 +80,11 @@ const CommentCard = memo(function CommentCard({
   };
 
   return (
-    <div className='bg-white dark:bg-gray-800 rounded-xl p-4 border border-gray-100 dark:border-gray-700 shadow-sm hover:shadow-md transition-shadow'>
+    <div className='rounded-xl border border-[var(--border-subtle)] bg-white/[0.03] p-4 transition-colors hover:border-[var(--border-strong)]'>
       {/* 用户信息 */}
-      <div className='flex items-center gap-3 mb-3'>
+      <div className='mb-3 flex items-center gap-3'>
         {/* 头像 */}
-        <div className='relative w-10 h-10 rounded-full overflow-hidden bg-gray-200 dark:bg-gray-700 shrink-0'>
+        <div className='relative h-9 w-9 shrink-0 overflow-hidden rounded-full border border-[var(--border-subtle)] bg-white/[0.06]'>
           {comment.author.avatar && !avatarError ? (
             <ExternalImage
               src={comment.author.avatar}
@@ -95,23 +93,23 @@ const CommentCard = memo(function CommentCard({
               className='object-cover'
               referrerPolicy='no-referrer'
               onError={() => setAvatarError(true)}
-              sizes='40px'
+              sizes='36px'
             />
           ) : (
-            <div className='w-full h-full flex items-center justify-center'>
-              <User className='w-5 h-5 text-gray-400 dark:text-gray-500' />
+            <div className='flex h-full w-full items-center justify-center'>
+              <User className='h-4 w-4 text-[var(--ink-muted)]' />
             </div>
           )}
         </div>
 
         {/* 用户名和时间 */}
-        <div className='flex-1 min-w-0'>
-          <p className='text-sm font-medium text-gray-900 dark:text-gray-100 truncate'>
+        <div className='min-w-0 flex-1'>
+          <p className='truncate text-sm font-medium text-[var(--ink-primary)]'>
             {comment.author.name}
           </p>
           <div className='flex items-center gap-2'>
             {starRating > 0 && <RatingStars value={starRating} />}
-            <span className='text-xs text-gray-500 dark:text-gray-400'>
+            <span className='tabular-nums text-xs text-[var(--ink-muted)]'>
               {formatDate(comment.created_at)}
             </span>
           </div>
@@ -119,13 +117,13 @@ const CommentCard = memo(function CommentCard({
       </div>
 
       {/* 评论内容 */}
-      <p className='text-sm text-gray-600 dark:text-gray-300 leading-relaxed line-clamp-4'>
+      <p className='line-clamp-4 text-sm leading-relaxed text-[var(--ink-secondary)]'>
         {comment.content}
       </p>
 
       {/* 有用数 */}
       {comment.useful_count > 0 && (
-        <div className='mt-3 text-xs text-gray-400 dark:text-gray-500'>
+        <div className='mt-3 tabular-nums text-xs text-[var(--ink-muted)]'>
           {comment.useful_count} 人认为有用
         </div>
       )}
@@ -133,54 +131,42 @@ const CommentCard = memo(function CommentCard({
   );
 });
 
-/**
- * 骨架屏加载状态
- */
 const Skeleton = memo(function Skeleton({ count = 6 }: { count?: number }) {
   return (
-    <div className='space-y-4'>
-      <div className='flex items-center justify-between'>
-        <div className='h-5 w-20 bg-gray-200 dark:bg-gray-700 rounded' />
-        <div className='h-4 w-16 bg-gray-200 dark:bg-gray-700 rounded' />
-      </div>
-      <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'>
-        {Array.from({ length: count }).map((_, i) => (
-          <div
-            key={i}
-            className='bg-white dark:bg-gray-800 rounded-xl p-4 border border-gray-100 dark:border-gray-700 animate-pulse'
-          >
-            <div className='flex items-center gap-3 mb-3'>
-              <div className='w-10 h-10 bg-gray-200 dark:bg-gray-700 rounded-full' />
-              <div className='flex-1'>
-                <div className='h-4 w-20 bg-gray-200 dark:bg-gray-700 rounded mb-1' />
-                <div className='h-3 w-24 bg-gray-200 dark:bg-gray-700 rounded' />
-              </div>
-            </div>
-            <div className='space-y-2'>
-              <div className='h-3 w-full bg-gray-200 dark:bg-gray-700 rounded' />
-              <div className='h-3 w-full bg-gray-200 dark:bg-gray-700 rounded' />
-              <div className='h-3 w-2/3 bg-gray-200 dark:bg-gray-700 rounded' />
+    <div className='grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3'>
+      {Array.from({ length: count }).map((_, i) => (
+        <div
+          key={i}
+          className='animate-pulse rounded-xl border border-[var(--border-subtle)] bg-white/[0.03] p-4'
+        >
+          <div className='mb-3 flex items-center gap-3'>
+            <div className='h-9 w-9 rounded-full bg-white/10' />
+            <div className='flex-1'>
+              <div className='mb-1 h-4 w-20 rounded bg-white/10' />
+              <div className='h-3 w-24 rounded bg-white/10' />
             </div>
           </div>
-        ))}
-      </div>
+          <div className='space-y-2'>
+            <div className='h-3 w-full rounded bg-white/10' />
+            <div className='h-3 w-full rounded bg-white/10' />
+            <div className='h-3 w-2/3 rounded bg-white/10' />
+          </div>
+        </div>
+      ))}
     </div>
   );
 });
 
-/**
- * 空状态
- */
 const EmptyState = memo(function EmptyState() {
   return (
-    <div className='flex flex-col items-center justify-center py-12 text-center'>
-      <div className='w-16 h-16 bg-gray-100 dark:bg-gray-800 rounded-full flex items-center justify-center mb-4'>
-        <MessageCircle className='w-8 h-8 text-gray-400 dark:text-gray-600' />
+    <div className='flex flex-col items-center justify-center py-8 text-center'>
+      <div className='mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-white/[0.04]'>
+        <MessageCircle className='h-5 w-5 text-[var(--ink-muted)]' />
       </div>
-      <p className='text-gray-500 dark:text-gray-400 font-medium'>暂无短评</p>
-      <p className='text-sm text-gray-400 dark:text-gray-500 mt-1'>
-        还没有用户发表短评
+      <p className='text-sm font-medium text-[var(--ink-secondary)]'>
+        暂无短评
       </p>
+      <p className='mt-1 text-xs text-[var(--ink-muted)]'>还没有用户发表短评</p>
     </div>
   );
 });
@@ -214,27 +200,26 @@ function MovieReviewsComponent({
 
   return (
     <div className='space-y-4'>
-      {/* 标题和查看更多 */}
       <div className='flex items-center justify-between'>
-        <h3 className='text-base font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-          <MessageCircle className='w-5 h-5' />
-          精彩短评
+        <div className='flex items-center gap-2 text-sm font-medium text-[var(--ink-primary)]'>
+          <MessageCircle className='h-4 w-4 text-[var(--ink-secondary)]' />
+          <span>精彩短评</span>
           {total > 0 && (
-            <span className='text-sm font-normal text-gray-500 dark:text-gray-400'>
+            <span className='tabular-nums text-xs font-normal text-[var(--ink-muted)]'>
               ({total})
             </span>
           )}
-        </h3>
+        </div>
 
         {hasMore && doubanUrl && (
           <a
             href={doubanUrl}
             target='_blank'
             rel='noopener noreferrer'
-            className='inline-flex items-center gap-1 text-sm text-green-600 dark:text-green-400 hover:underline'
+            className='inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
           >
             查看更多
-            <ExternalLink className='w-3.5 h-3.5' />
+            <ExternalLink className='h-3.5 w-3.5' />
           </a>
         )}
       </div>

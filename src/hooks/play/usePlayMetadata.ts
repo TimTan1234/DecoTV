@@ -24,7 +24,7 @@ export interface TmdbSupplementDetail {
   casts: DoubanCelebrity[];
 }
 
-function normalizeMetadataTitle(value: string): string {
+export function normalizeMetadataTitle(value: string): string {
   return value
     .replace(/[：:]/g, ' ')
     .replace(/[（）()【】[\]]/g, ' ')
@@ -33,12 +33,12 @@ function normalizeMetadataTitle(value: string): string {
     .toLowerCase();
 }
 
-function extractMetadataYear(value?: string): string {
+export function extractMetadataYear(value?: string): string {
   const match = (value || '').match(/\b(19|20)\d{2}\b/);
   return match ? match[0] : '';
 }
 
-function isMetadataTitleMatch(source: string, target: string): boolean {
+export function isMetadataTitleMatch(source: string, target: string): boolean {
   if (!source || !target) {
     return false;
   }

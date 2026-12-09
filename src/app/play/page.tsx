@@ -4,17 +4,18 @@
 
 // NOTE: 这些重型库通过页面级代码分割自动懒加载（play 页面独立 chunk）
 import Hls from 'hls.js';
-import { Heart, LoaderCircle } from 'lucide-react';
+import {
+  ChevronDown,
+  Columns2,
+  FastForward,
+  Heart,
+  Layers,
+  LoaderCircle,
+  RectangleHorizontal,
+} from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
-import {
-  type ComponentRef,
-  Suspense,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 
 import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
@@ -26,6 +27,9 @@ import { type VideoSourceFailureKind } from '@/lib/utils';
 import { useAudioTracks } from '@/hooks/play/useAudioTracks';
 import { usePlayKeyboardAndWakeLock } from '@/hooks/play/usePlayKeyboardAndWakeLock';
 import {
+  extractMetadataYear,
+  isMetadataTitleMatch,
+  normalizeMetadataTitle,
   type TmdbSupplementDetail,
   usePlayMetadata,
 } from '@/hooks/play/usePlayMetadata';
@@ -36,7 +40,6 @@ import { isIOSPlatform, useCast } from '@/hooks/useCast';
 import { useDoubanInfo } from '@/hooks/useDoubanInfo';
 
 import EpisodeSelector from '@/components/EpisodeSelector';
-import ExternalImage from '@/components/ExternalImage';
 import { MovieMetaInfo } from '@/components/MovieMetaInfo';
 import { MovieRecommends } from '@/components/MovieRecommends';
 import { MovieReviews } from '@/components/MovieReviews';
@@ -50,6 +53,7 @@ import type {
 } from '@/components/player/types';
 import type { SkipConfigPanelProps } from '@/components/SkipConfigPanel';
 import Toast from '@/components/Toast';
+import { Modal } from '@/components/ui/Modal';
 
 const SkipConfigPanel = dynamic<SkipConfigPanelProps>(
   () => import('../../components/SkipConfigPanel').then((mod) => mod.default),
@@ -250,9 +254,29 @@ function PlayPageClient() {
     return true;
   });
 
-  // 折叠状态（仅在 lg 及以上屏幕有效）
-  const [isEpisodeSelectorCollapsed, setIsEpisodeSelectorCollapsed] =
-    useState(false);
+  // 影院宽屏模式（仅桌面端有效，持久化到 localStorage: deco-play-theater）
+  const [isTheaterMode, setIsTheaterMode] = useState(false);
+  const [isDescExpanded, setIsDescExpanded] = useState(false);
+
+  useEffect(() => {
+    try {
+      setIsTheaterMode(localStorage.getItem('deco-play-theater') === '1');
+    } catch {
+      // 忽略隐私模式 localStorage 异常
+    }
+  }, []);
+
+  const toggleTheaterMode = () => {
+    setIsTheaterMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('deco-play-theater', next ? '1' : '0');
+      } catch {
+        // 忽略写入异常
+      }
+      return next;
+    });
+  };
 
   // Toast 通知状态
   const [toast, setToast] = useState<{
@@ -1160,10 +1184,10 @@ function PlayPageClient() {
     onClick: handleCastClick,
   };
 
-  // 手机上选集、换源用底部面板（原生 dialog）
+  // 手机上选集、换源用统一 Modal（variant="sheet"）
   const [isMobileSheetOpen, setIsMobileSheetOpen] = useState(false);
   const [isNarrowScreen, setIsNarrowScreen] = useState(false);
-  const sheetRef = useRef<ComponentRef<'dialog'> | null>(null);
+  const episodePanelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const query = window.matchMedia('(max-width: 767px)');
@@ -1172,13 +1196,6 @@ function PlayPageClient() {
     query.addEventListener('change', update);
     return () => query.removeEventListener('change', update);
   }, []);
-
-  useEffect(() => {
-    const dialog = sheetRef.current;
-    if (!dialog) return;
-    if (isMobileSheetOpen && !dialog.open) dialog.showModal();
-    if (!isMobileSheetOpen && dialog.open) dialog.close();
-  }, [isMobileSheetOpen]);
 
   // 选集索引越界时给出明确错误
   useEffect(() => {
@@ -1271,9 +1288,9 @@ function PlayPageClient() {
               </div>
 
               {/* 进度条 */}
-              <div className='w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2 overflow-hidden'>
+              <div className='w-full bg-[var(--accent-soft)] rounded-full h-1.5 overflow-hidden'>
                 <div
-                  className='h-full bg-linear-to-r from-green-500 to-emerald-600 rounded-full transition-all duration-1000 ease-out'
+                  className='h-full bg-[var(--accent)] rounded-full transition-all duration-700 ease-out'
                   style={{
                     width:
                       loadingStage === 'searching' ||
@@ -1283,13 +1300,13 @@ function PlayPageClient() {
                           ? '66%'
                           : '100%',
                   }}
-                ></div>
+                />
               </div>
             </div>
 
             {/* 加载消息 */}
             <div className='space-y-2'>
-              <p className='text-xl font-semibold text-gray-800 dark:text-gray-200 animate-pulse'>
+              <p className='text-base font-medium text-[var(--ink-primary)]'>
                 {loadingMessage}
               </p>
             </div>
@@ -1328,15 +1345,13 @@ function PlayPageClient() {
 
             {/* 错误信息 */}
             <div className='space-y-4 mb-8'>
-              <h2 className='text-2xl font-bold text-gray-800 dark:text-gray-200'>
+              <h2 className='text-xl font-semibold text-[var(--ink-primary)]'>
                 哎呀，出现了一些问题
               </h2>
-              <div className='bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4'>
-                <p className='text-red-600 dark:text-red-400 font-medium'>
-                  {error}
-                </p>
+              <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-4'>
+                <p className='text-sm font-medium text-red-300'>{error}</p>
               </div>
-              <p className='text-sm text-gray-500 dark:text-gray-400'>
+              <p className='text-sm text-[var(--ink-muted)]'>
                 请检查网络连接或尝试刷新页面
               </p>
             </div>
@@ -1344,21 +1359,23 @@ function PlayPageClient() {
             {/* 操作按钮 */}
             <div className='space-y-3'>
               <button
+                type='button'
                 onClick={() =>
                   videoTitle
                     ? router.push(`/search?q=${encodeURIComponent(videoTitle)}`)
                     : router.back()
                 }
-                className='w-full px-6 py-3 bg-linear-to-r from-green-500 to-emerald-600 text-white rounded-xl font-medium hover:from-green-600 hover:to-emerald-700 transform hover:scale-105 transition-all duration-200 shadow-lg hover:shadow-xl'
+                className='btn-action w-full py-3 text-sm'
               >
-                {videoTitle ? '🔍 返回搜索' : '← 返回上页'}
+                {videoTitle ? '返回搜索' : '返回上页'}
               </button>
 
               <button
+                type='button'
                 onClick={() => window.location.reload()}
-                className='w-full px-6 py-3 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl font-medium hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors duration-200'
+                className='w-full rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-6 py-3 text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
               >
-                🔄 重新尝试
+                重新尝试
               </button>
             </div>
           </div>
@@ -1405,394 +1422,282 @@ function PlayPageClient() {
 
   return (
     <PageLayout activePath='/play'>
-      <div className='flex flex-col gap-3 py-4 px-5 lg:px-12 2xl:px-20'>
-        {/* 第一行：影片标题 */}
-        <div className='py-1 flex justify-between items-center gap-2'>
-          <h1 className='text-xl font-semibold text-gray-900 dark:text-gray-100 truncate'>
-            {videoTitle || '影片标题'}
-            {totalEpisodes > 1 && (
-              <span className='text-gray-500 dark:text-gray-400 ml-2 text-base font-normal'>
-                {`> ${
-                  detail?.episodes_titles?.[currentEpisodeIndex] ||
-                  `第 ${currentEpisodeIndex + 1} 集`
-                }`}
-              </span>
-            )}
-          </h1>
-
-          {/* 移动端跳过设置按钮 */}
-          <button
-            onClick={() => setIsSkipConfigPanelOpen(true)}
-            className={`lg:hidden shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all duration-200 ${
-              skipConfig.enable
-                ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300 ring-1 ring-purple-500/20'
-                : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400 ring-1 ring-gray-500/10'
-            }`}
-          >
-            <svg
-              className='w-3.5 h-3.5'
-              fill='none'
-              stroke='currentColor'
-              viewBox='0 0 24 24'
+      <div className='mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 sm:px-6 lg:px-8 pt-4 pb-12'>
+        {/* 第一区域：播放器与选集/换源面板（切换宽屏时仅改外层布局 class，不重建播放器） */}
+        <div
+          className={`grid gap-4 transition-all duration-300 ease-in-out ${
+            isTheaterMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-4'
+          }`}
+        >
+          {/* 播放器（保持 React 树位置不变） */}
+          <div className={isTheaterMode ? 'col-span-1' : 'md:col-span-3'}>
+            <div
+              className='relative w-full max-h-[80dvh] rounded-2xl border border-[var(--border-subtle)] bg-black shadow-[0_20px_56px_rgba(0,0,0,0.55)]'
+              style={{ aspectRatio: String(videoAspectRatio) }}
             >
-              <path
-                strokeLinecap='round'
-                strokeLinejoin='round'
-                strokeWidth={2}
-                d='M13 5l7 7-7 7M5 5l7 7-7 7'
-              />
-            </svg>
-            <span>{skipConfig.enable ? '已跳过' : '跳过'}</span>
-            {skipConfig.enable && skipConfig.preset_name && (
-              <span className='max-w-24 truncate'>
-                · {skipConfig.preset_name}
-              </span>
-            )}
-          </button>
-        </div>
-
-        {skipConfig.enable && skipConfig.preset_name && (
-          <div className='flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300'>
-            <span className='px-2 py-1 rounded-md border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800'>
-              当前预设
-            </span>
-            <span className='font-medium truncate max-w-40'>
-              {skipConfig.preset_name}
-            </span>
-            {skipConfig.preset_category && (
-              <span className='px-2 py-1 rounded-md border border-gray-300 dark:border-gray-600'>
-                {skipConfig.preset_category}
-              </span>
-            )}
-            {skipConfig.preset_pinned && (
-              <span className='px-2 py-1 rounded-md border border-amber-300 text-amber-700 dark:border-amber-600 dark:text-amber-300'>
-                置顶
-              </span>
-            )}
-          </div>
-        )}
-        {/* 第二行：播放器和选集 */}
-        <div className='space-y-2'>
-          {/* 折叠控制和跳过设置 - 仅在 lg 及以上屏幕显示 */}
-          <div className='hidden lg:flex justify-between items-center'>
-            {/* 跳过片头片尾设置按钮 */}
-            <button
-              onClick={() => setIsSkipConfigPanelOpen(true)}
-              className={`group relative flex items-center space-x-2 px-4 py-2 rounded-xl bg-linear-to-r transition-all duration-200 shadow-md hover:shadow-lg transform hover:scale-105 ${
-                skipConfig.enable
-                  ? 'from-purple-600 via-pink-500 to-indigo-600 text-white'
-                  : 'from-gray-100 to-gray-200 dark:from-gray-700 dark:to-gray-800 text-gray-700 dark:text-gray-300'
-              }`}
-              title='设置跳过片头片尾'
-            >
-              <svg
-                className='w-5 h-5'
-                fill='none'
-                stroke='currentColor'
-                viewBox='0 0 24 24'
-              >
-                <path
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                  strokeWidth={2}
-                  d='M13 5l7 7-7 7M5 5l7 7-7 7'
+              {videoUrl ? (
+                <DecoPlayer
+                  ref={playerRef}
+                  fill
+                  videoFit={videoFit}
+                  className='rounded-2xl overflow-hidden'
+                  src={videoUrl}
+                  title={playerTitle}
+                  poster={videoCover}
+                  getBlockAd={() => blockAdEnabledRef.current}
+                  introEnd={skipConfig.enable ? skipConfig.intro_time : 0}
+                  hasNext={currentEpisodeIndex < totalEpisodes - 1}
+                  nextTitle={
+                    detail?.episodes_titles?.[currentEpisodeIndex + 1] ||
+                    `第 ${currentEpisodeIndex + 2} 集`
+                  }
+                  onNext={handleNextEpisode}
+                  episodes={
+                    totalEpisodes > 1
+                      ? {
+                          total: totalEpisodes,
+                          titles: detail?.episodes_titles,
+                          current: currentEpisodeIndex,
+                          onSelect: handleEpisodeChange,
+                        }
+                      : undefined
+                  }
+                  onOpenEpisodes={
+                    isNarrowScreen
+                      ? () => setIsMobileSheetOpen(true)
+                      : undefined
+                  }
+                  settingItems={playerSettingItems}
+                  audioTracks={
+                    audioTracks.length >= 2 ? playerAudioTracks : undefined
+                  }
+                  audioTrackSwitching={isAudioTrackSwitching}
+                  onAudioTrackSelect={handlePlayerAudioTrackSelect}
+                  cast={playerCast}
+                  loadingText={
+                    isVideoLoading
+                      ? videoLoadingStage === 'sourceChanging'
+                        ? '切换播放源...'
+                        : '视频加载中...'
+                      : null
+                  }
+                  sourceHint={
+                    betterSourceHint
+                      ? {
+                          text: betterSourceHint.text,
+                          onSwitch: () => {
+                            const hint = betterSourceHint;
+                            setBetterSourceHint(null);
+                            void handleSourceChange(
+                              hint.source,
+                              hint.id,
+                              hint.title,
+                            );
+                          },
+                          onDismiss: () => setBetterSourceHint(null),
+                        }
+                      : null
+                  }
+                  onSwitchSource={
+                    availableSources.length > 1
+                      ? () =>
+                          autoSwitchToNextVerifiedSourceRef.current(
+                            '手动切换播放源',
+                          )
+                      : undefined
+                  }
+                  onReady={handlePlayerReady}
+                  onLoadedData={handlePlayerLoadedData}
+                  onVideoResize={handleVideoResize}
+                  onCanPlay={handlePlayerCanPlay}
+                  onPlaying={handlePlayerPlaying}
+                  onPlay={handlePlayerPlay}
+                  onPause={handlePlayerPause}
+                  onEnded={handlePlayerEnded}
+                  onError={handlePlayerError}
+                  onTimeUpdate={handlePlayerTimeUpdate}
+                  onRateChange={handlePlayerRateChange}
+                  onVolumeChange={handlePlayerVolumeChange}
+                  onHlsInstance={handleHlsInstance}
+                  // 直连失败改走代理时重新计时，避免把直连耗掉的时间算进起播超时
+                  onDirectFallback={() =>
+                    armPlaybackStartupTimerRef.current?.()
+                  }
                 />
-              </svg>
-              <span className='text-sm font-medium'>
-                {skipConfig.enable
-                  ? skipConfig.preset_name
-                    ? `${skipConfig.preset_name}`
-                    : '跳过已启用'
-                  : '跳过设置'}
-              </span>
-              {skipConfig.enable && (
-                <div className='absolute -top-1 -right-1 w-3 h-3 bg-green-400 rounded-full animate-pulse'></div>
+              ) : (
+                <div className='bg-black w-full h-full rounded-2xl' />
               )}
-            </button>
-
-            <button
-              onClick={() =>
-                setIsEpisodeSelectorCollapsed(!isEpisodeSelectorCollapsed)
-              }
-              className='group relative flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-white/90 hover:bg-white dark:bg-gray-800/90 dark:hover:bg-gray-800 border border-gray-200/60 dark:border-gray-700/60 shadow-sm hover:shadow-md transition-all duration-200'
-              title={
-                isEpisodeSelectorCollapsed ? '显示选集面板' : '隐藏选集面板'
-              }
-            >
-              <svg
-                className={`w-3.5 h-3.5 text-gray-500 dark:text-gray-400 transition-transform duration-200 ${
-                  isEpisodeSelectorCollapsed ? 'rotate-180' : 'rotate-0'
-                }`}
-                fill='none'
-                stroke='currentColor'
-                viewBox='0 0 24 24'
-              >
-                <path
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                  strokeWidth='2'
-                  d='M9 5l7 7-7 7'
-                />
-              </svg>
-              <span className='text-xs font-medium text-gray-600 dark:text-gray-300'>
-                {isEpisodeSelectorCollapsed ? '显示' : '隐藏'}
-              </span>
-
-              {/* 精致的状态指示点 */}
-              <div
-                className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full transition-all duration-200 ${
-                  isEpisodeSelectorCollapsed
-                    ? 'bg-orange-400 animate-pulse'
-                    : 'bg-green-400'
-                }`}
-              ></div>
-            </button>
+            </div>
           </div>
 
+          {/* 桌面端选集与换源面板：标准模式在右侧贴合播放器高度，宽屏模式移至下方展开 */}
           <div
-            className={`grid gap-4 transition-all duration-300 ease-in-out ${
-              isEpisodeSelectorCollapsed
-                ? 'grid-cols-1'
-                : 'grid-cols-1 md:grid-cols-4'
+            ref={episodePanelRef}
+            className={`hidden md:block relative ${
+              isTheaterMode ? 'col-span-1' : 'md:col-span-1 md:overflow-hidden'
             }`}
           >
-            {/* 播放器 */}
             <div
-              className={`transition-all duration-300 ease-in-out ${
-                isEpisodeSelectorCollapsed ? 'col-span-1' : 'md:col-span-3'
-              }`}
+              className={isTheaterMode ? 'max-h-[420px]' : 'absolute inset-0'}
             >
-              <div
-                className='relative w-full max-h-[80dvh] rounded-xl border border-white/0 dark:border-white/30'
-                style={{ aspectRatio: String(videoAspectRatio) }}
-              >
-                {videoUrl ? (
-                  <DecoPlayer
-                    ref={playerRef}
-                    fill
-                    videoFit={videoFit}
-                    className='rounded-xl overflow-hidden shadow-lg'
-                    src={videoUrl}
-                    title={playerTitle}
-                    poster={videoCover}
-                    getBlockAd={() => blockAdEnabledRef.current}
-                    introEnd={skipConfig.enable ? skipConfig.intro_time : 0}
-                    hasNext={currentEpisodeIndex < totalEpisodes - 1}
-                    nextTitle={
-                      detail?.episodes_titles?.[currentEpisodeIndex + 1] ||
-                      `第 ${currentEpisodeIndex + 2} 集`
-                    }
-                    onNext={handleNextEpisode}
-                    episodes={
-                      totalEpisodes > 1
-                        ? {
-                            total: totalEpisodes,
-                            titles: detail?.episodes_titles,
-                            current: currentEpisodeIndex,
-                            onSelect: handleEpisodeChange,
-                          }
-                        : undefined
-                    }
-                    onOpenEpisodes={
-                      isNarrowScreen
-                        ? () => setIsMobileSheetOpen(true)
-                        : undefined
-                    }
-                    settingItems={playerSettingItems}
-                    audioTracks={
-                      audioTracks.length >= 2 ? playerAudioTracks : undefined
-                    }
-                    audioTrackSwitching={isAudioTrackSwitching}
-                    onAudioTrackSelect={handlePlayerAudioTrackSelect}
-                    cast={playerCast}
-                    loadingText={
-                      isVideoLoading
-                        ? videoLoadingStage === 'sourceChanging'
-                          ? '切换播放源...'
-                          : '视频加载中...'
-                        : null
-                    }
-                    sourceHint={
-                      betterSourceHint
-                        ? {
-                            text: betterSourceHint.text,
-                            onSwitch: () => {
-                              const hint = betterSourceHint;
-                              setBetterSourceHint(null);
-                              void handleSourceChange(
-                                hint.source,
-                                hint.id,
-                                hint.title,
-                              );
-                            },
-                            onDismiss: () => setBetterSourceHint(null),
-                          }
-                        : null
-                    }
-                    onSwitchSource={
-                      availableSources.length > 1
-                        ? () =>
-                            autoSwitchToNextVerifiedSourceRef.current(
-                              '手动切换播放源',
-                            )
-                        : undefined
-                    }
-                    onReady={handlePlayerReady}
-                    onLoadedData={handlePlayerLoadedData}
-                    onVideoResize={handleVideoResize}
-                    onCanPlay={handlePlayerCanPlay}
-                    onPlaying={handlePlayerPlaying}
-                    onPlay={handlePlayerPlay}
-                    onPause={handlePlayerPause}
-                    onEnded={handlePlayerEnded}
-                    onError={handlePlayerError}
-                    onTimeUpdate={handlePlayerTimeUpdate}
-                    onRateChange={handlePlayerRateChange}
-                    onVolumeChange={handlePlayerVolumeChange}
-                    onHlsInstance={handleHlsInstance}
-                    // 直连失败改走代理时重新计时，避免把直连耗掉的时间算进起播超时
-                    onDirectFallback={() =>
-                      armPlaybackStartupTimerRef.current?.()
-                    }
-                  />
-                ) : (
-                  <div className='bg-black w-full h-full rounded-xl' />
-                )}
-              </div>
-
-              {/* 手机上的选集、换源入口 */}
-              <button
-                type='button'
-                onClick={() => setIsMobileSheetOpen(true)}
-                className='md:hidden mt-3 flex w-full items-center justify-between rounded-xl border border-gray-200/60 bg-white/80 px-4 py-3 text-sm font-medium text-gray-800 shadow-sm dark:border-gray-700/60 dark:bg-gray-800/80 dark:text-gray-100'
-              >
-                <span>选集 · 换源</span>
-                <span className='text-gray-500 dark:text-gray-400'>
-                  {totalEpisodes > 1
-                    ? `${currentEpisodeIndex + 1} / ${totalEpisodes}`
-                    : detail?.source_name || ''}
-                </span>
-              </button>
-            </div>
-
-            {/* 选集和换源 - 在桌面端显示，高度跟随 16:9 播放器，在 lg 及以上可折叠 */}
-            <div
-              className={`hidden md:block relative md:overflow-hidden transition-all duration-300 ease-in-out ${
-                isEpisodeSelectorCollapsed
-                  ? 'md:col-span-1 lg:hidden lg:opacity-0 lg:scale-95'
-                  : 'md:col-span-1 lg:opacity-100 lg:scale-100'
-              }`}
-            >
-              <div className='absolute inset-0'>{renderEpisodeSelector()}</div>
+              {renderEpisodeSelector()}
             </div>
           </div>
         </div>
 
-        {/* 详情展示 */}
-        <div className='grid grid-cols-1 md:grid-cols-4 gap-4'>
-          {/* 文字区 */}
-          <div className='md:col-span-3'>
-            <div className='p-6 flex flex-col min-h-0'>
-              {/* 标题 */}
-              <h1 className='text-3xl font-bold mb-2 tracking-wide flex items-center shrink-0 text-center md:text-left w-full text-slate-900 dark:text-gray-100'>
+        {/* 播放器下方第一层：片名、当前集/片源状态、宽屏切换、收藏、换源入口、跳过片头设置 */}
+        <section className='rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
+          <div className='flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between'>
+            <div className='min-w-0 space-y-1.5'>
+              <h1 className='truncate text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink-primary)]'>
                 {videoTitle || '影片标题'}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleToggleFavorite();
-                  }}
-                  className='ml-3 shrink-0 hover:opacity-80 transition-opacity'
-                >
-                  <FavoriteIcon filled={favorited} />
-                </button>
               </h1>
-
-              {/* 关键信息行 */}
-              <div className='flex flex-wrap items-center gap-3 text-base mb-4 shrink-0 text-slate-700 dark:text-gray-300'>
-                {detail?.class && (
-                  <span className='text-green-600 dark:text-green-400 font-semibold'>
-                    {detail.class}
-                  </span>
-                )}
-                {(detail?.year || videoYear) && (
-                  <span className='text-gray-600 dark:text-gray-400'>
-                    {detail?.year || videoYear}
+              <div className='flex flex-wrap items-center gap-2 text-xs sm:text-sm text-[var(--ink-secondary)]'>
+                {totalEpisodes > 1 && (
+                  <span className='tabular-nums rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 py-0.5 text-[var(--ink-primary)]'>
+                    {detail?.episodes_titles?.[currentEpisodeIndex] ||
+                      `第 ${currentEpisodeIndex + 1} 集`}{' '}
+                    / 共 {totalEpisodes} 集
                   </span>
                 )}
                 {detail?.source_name && (
-                  <span className='border border-gray-400 dark:border-gray-500 px-2 py-px rounded text-gray-700 dark:text-gray-300'>
+                  <span className='rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 py-0.5 text-[var(--ink-secondary)]'>
                     {detail.source_name}
                   </span>
                 )}
+                {(detail?.year || videoYear) && (
+                  <span className='tabular-nums text-[var(--ink-muted)]'>
+                    {detail?.year || videoYear}
+                  </span>
+                )}
                 {detail?.type_name && (
-                  <span className='text-gray-600 dark:text-gray-400'>
+                  <span className='text-[var(--ink-muted)]'>
                     {detail.type_name}
                   </span>
                 )}
-              </div>
-              {/* 剧情简介 */}
-              {detail?.desc && (
-                <div
-                  className='mt-0 text-base leading-relaxed text-slate-700 dark:text-gray-300 overflow-y-auto pr-2 flex-1 min-h-0 scrollbar-hide'
-                  style={{ whiteSpace: 'pre-line' }}
-                >
-                  {detail.desc}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 封面展示 */}
-          <div className='hidden md:block md:col-span-1 md:order-first'>
-            <div className='pl-0 py-4 pr-6'>
-              <div className='relative bg-gray-300 dark:bg-gray-700 aspect-2/3 flex items-center justify-center rounded-xl overflow-hidden'>
-                {videoCover ? (
-                  <>
-                    <ExternalImage
-                      src={videoCover}
-                      alt={videoTitle}
-                      fill
-                      className='object-cover'
-                      sizes='(max-width: 768px) 100vw, 280px'
-                    />
-
-                    {/* 豆瓣链接按钮 */}
-                    {videoDoubanId !== 0 && (
-                      <a
-                        href={`https://movie.douban.com/subject/${videoDoubanId.toString()}`}
-                        target='_blank'
-                        rel='noopener noreferrer'
-                        className='absolute top-3 left-3'
-                      >
-                        <div className='bg-green-500 text-white text-xs font-bold w-8 h-8 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'>
-                          <svg
-                            width='16'
-                            height='16'
-                            viewBox='0 0 24 24'
-                            fill='none'
-                            stroke='currentColor'
-                            strokeWidth='2'
-                            strokeLinecap='round'
-                            strokeLinejoin='round'
-                          >
-                            <path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71'></path>
-                            <path d='M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'></path>
-                          </svg>
-                        </div>
-                      </a>
-                    )}
-                  </>
-                ) : (
-                  <span className='text-gray-600 dark:text-gray-400'>
-                    封面图片
+                {skipConfig.enable && skipConfig.preset_name && (
+                  <span className='rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 py-0.5 text-xs text-[var(--ink-secondary)]'>
+                    跳过预设：{skipConfig.preset_name}
                   </span>
                 )}
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* 豆瓣富媒体信息区域 */}
+            {/* 核心操作栏 */}
+            <div className='flex flex-wrap items-center gap-2 shrink-0'>
+              {/* 仅桌面端显示：宽屏 / 标准切换 */}
+              <button
+                type='button'
+                onClick={toggleTheaterMode}
+                aria-pressed={isTheaterMode}
+                className={`hidden md:inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs sm:text-sm font-medium transition-colors ${
+                  isTheaterMode
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : 'border border-[var(--border-subtle)] bg-white/[0.05] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+                }`}
+                title={isTheaterMode ? '切回标准布局' : '切换影院宽屏'}
+              >
+                {isTheaterMode ? (
+                  <Columns2 className='h-4 w-4' aria-hidden='true' />
+                ) : (
+                  <RectangleHorizontal className='h-4 w-4' aria-hidden='true' />
+                )}
+                <span>{isTheaterMode ? '标准' : '宽屏'}</span>
+              </button>
+
+              {/* 收藏开关 */}
+              <button
+                type='button'
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleToggleFavorite();
+                }}
+                aria-pressed={favorited}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs sm:text-sm font-medium transition-colors ${
+                  favorited
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : 'border border-[var(--border-subtle)] bg-white/[0.05] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Heart
+                  className={`h-4 w-4 ${favorited ? 'fill-current' : ''}`}
+                  aria-hidden='true'
+                />
+                <span>{favorited ? '已收藏' : '收藏'}</span>
+              </button>
+
+              {/* 选集 / 换源入口 */}
+              <button
+                type='button'
+                onClick={() => {
+                  if (isNarrowScreen) {
+                    setIsMobileSheetOpen(true);
+                  } else {
+                    episodePanelRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'nearest',
+                    });
+                  }
+                }}
+                className='inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-3.5 text-xs sm:text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+              >
+                <Layers className='h-4 w-4' aria-hidden='true' />
+                <span>
+                  {isNarrowScreen ? '选集 · 换源' : '换源'}
+                  {availableSources.length > 0 ? (
+                    <span className='ml-1 tabular-nums opacity-75'>
+                      ({availableSources.length})
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+
+              {/* 跳过片头片尾设置入口 */}
+              <button
+                type='button'
+                onClick={() => setIsSkipConfigPanelOpen(true)}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs sm:text-sm font-medium transition-colors ${
+                  skipConfig.enable
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : 'border border-[var(--border-subtle)] bg-white/[0.05] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <FastForward className='h-4 w-4' aria-hidden='true' />
+                <span>{skipConfig.enable ? '跳过已启' : '跳过片头'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 简介：默认显示 3 行，支持展开 */}
+          {detail?.desc && (
+            <div className='mt-4 border-t border-[var(--border-subtle)] pt-3.5'>
+              <p
+                className={`text-sm leading-relaxed text-[var(--ink-secondary)] whitespace-pre-line ${
+                  isDescExpanded ? '' : 'line-clamp-3'
+                }`}
+              >
+                {detail.desc}
+              </p>
+              {detail.desc.length > 90 && (
+                <button
+                  type='button'
+                  onClick={() => setIsDescExpanded((prev) => !prev)}
+                  className='mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-primary)] transition-opacity hover:opacity-80'
+                >
+                  <span>{isDescExpanded ? '收起简介' : '展开简介'}</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                      isDescExpanded ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden='true'
+                  />
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* 豆瓣 / TMDB 富媒体信息区域（TMDB 补充与影评默认折叠按需加载，推荐置底） */}
         <DoubanInfoSection
           doubanId={videoDoubanId}
           tmdbId={videoTmdbId}
@@ -1802,32 +1707,19 @@ function PlayPageClient() {
         />
       </div>
 
-      <dialog
-        ref={sheetRef}
+      {/* 移动端选集/换源底部抽屉（统一使用 ui/Modal variant="sheet"） */}
+      <Modal
+        open={isMobileSheetOpen}
         onClose={() => setIsMobileSheetOpen(false)}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) setIsMobileSheetOpen(false);
-        }}
-        className='fixed inset-x-0 bottom-0 top-auto m-0 h-[75dvh] max-h-none w-full max-w-none overflow-hidden rounded-t-2xl bg-white p-0 text-gray-900 backdrop:bg-black/60 dark:bg-gray-900 dark:text-gray-100 md:hidden'
+        variant='sheet'
+        title='选集 · 换源'
+        contentClassName='p-3'
       >
-        {isMobileSheetOpen && (
-          <div className='flex h-full flex-col'>
-            <div className='flex items-center justify-between px-4 py-3'>
-              <span className='text-sm font-semibold'>选集 · 换源</span>
-              <button
-                type='button'
-                onClick={() => setIsMobileSheetOpen(false)}
-                className='rounded-full bg-gray-100 px-3 py-1 text-xs dark:bg-gray-800'
-              >
-                关闭
-              </button>
-            </div>
-            <div className='min-h-0 flex-1 px-3 pb-3'>
-              {renderEpisodeSelector(() => setIsMobileSheetOpen(false))}
-            </div>
-          </div>
-        )}
-      </dialog>
+        <div className='h-[65dvh]'>
+          {isMobileSheetOpen &&
+            renderEpisodeSelector(() => setIsMobileSheetOpen(false))}
+        </div>
+      </Modal>
 
       {/* 跳过片头片尾设置面板 */}
       {isSkipConfigPanelOpen && (
@@ -1856,362 +1748,6 @@ function PlayPageClient() {
   );
 }
 
-// 豆瓣富媒体信息区域组件
-const LegacyDoubanInfoSection = ({
-  doubanId: initialDoubanId,
-  tmdbId: initialTmdbId,
-  title,
-  year,
-  fallbackOverview,
-}: {
-  doubanId: number;
-  tmdbId: number;
-  title: string;
-  year: string;
-  fallbackOverview?: string;
-}) => {
-  const [resolvedDoubanId, setResolvedDoubanId] = useState(initialDoubanId);
-  const [isSearching, setIsSearching] = useState(false);
-  const [resolvedTmdbId, setResolvedTmdbId] = useState(initialTmdbId);
-  const [tmdbType, setTmdbType] = useState<'movie' | 'tv'>('movie');
-  const [tmdbEnabled, setTmdbEnabled] = useState(false);
-  const [tmdbLoading, setTmdbLoading] = useState(false);
-  const [tmdbDetail, setTmdbDetail] = useState<{
-    overview?: string;
-    genres?: string[];
-    countries?: string[];
-    year?: string;
-    durations?: string[];
-  } | null>(null);
-
-  useEffect(() => {
-    const normalizedTitle = title.toLowerCase().trim();
-    const doubanIdCacheKey = generateCacheKey('douban-resolved-id', {
-      title: normalizedTitle,
-      year: year || '',
-    });
-
-    if (initialDoubanId > 0 || !title) {
-      setResolvedDoubanId(initialDoubanId);
-      if (initialDoubanId > 0 && normalizedTitle) {
-        globalCache.set(doubanIdCacheKey, initialDoubanId, 7 * 24 * 60 * 60);
-      }
-      return;
-    }
-
-    const cachedDoubanId = globalCache.get<number>(doubanIdCacheKey);
-    if (cachedDoubanId && cachedDoubanId > 0) {
-      console.log('[DoubanInfoSection] 命中豆瓣 ID 本地缓存:', cachedDoubanId);
-      setResolvedDoubanId(cachedDoubanId);
-      return;
-    }
-
-    const searchDoubanId = async () => {
-      setIsSearching(true);
-      try {
-        const searchQuery = encodeURIComponent(title);
-        const response = await fetch(
-          `/api/douban/proxy?path=movie/search&q=${searchQuery}&count=5`,
-        );
-
-        if (!response.ok) {
-          console.warn('[DoubanInfoSection] 豆瓣搜索失败:', response.status);
-          return;
-        }
-
-        const data = await response.json();
-        if (data.subjects && data.subjects.length > 0) {
-          const matchedSubject =
-            data.subjects.find(
-              (subject: { title: string; year?: string; id?: string }) => {
-                const subjectTitle = subject.title?.toLowerCase().trim();
-                const titleMatch =
-                  subjectTitle === normalizedTitle ||
-                  subjectTitle?.includes(normalizedTitle) ||
-                  normalizedTitle.includes(subjectTitle || '');
-                const yearMatch = !year || subject.year === year;
-                return titleMatch && yearMatch;
-              },
-            ) || data.subjects[0];
-
-          if (matchedSubject?.id) {
-            const foundId = parseInt(matchedSubject.id, 10);
-            console.log(
-              '[DoubanInfoSection] 搜索找到豆瓣 ID:',
-              foundId,
-              '标题:',
-              matchedSubject.title,
-            );
-            setResolvedDoubanId(foundId);
-            globalCache.set(doubanIdCacheKey, foundId, 7 * 24 * 60 * 60);
-          }
-        } else {
-          console.warn('[DoubanInfoSection] 豆瓣搜索无结果:', title);
-        }
-      } catch (error) {
-        console.error('[DoubanInfoSection] 豆瓣搜索出错:', error);
-      } finally {
-        setIsSearching(false);
-      }
-    };
-
-    searchDoubanId();
-  }, [initialDoubanId, title, year]);
-
-  useEffect(() => {
-    const normalizedTitle = title.toLowerCase().trim();
-    const tmdbIdCacheKey = generateCacheKey('tmdb-resolved-id', {
-      title: normalizedTitle,
-      year: year || '',
-    });
-
-    if (!title) {
-      setResolvedTmdbId(initialTmdbId > 0 ? initialTmdbId : 0);
-      return;
-    }
-
-    if (initialTmdbId > 0) {
-      setResolvedTmdbId(initialTmdbId);
-      globalCache.set(
-        tmdbIdCacheKey,
-        { id: initialTmdbId, type: tmdbType },
-        7 * 24 * 60 * 60,
-      );
-      return;
-    }
-
-    const cached = globalCache.get<{ id: number; type: 'movie' | 'tv' }>(
-      tmdbIdCacheKey,
-    );
-    if (cached?.id) {
-      setResolvedTmdbId(cached.id);
-      setTmdbType(cached.type);
-      setTmdbEnabled(true);
-      return;
-    }
-
-    const searchTmdb = async () => {
-      try {
-        const query = encodeURIComponent(title);
-        const response = await fetch(
-          `/api/tmdb?action=search&type=multi&query=${query}`,
-        );
-
-        if (!response.ok) {
-          if (response.status === 400) {
-            setTmdbEnabled(false);
-            return;
-          }
-          return;
-        }
-
-        setTmdbEnabled(true);
-        const payload = (await response.json()) as {
-          results?: Array<{
-            id: number;
-            media_type?: 'movie' | 'tv' | 'person';
-            title?: string;
-            name?: string;
-            release_date?: string;
-            first_air_date?: string;
-          }>;
-        };
-
-        const list = (payload.results || []).filter(
-          (item) => item.media_type === 'movie' || item.media_type === 'tv',
-        ) as Array<{
-          id: number;
-          media_type: 'movie' | 'tv';
-          title?: string;
-          name?: string;
-          release_date?: string;
-          first_air_date?: string;
-        }>;
-
-        if (list.length === 0) {
-          return;
-        }
-
-        const target =
-          list.find((item) => {
-            const itemTitle = (item.title || item.name || '')
-              .toLowerCase()
-              .trim();
-            const itemYear = (
-              item.release_date ||
-              item.first_air_date ||
-              ''
-            ).slice(0, 4);
-            const titleMatched =
-              itemTitle === normalizedTitle ||
-              itemTitle.includes(normalizedTitle) ||
-              normalizedTitle.includes(itemTitle);
-            const yearMatched = !year || !itemYear || itemYear === year;
-            return titleMatched && yearMatched;
-          }) || list[0];
-
-        setResolvedTmdbId(target.id);
-        setTmdbType(target.media_type);
-        globalCache.set(
-          tmdbIdCacheKey,
-          { id: target.id, type: target.media_type },
-          7 * 24 * 60 * 60,
-        );
-      } catch {
-        // TMDB 查询失败时静默回退
-      }
-    };
-
-    searchTmdb();
-  }, [initialTmdbId, title, year, tmdbType]);
-
-  useEffect(() => {
-    if (!resolvedTmdbId || resolvedTmdbId <= 0) {
-      setTmdbDetail(null);
-      return;
-    }
-
-    const fetchTmdbDetail = async () => {
-      setTmdbLoading(true);
-      try {
-        const response = await fetch(
-          `/api/tmdb?action=detail&type=${tmdbType}&id=${resolvedTmdbId}`,
-        );
-        if (!response.ok) {
-          setTmdbDetail(null);
-          return;
-        }
-
-        const data = (await response.json()) as {
-          overview?: string;
-          genres?: Array<{ name: string }>;
-          production_countries?: Array<{ name: string }>;
-          release_date?: string;
-          first_air_date?: string;
-          runtime?: number;
-          number_of_seasons?: number;
-          number_of_episodes?: number;
-        };
-
-        const durations: string[] = [];
-        if (typeof data.runtime === 'number' && data.runtime > 0) {
-          durations.push(`${data.runtime} 分钟`);
-        }
-        if (
-          typeof data.number_of_seasons === 'number' &&
-          data.number_of_seasons > 0
-        ) {
-          durations.push(`${data.number_of_seasons} 季`);
-        }
-        if (
-          typeof data.number_of_episodes === 'number' &&
-          data.number_of_episodes > 0
-        ) {
-          durations.push(`${data.number_of_episodes} 集`);
-        }
-
-        setTmdbDetail({
-          overview: data.overview,
-          genres: (data.genres || []).map((item) => item.name).filter(Boolean),
-          countries: (data.production_countries || [])
-            .map((item) => item.name)
-            .filter(Boolean),
-          year:
-            (data.release_date || data.first_air_date || '').slice(0, 4) ||
-            undefined,
-          durations,
-        });
-      } finally {
-        setTmdbLoading(false);
-      }
-    };
-
-    fetchTmdbDetail();
-  }, [resolvedTmdbId, tmdbType]);
-
-  const {
-    detail: doubanDetail,
-    comments,
-    recommends,
-    detailLoading,
-    commentsLoading,
-    recommendsLoading,
-    commentsTotal,
-  } = useDoubanInfo(resolvedDoubanId > 0 ? resolvedDoubanId : null);
-
-  const mergedDetail = useMemo(() => {
-    if (doubanDetail) {
-      return doubanDetail;
-    }
-
-    if (!tmdbDetail) {
-      return null;
-    }
-
-    return {
-      id: String(resolvedTmdbId || ''),
-      title,
-      year: tmdbDetail.year || year,
-      summary: fallbackOverview || tmdbDetail.overview || '',
-      genres: tmdbDetail.genres,
-      countries: tmdbDetail.countries,
-      durations: tmdbDetail.durations,
-      directors: [],
-      casts: [],
-    };
-  }, [doubanDetail, fallbackOverview, resolvedTmdbId, title, tmdbDetail, year]);
-
-  if (
-    !mergedDetail &&
-    !tmdbLoading &&
-    (!resolvedDoubanId || resolvedDoubanId === 0) &&
-    !isSearching
-  ) {
-    if (!title) return null;
-    return null;
-  }
-
-  return (
-    <div className='mt-8 space-y-8 pb-8'>
-      <MovieMetaInfo
-        detail={mergedDetail}
-        loading={detailLoading || tmdbLoading}
-        showCast={true}
-        showSummary={true}
-        showTags={true}
-        primarySummaryLabel='豆瓣简介'
-        secondarySummary={tmdbDetail?.overview || fallbackOverview}
-        secondarySummaryLabel='TMDB 简介'
-      />
-
-      {resolvedDoubanId > 0 && (
-        <>
-          <MovieRecommends
-            recommends={recommends}
-            loading={recommendsLoading}
-            maxDisplay={10}
-          />
-
-          <MovieReviews
-            comments={comments}
-            loading={commentsLoading}
-            total={commentsTotal}
-            doubanId={resolvedDoubanId}
-            maxDisplay={6}
-          />
-        </>
-      )}
-
-      {tmdbEnabled && resolvedTmdbId > 0 && (
-        <p className='text-xs text-gray-500 dark:text-gray-400'>
-          已启用 TMDB 智能补全
-        </p>
-      )}
-    </div>
-  );
-};
-void LegacyDoubanInfoSection;
-
 function TmdbSupplementPanel({
   detail,
   loading,
@@ -2220,7 +1756,11 @@ function TmdbSupplementPanel({
   loading: boolean;
 }) {
   if (!detail && !loading) {
-    return null;
+    return (
+      <p className='text-sm text-[var(--ink-muted)]'>
+        暂未匹配到 TMDB 补充信息（可能未启用 TMDB 或无对应条目）。
+      </p>
+    );
   }
 
   const metaItems = detail
@@ -2240,109 +1780,142 @@ function TmdbSupplementPanel({
       ].filter((item) => item.value)
     : [];
 
-  return (
-    <section className='rounded-2xl border border-white/10 bg-gray-50/95 p-4 shadow-sm dark:bg-gray-900/70 sm:p-5'>
-      <div className='flex items-center justify-between gap-3'>
-        <div>
-          <h3 className='text-base font-semibold text-gray-900 dark:text-gray-100'>
-            TMDB 补充信息
-          </h3>
-          <p className='mt-1 text-sm text-gray-500 dark:text-gray-400'>
-            显示来自 TMDB
-            的补充简介与更完整的国际元数据，适合欧美、日韩、动漫和私人影库内容。
-          </p>
-        </div>
-        {loading ? (
-          <span className='inline-flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400'>
-            <LoaderCircle className='h-4 w-4 animate-spin' />
-            正在读取 TMDB 详情...
-          </span>
-        ) : null}
+  if (loading && !detail) {
+    return (
+      <div className='flex items-center gap-2 py-4 text-sm text-[var(--ink-secondary)]'>
+        <LoaderCircle className='h-4 w-4 animate-spin text-[var(--accent)]' />
+        <span>正在拉取 TMDB 元数据...</span>
       </div>
+    );
+  }
 
-      {detail ? (
-        <div className='mt-4 space-y-4'>
-          {detail.tagline ? (
-            <div className='rounded-xl border border-sky-200/60 bg-sky-50/80 px-4 py-3 text-sm text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-100'>
-              {detail.tagline}
-            </div>
-          ) : null}
+  if (!detail) return null;
 
-          {metaItems.length > 0 ? (
-            <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-              {metaItems.map((item) => (
-                <div
-                  key={item.label}
-                  className='rounded-xl border border-gray-200/80 bg-white/80 px-4 py-3 dark:border-gray-800 dark:bg-gray-950/40'
-                >
-                  <div className='text-xs text-gray-500 dark:text-gray-400'>
-                    {item.label}
-                  </div>
-                  <div className='mt-1 text-sm font-medium text-gray-900 dark:text-gray-100'>
-                    {item.value}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {detail.directors.length > 0 || detail.casts.length > 0 ? (
-            <div className='rounded-xl border border-gray-200/80 bg-white/80 px-4 py-4 dark:border-gray-800 dark:bg-gray-950/40'>
-              {detail.directors.length > 0 ? (
-                <div>
-                  <div className='text-sm font-medium text-gray-900 dark:text-gray-100'>
-                    TMDB 导演
-                  </div>
-                  <div className='mt-2 flex flex-wrap gap-2'>
-                    {detail.directors.map((person) => (
-                      <span
-                        key={`director-${person.id}`}
-                        className='inline-flex items-center rounded-full border border-gray-200 bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'
-                      >
-                        {person.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              {detail.casts.length > 0 ? (
-                <div className={detail.directors.length > 0 ? 'mt-4' : ''}>
-                  <div className='text-sm font-medium text-gray-900 dark:text-gray-100'>
-                    TMDB 主演
-                  </div>
-                  <div className='mt-2 flex flex-wrap gap-2'>
-                    {detail.casts.slice(0, 10).map((person) => (
-                      <span
-                        key={`cast-${person.id}`}
-                        className='inline-flex items-center rounded-full border border-gray-200 bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300'
-                      >
-                        {person.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {detail.overview ? (
-            <div className='rounded-xl border border-gray-200/80 bg-white/80 px-4 py-4 dark:border-gray-800 dark:bg-gray-950/40'>
-              <div className='mb-2 text-sm font-medium text-gray-900 dark:text-gray-100'>
-                TMDB 版影片介绍
-              </div>
-              <p className='whitespace-pre-wrap text-sm leading-7 text-gray-600 dark:text-gray-300'>
-                {detail.overview}
-              </p>
-            </div>
-          ) : null}
-        </div>
-      ) : loading ? (
-        <div className='mt-4 rounded-xl border border-dashed border-gray-300 bg-white/60 px-4 py-6 text-sm text-gray-500 dark:border-gray-700 dark:bg-gray-950/40 dark:text-gray-400'>
-          正在拉取 TMDB 元数据...
+  return (
+    <div className='space-y-4'>
+      {detail.tagline ? (
+        <div className='rounded-xl border border-[var(--border-subtle)] bg-white/[0.04] px-4 py-3 text-sm text-[var(--ink-primary)]'>
+          {detail.tagline}
         </div>
       ) : null}
-    </section>
+
+      {metaItems.length > 0 ? (
+        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+          {metaItems.map((item) => (
+            <div
+              key={item.label}
+              className='rounded-xl border border-[var(--border-subtle)] bg-white/[0.03] px-4 py-3'
+            >
+              <div className='text-xs text-[var(--ink-muted)]'>
+                {item.label}
+              </div>
+              <div className='mt-1 tabular-nums text-sm font-medium text-[var(--ink-primary)]'>
+                {item.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {detail.directors.length > 0 || detail.casts.length > 0 ? (
+        <div className='rounded-xl border border-[var(--border-subtle)] bg-white/[0.03] px-4 py-4'>
+          {detail.directors.length > 0 ? (
+            <div>
+              <div className='text-sm font-medium text-[var(--ink-primary)]'>
+                TMDB 导演
+              </div>
+              <div className='mt-2 flex flex-wrap gap-2'>
+                {detail.directors.map((person) => (
+                  <span
+                    key={`director-${person.id}`}
+                    className='inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]'
+                  >
+                    {person.name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {detail.casts.length > 0 ? (
+            <div className={detail.directors.length > 0 ? 'mt-4' : ''}>
+              <div className='text-sm font-medium text-[var(--ink-primary)]'>
+                TMDB 主演
+              </div>
+              <div className='mt-2 flex flex-wrap gap-2'>
+                {detail.casts.slice(0, 10).map((person) => (
+                  <span
+                    key={`cast-${person.id}`}
+                    className='inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]'
+                  >
+                    {person.name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {detail.overview ? (
+        <div className='rounded-xl border border-[var(--border-subtle)] bg-white/[0.03] px-4 py-4'>
+          <div className='mb-2 text-sm font-medium text-[var(--ink-primary)]'>
+            TMDB 版影片介绍
+          </div>
+          <p className='whitespace-pre-wrap text-sm leading-7 text-[var(--ink-secondary)]'>
+            {detail.overview}
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 仅在手风琴展开后才挂载并触发 usePlayMetadata（不修改 src/hooks/play/）
+ */
+function TmdbSupplementAccordionBody({
+  initialDoubanId,
+  initialTmdbId,
+  title,
+  year,
+  fallbackOverview,
+}: {
+  initialDoubanId: number;
+  initialTmdbId: number;
+  title: string;
+  year: string;
+  fallbackOverview?: string;
+}) {
+  const { tmdbLoading, tmdbDetail } = usePlayMetadata({
+    initialDoubanId,
+    initialTmdbId,
+    title,
+    year,
+    fallbackOverview,
+  });
+
+  return <TmdbSupplementPanel detail={tmdbDetail} loading={tmdbLoading} />;
+}
+
+/**
+ * 仅在影评手风琴展开后才挂载并拉取豆瓣影评
+ */
+function ReviewsAccordionBody({ doubanId }: { doubanId: number }) {
+  const { comments, commentsLoading, commentsTotal } = useDoubanInfo(doubanId, {
+    fetchDetail: false,
+    fetchComments: true,
+    fetchRecommends: false,
+  });
+
+  return (
+    <MovieReviews
+      comments={comments}
+      loading={commentsLoading}
+      total={commentsTotal}
+      doubanId={doubanId}
+      maxDisplay={6}
+    />
   );
 }
 
@@ -2359,105 +1932,188 @@ const DoubanInfoSection = ({
   year: string;
   fallbackOverview?: string;
 }) => {
-  const {
-    resolvedDoubanId,
-    resolvedTmdbId,
-    tmdbEnabled,
-    tmdbLoading,
-    tmdbDetail,
-    comments,
-    recommends,
-    detailLoading,
-    commentsLoading,
-    recommendsLoading,
-    commentsTotal,
-    mergedDetail,
-    primarySummaryLabel,
-    secondarySummary,
-    showMetaLoading,
-  } = usePlayMetadata({
-    initialDoubanId,
-    initialTmdbId,
-    title,
-    year,
-    fallbackOverview,
-  });
+  const [resolvedDoubanId, setResolvedDoubanId] = useState(initialDoubanId);
+  const [isTmdbOpen, setIsTmdbOpen] = useState(false);
+  const [isReviewsOpen, setIsReviewsOpen] = useState(false);
 
-  if (!title && !mergedDetail.summary && !tmdbLoading && !detailLoading) {
+  // 影片切换时重置折叠状态
+  useEffect(() => {
+    setIsTmdbOpen(false);
+    setIsReviewsOpen(false);
+  }, [initialDoubanId, initialTmdbId, title]);
+
+  // 仅解析豆瓣 ID，不提前请求 TMDB 与影评。
+  // 匹配规则与缓存键与 usePlayMetadata 保持一致，避免互相写入不同结果。
+  useEffect(() => {
+    const normalizedTitle = normalizeMetadataTitle(title);
+    const normalizedYear = extractMetadataYear(year);
+    if (initialDoubanId > 0 || !normalizedTitle) {
+      setResolvedDoubanId(initialDoubanId);
+      return;
+    }
+
+    const cacheKey = generateCacheKey('douban-resolved-id', {
+      title: normalizedTitle,
+      year: normalizedYear,
+    });
+    const cached = globalCache.get<number>(cacheKey);
+    if (cached && cached > 0) {
+      setResolvedDoubanId(cached);
+      return;
+    }
+
+    let cancelled = false;
+    fetch(
+      `/api/douban/proxy?path=movie/search&q=${encodeURIComponent(title.trim())}&count=5`,
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            subjects?: Array<{ title?: string; year?: string; id?: string }>;
+          } | null,
+        ) => {
+          if (cancelled) return;
+          const subjects = data?.subjects || [];
+          const matched =
+            subjects.find((subject) => {
+              const subjectYear = extractMetadataYear(subject.year);
+              return (
+                isMetadataTitleMatch(
+                  normalizeMetadataTitle(subject.title || ''),
+                  normalizedTitle,
+                ) &&
+                (!normalizedYear ||
+                  !subjectYear ||
+                  subjectYear === normalizedYear)
+              );
+            }) || subjects[0];
+          const foundId = Number(matched?.id || 0);
+          if (Number.isFinite(foundId) && foundId > 0) {
+            globalCache.set(cacheKey, foundId, 7 * 24 * 60 * 60);
+            setResolvedDoubanId(foundId);
+          }
+        },
+      )
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialDoubanId, title, year]);
+
+  const { detail, recommends, detailLoading, recommendsLoading } =
+    useDoubanInfo(resolvedDoubanId, {
+      fetchDetail: resolvedDoubanId > 0,
+      fetchComments: false,
+      fetchRecommends: resolvedDoubanId > 0,
+    });
+
+  if (!title && !detail && !detailLoading) {
     return null;
   }
 
   return (
-    <div className='mt-8 space-y-8 pb-8'>
-      <MovieMetaInfo
-        detail={mergedDetail}
-        loading={showMetaLoading}
-        showCast={true}
-        showSummary={true}
-        showTags={true}
-        primarySummaryLabel={primarySummaryLabel}
-        secondarySummary={secondarySummary}
-        secondarySummaryLabel='TMDB 简介'
-        secondarySummaryLoading={tmdbLoading && !secondarySummary}
-      />
-
-      <TmdbSupplementPanel detail={tmdbDetail} loading={tmdbLoading} />
-
-      {resolvedDoubanId > 0 ? (
-        <>
-          <MovieRecommends
-            recommends={recommends}
-            loading={recommendsLoading}
-            maxDisplay={10}
-          />
-
-          <MovieReviews
-            comments={comments}
-            loading={commentsLoading}
-            total={commentsTotal}
-            doubanId={resolvedDoubanId}
-            maxDisplay={6}
-          />
-        </>
+    <div className='space-y-5 pb-4'>
+      {resolvedDoubanId > 0 && (detail || detailLoading) ? (
+        <MovieMetaInfo
+          detail={detail}
+          loading={detailLoading}
+          showCast={true}
+          showSummary={false}
+          showTags={true}
+        />
       ) : null}
 
-      {tmdbEnabled && resolvedTmdbId > 0 ? (
-        <p className='text-xs text-gray-500 dark:text-gray-400'>
-          当前页面已启用 TMDB 元数据补全。
-        </p>
+      {/* TMDB 补充信息：默认折叠，展开后才发请求与渲染 */}
+      <section className='rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] backdrop-blur-md'>
+        <button
+          type='button'
+          onClick={() => setIsTmdbOpen((prev) => !prev)}
+          aria-expanded={isTmdbOpen}
+          className='flex w-full items-center justify-between gap-3 px-4 py-3.5 sm:px-5 text-left transition-colors hover:bg-white/[0.03] rounded-2xl'
+        >
+          <div>
+            <h3 className='text-sm sm:text-base font-semibold text-[var(--ink-primary)]'>
+              TMDB 补充信息
+            </h3>
+            <p className='mt-0.5 text-xs text-[var(--ink-muted)]'>
+              点击展开加载 TMDB 国际元数据与演职员补充
+            </p>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ${
+              isTmdbOpen ? 'rotate-180' : ''
+            }`}
+            aria-hidden='true'
+          />
+        </button>
+        {isTmdbOpen && (
+          <div className='border-t border-[var(--border-subtle)] px-4 py-4 sm:px-5'>
+            <TmdbSupplementAccordionBody
+              initialDoubanId={resolvedDoubanId}
+              initialTmdbId={initialTmdbId}
+              title={title}
+              year={year}
+              fallbackOverview={fallbackOverview}
+            />
+          </div>
+        )}
+      </section>
+
+      {/* 豆瓣影评：默认折叠，展开后才发请求与渲染 */}
+      {resolvedDoubanId > 0 ? (
+        <section className='rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] backdrop-blur-md'>
+          <button
+            type='button'
+            onClick={() => setIsReviewsOpen((prev) => !prev)}
+            aria-expanded={isReviewsOpen}
+            className='flex w-full items-center justify-between gap-3 px-4 py-3.5 sm:px-5 text-left transition-colors hover:bg-white/[0.03] rounded-2xl'
+          >
+            <div>
+              <h3 className='text-sm sm:text-base font-semibold text-[var(--ink-primary)]'>
+                豆瓣影评
+              </h3>
+              <p className='mt-0.5 text-xs text-[var(--ink-muted)]'>
+                点击展开加载精选短评
+              </p>
+            </div>
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ${
+                isReviewsOpen ? 'rotate-180' : ''
+              }`}
+              aria-hidden='true'
+            />
+          </button>
+          {isReviewsOpen && (
+            <div className='border-t border-[var(--border-subtle)] px-4 py-4 sm:px-5'>
+              <ReviewsAccordionBody doubanId={resolvedDoubanId} />
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {/* 相关推荐置底 */}
+      {resolvedDoubanId > 0 ? (
+        <MovieRecommends
+          recommends={recommends}
+          loading={recommendsLoading}
+          maxDisplay={10}
+        />
       ) : null}
     </div>
   );
 };
 
-// FavoriteIcon 组件
-const FavoriteIcon = ({ filled }: { filled: boolean }) => {
-  if (filled) {
-    return (
-      <svg
-        className='h-7 w-7'
-        viewBox='0 0 24 24'
-        xmlns='http://www.w3.org/2000/svg'
-      >
-        <path
-          d='M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z'
-          fill='#ef4444' /* Tailwind red-500 */
-          stroke='#ef4444'
-          strokeWidth='2'
-          strokeLinecap='round'
-          strokeLinejoin='round'
-        />
-      </svg>
-    );
-  }
-  return (
-    <Heart className='h-7 w-7 stroke-1 text-gray-600 dark:text-gray-300' />
-  );
-};
-
 export default function PlayPage() {
   return (
-    <Suspense fallback={<div>Loading...</div>}>
+    <Suspense
+      fallback={
+        <div className='flex min-h-screen items-center justify-center text-sm text-[var(--ink-secondary)]'>
+          加载中...
+        </div>
+      }
+    >
       <PlayPageClient />
     </Suspense>
   );

@@ -43,9 +43,12 @@ const RecommendCard = memo(function RecommendCard({
   onClick: () => void;
 }) {
   return (
-    <div onClick={onClick} className='group shrink-0 w-32 cursor-pointer'>
+    <div
+      onClick={onClick}
+      className='group w-32 sm:w-36 shrink-0 cursor-pointer'
+    >
       {/* 封面 */}
-      <div className='relative aspect-2/3 rounded-xl overflow-hidden bg-gray-200 dark:bg-gray-700 shadow-md group-hover:shadow-lg transition-all duration-200 group-hover:scale-[1.02]'>
+      <div className='relative aspect-2/3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-300 group-hover:scale-[1.03] group-hover:border-[var(--border-strong)] group-hover:shadow-[0_12px_28px_rgba(0,0,0,0.45)]'>
         {item.poster ? (
           <ExternalImage
             src={item.poster}
@@ -53,32 +56,32 @@ const RecommendCard = memo(function RecommendCard({
             fill
             className='object-cover'
             referrerPolicy='no-referrer'
-            sizes='128px'
+            sizes='144px'
           />
         ) : (
-          <div className='w-full h-full flex items-center justify-center'>
-            <Film className='w-8 h-8 text-gray-400 dark:text-gray-500' />
+          <div className='flex h-full w-full items-center justify-center'>
+            <Film className='h-7 w-7 text-[var(--ink-muted)]' />
           </div>
         )}
 
         {/* 评分角标 */}
         {item.rate && parseFloat(item.rate) > 0 && (
-          <div className='absolute top-2 right-2 px-1.5 py-0.5 bg-yellow-500/90 backdrop-blur-sm rounded text-xs font-bold text-white'>
+          <div className='absolute top-2 right-2 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)] backdrop-blur-md'>
             {item.rate}
           </div>
         )}
 
         {/* 悬浮遮罩 */}
-        <div className='absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors' />
+        <div className='absolute inset-0 bg-black/0 transition-colors group-hover:bg-black/20' />
       </div>
 
       {/* 标题 */}
-      <div className='mt-2 px-1'>
-        <h4 className='text-sm font-medium text-gray-900 dark:text-gray-100 truncate group-hover:text-green-600 dark:group-hover:text-green-400 transition-colors'>
+      <div className='mt-2 px-0.5'>
+        <h4 className='truncate text-sm font-medium text-[var(--ink-primary)]'>
           {item.title}
         </h4>
         {item.year && (
-          <p className='text-xs text-gray-500 dark:text-gray-400 mt-0.5'>
+          <p className='mt-0.5 tabular-nums text-xs text-[var(--ink-muted)]'>
             {item.year}
           </p>
         )}
@@ -87,16 +90,13 @@ const RecommendCard = memo(function RecommendCard({
   );
 });
 
-/**
- * 骨架屏
- */
 const RecommendSkeleton = memo(function RecommendSkeleton() {
   return (
-    <div className='shrink-0 w-32 animate-pulse'>
-      <div className='aspect-2/3 rounded-xl bg-gray-200 dark:bg-gray-700' />
-      <div className='mt-2 px-1 space-y-1'>
-        <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded w-3/4' />
-        <div className='h-3 bg-gray-200 dark:bg-gray-700 rounded w-1/2' />
+    <div className='w-32 sm:w-36 shrink-0 animate-pulse'>
+      <div className='aspect-2/3 rounded-xl bg-white/10' />
+      <div className='mt-2 space-y-1 px-0.5'>
+        <div className='h-4 w-3/4 rounded bg-white/10' />
+        <div className='h-3 w-1/2 rounded bg-white/10' />
       </div>
     </div>
   );
@@ -164,30 +164,34 @@ export const MovieRecommends = memo(function MovieRecommends({
   const displayItems = recommends.slice(0, maxDisplay);
 
   return (
-    <div className='relative'>
+    <section className='relative rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
       {/* 标题 */}
-      <div className='flex items-center justify-between mb-4'>
-        <h3 className='text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2'>
-          <Film className='w-5 h-5 text-green-500' />
+      <div className='mb-4 flex items-center justify-between'>
+        <h3 className='flex items-center gap-2 text-base sm:text-lg font-semibold text-[var(--ink-primary)]'>
+          <Film className='h-4 w-4 text-[var(--ink-secondary)]' />
           相关推荐
         </h3>
 
         {/* 滚动按钮 */}
         {displayItems.length > 4 && (
-          <div className='flex gap-2'>
+          <div className='flex gap-1.5'>
             <button
+              type='button'
               onClick={() => handleScroll('left')}
               disabled={!canScrollLeft}
-              className='p-1.5 rounded-full bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors'
+              aria-label='向左滚动推荐'
+              className='inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-30'
             >
-              <ChevronLeft className='w-4 h-4' />
+              <ChevronLeft className='h-4 w-4' />
             </button>
             <button
+              type='button'
               onClick={() => handleScroll('right')}
               disabled={!canScrollRight}
-              className='p-1.5 rounded-full bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors'
+              aria-label='向右滚动推荐'
+              className='inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-30'
             >
-              <ChevronRight className='w-4 h-4' />
+              <ChevronRight className='h-4 w-4' />
             </button>
           </div>
         )}
@@ -197,16 +201,13 @@ export const MovieRecommends = memo(function MovieRecommends({
       <div
         ref={scrollContainerRef}
         onScroll={checkScrollState}
-        className='flex gap-4 overflow-x-auto scrollbar-hide pb-2 -mx-1 px-1'
-        style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+        className='no-scrollbar flex gap-4 overflow-x-auto pb-2'
       >
         {loading
-          ? // 加载骨架屏
-            Array.from({ length: 6 }).map((_, i) => (
+          ? Array.from({ length: 6 }).map((_, i) => (
               <RecommendSkeleton key={i} />
             ))
-          : // 推荐列表
-            displayItems.map((item) => (
+          : displayItems.map((item) => (
               <RecommendCard
                 key={item.id}
                 item={item}
@@ -214,12 +215,7 @@ export const MovieRecommends = memo(function MovieRecommends({
               />
             ))}
       </div>
-
-      {/* 渐变遮罩 */}
-      {canScrollRight && displayItems.length > 4 && (
-        <div className='absolute right-0 top-12 bottom-0 w-12 bg-linear-to-l from-white dark:from-gray-900 to-transparent pointer-events-none' />
-      )}
-    </div>
+    </section>
   );
 });
 

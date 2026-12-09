@@ -44,7 +44,7 @@ const MetaTags = memo(function MetaTags({
       {allTags.map((tag, index) => (
         <span
           key={`${tag}-${index}`}
-          className='inline-flex items-center rounded-full border border-gray-200 bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'
+          className='inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]'
         >
           {tag}
         </span>
@@ -65,7 +65,7 @@ const CelebrityCard = memo(function CelebrityCard({
 
   return (
     <div className='flex w-20 shrink-0 flex-col items-center'>
-      <div className='relative h-16 w-16 overflow-hidden rounded-full border-2 border-gray-100 bg-gray-200 shadow-md dark:border-gray-600 dark:bg-gray-700'>
+      <div className='relative h-16 w-16 overflow-hidden rounded-full border border-[var(--border-subtle)] bg-white/[0.06]'>
         {avatarUrl && !imageError ? (
           <ExternalImage
             src={avatarUrl}
@@ -78,17 +78,17 @@ const CelebrityCard = memo(function CelebrityCard({
           />
         ) : (
           <div className='flex h-full w-full items-center justify-center'>
-            <User className='h-8 w-8 text-gray-400 dark:text-gray-500' />
+            <User className='h-7 w-7 text-[var(--ink-muted)]' />
           </div>
         )}
       </div>
 
-      <p className='mt-2 w-full truncate text-center text-xs font-medium text-gray-900 dark:text-gray-100'>
+      <p className='mt-2 w-full truncate text-center text-xs font-medium text-[var(--ink-primary)]'>
         {celebrity.name}
       </p>
 
       {role ? (
-        <p className='w-full truncate text-center text-xs text-gray-500 dark:text-gray-400'>
+        <p className='w-full truncate text-center text-xs text-[var(--ink-muted)]'>
           {role}
         </p>
       ) : null}
@@ -134,36 +134,37 @@ const CastSlider = memo(function CastSlider({
 
   return (
     <div className='relative'>
-      <h3 className='mb-3 text-base font-semibold text-gray-900 dark:text-gray-100'>
+      <h3 className='mb-3 text-sm sm:text-base font-semibold text-[var(--ink-primary)]'>
         演职员
       </h3>
 
       <div className='relative'>
         {showLeftArrow ? (
           <button
+            type='button'
             onClick={() => scroll('left')}
-            className='absolute left-0 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white/90 shadow-lg backdrop-blur-sm transition-all hover:bg-white dark:border-gray-700 dark:bg-gray-800/90 dark:hover:bg-gray-700'
+            className='absolute left-0 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-lg backdrop-blur-md transition-colors hover:border-[var(--border-strong)]'
             aria-label='向左滚动演职员'
           >
-            <ChevronLeft className='h-5 w-5 text-gray-600 dark:text-gray-300' />
+            <ChevronLeft className='h-4 w-4' />
           </button>
         ) : null}
 
         {showRightArrow ? (
           <button
+            type='button'
             onClick={() => scroll('right')}
-            className='absolute right-0 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white/90 shadow-lg backdrop-blur-sm transition-all hover:bg-white dark:border-gray-700 dark:bg-gray-800/90 dark:hover:bg-gray-700'
+            className='absolute right-0 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-lg backdrop-blur-md transition-colors hover:border-[var(--border-strong)]'
             aria-label='向右滚动演职员'
           >
-            <ChevronRight className='h-5 w-5 text-gray-600 dark:text-gray-300' />
+            <ChevronRight className='h-4 w-4' />
           </button>
         ) : null}
 
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className='scrollbar-hide flex gap-4 overflow-x-auto pb-2'
-          style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+          className='no-scrollbar flex gap-4 overflow-x-auto pb-2'
         >
           {allCelebrities.map((celebrity, index) => (
             <CelebrityCard
@@ -242,11 +243,11 @@ const Summary = memo(function Summary({
   return (
     <div className='space-y-2'>
       <div className='flex items-center justify-between gap-3'>
-        <h3 className='text-base font-semibold text-gray-900 dark:text-gray-100'>
+        <h3 className='text-sm sm:text-base font-semibold text-[var(--ink-primary)]'>
           剧情简介
         </h3>
         {tabs.length > 1 ? (
-          <div className='inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 dark:border-gray-700 dark:bg-gray-800'>
+          <div className='inline-flex rounded-full border border-[var(--border-subtle)] bg-white/[0.04] p-0.5'>
             {tabs.map((tab) => (
               <button
                 key={tab.key}
@@ -255,10 +256,10 @@ const Summary = memo(function Summary({
                   setActiveTab(tab.key);
                   setExpanded(false);
                 }}
-                className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
+                className={`rounded-full px-3 py-1 text-xs transition-colors ${
                   currentTab.key === tab.key
-                    ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-700 dark:text-gray-100'
-                    : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                 }`}
               >
                 {tab.label}
@@ -269,20 +270,21 @@ const Summary = memo(function Summary({
       </div>
 
       {isLoading ? (
-        <div className='flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400'>
-          <LoaderCircle className='h-4 w-4 animate-spin' />
+        <div className='flex items-center gap-2 text-sm text-[var(--ink-secondary)]'>
+          <LoaderCircle className='h-4 w-4 animate-spin text-[var(--accent)]' />
           <span>TMDB 简介加载中…</span>
         </div>
       ) : (
         <>
-          <p className='text-sm leading-relaxed text-gray-600 dark:text-gray-400'>
+          <p className='text-sm leading-relaxed text-[var(--ink-secondary)]'>
             {displayText}
             {!expanded && isLong ? '...' : ''}
           </p>
           {isLong ? (
             <button
+              type='button'
               onClick={() => setExpanded((prev) => !prev)}
-              className='text-sm text-green-600 hover:underline dark:text-green-400'
+              className='text-xs font-medium text-[var(--ink-primary)] hover:underline'
             >
               {expanded ? '收起' : '展开更多'}
             </button>
@@ -295,34 +297,22 @@ const Summary = memo(function Summary({
 
 const Skeleton = memo(function Skeleton() {
   return (
-    <div className='animate-pulse space-y-6'>
+    <div className='animate-pulse space-y-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5'>
       <div className='flex gap-2'>
         {[1, 2, 3, 4].map((i) => (
-          <div
-            key={i}
-            className='h-6 w-16 rounded-full bg-gray-200 dark:bg-gray-700'
-          />
+          <div key={i} className='h-6 w-16 rounded-full bg-white/10' />
         ))}
       </div>
 
       <div>
-        <div className='mb-3 h-5 w-20 rounded bg-gray-200 dark:bg-gray-700' />
+        <div className='mb-3 h-5 w-20 rounded bg-white/10' />
         <div className='flex gap-4'>
           {[1, 2, 3, 4, 5].map((i) => (
             <div key={i} className='flex w-20 flex-col items-center'>
-              <div className='h-16 w-16 rounded-full bg-gray-200 dark:bg-gray-700' />
-              <div className='mt-2 h-3 w-12 rounded bg-gray-200 dark:bg-gray-700' />
+              <div className='h-16 w-16 rounded-full bg-white/10' />
+              <div className='mt-2 h-3 w-12 rounded bg-white/10' />
             </div>
           ))}
-        </div>
-      </div>
-
-      <div>
-        <div className='mb-3 h-5 w-20 rounded bg-gray-200 dark:bg-gray-700' />
-        <div className='space-y-2'>
-          <div className='h-4 w-full rounded bg-gray-200 dark:bg-gray-700' />
-          <div className='h-4 w-full rounded bg-gray-200 dark:bg-gray-700' />
-          <div className='h-4 w-3/4 rounded bg-gray-200 dark:bg-gray-700' />
         </div>
       </div>
     </div>
@@ -349,7 +339,7 @@ function MovieMetaInfoComponent({
   }
 
   return (
-    <div className='space-y-6'>
+    <section className='space-y-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
       {showTags ? (
         <MetaTags
           genres={detail.genres}
@@ -372,7 +362,7 @@ function MovieMetaInfoComponent({
           secondarySummaryLoading={secondarySummaryLoading}
         />
       ) : null}
-    </div>
+    </section>
   );
 }
 
