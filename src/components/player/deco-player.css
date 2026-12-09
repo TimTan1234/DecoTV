@@ -608,7 +608,7 @@
   }
 }
 
-.dp-center-play {
+.dp-stage .dp-center-play {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -617,11 +617,12 @@
   block-size: 64px;
   border-radius: 50%;
   background: rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(4px);
   display: grid;
   place-items: center;
   z-index: 2;
 }
-.dp-center-play .dp-i {
+.dp-stage .dp-center-play .dp-i {
   inline-size: 32px;
   block-size: 32px;
 }
@@ -832,16 +833,21 @@
   font-size: 12px;
 }
 
-/* 窄播放器：隐藏次要按钮 */
+/* 窄播放器：隐藏次要按钮，紧凑化控制栏并避免中央播放键与进度条重叠 */
 @container (max-width: 560px) {
   .dp-hide-sm {
     display: none !important;
+  }
+  .dp-bottom {
+    padding-top: 24px;
+    padding-bottom: 6px;
   }
   .dp-row {
     gap: 0;
   }
   .dp-btn {
     inline-size: 36px;
+    block-size: 36px;
   }
   .dp-btn.dp-text {
     padding-inline: 6px;
@@ -850,9 +856,18 @@
     font-size: 12px;
     padding-inline: 2px;
   }
+  .dp-stage .dp-center-play {
+    top: calc((100% - 64px) / 2);
+    inline-size: 48px;
+    block-size: 48px;
+  }
+  .dp-stage .dp-center-play .dp-i {
+    inline-size: 24px;
+    block-size: 24px;
+  }
   .dp-chip,
   .dp-next-card {
-    bottom: 70px;
+    bottom: 66px;
   }
 }
 @media (pointer: coarse) {
