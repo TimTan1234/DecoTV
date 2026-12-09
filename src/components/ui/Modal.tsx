@@ -3,18 +3,20 @@
 import { X } from 'lucide-react';
 import React, { useEffect, useId, useRef } from 'react';
 
-export interface ModalProps {
+type ModalBaseProps = {
   open: boolean;
   onClose: () => void;
-  title?: React.ReactNode;
-  ariaLabel?: string;
   variant?: 'center' | 'sheet';
   closeOnBackdrop?: boolean;
   showCloseButton?: boolean;
   className?: string;
   contentClassName?: string;
   children: React.ReactNode;
-}
+};
+
+export type ModalProps =
+  | (ModalBaseProps & { title: React.ReactNode; ariaLabel?: string })
+  | (ModalBaseProps & { title?: undefined; ariaLabel: string });
 
 type DialogElement = React.ComponentRef<'dialog'>;
 
@@ -45,6 +47,7 @@ export function Modal({
 }: ModalProps) {
   const dialogRef = useRef<DialogElement>(null);
   const onCloseRef = useRef(onClose);
+  const closingProgrammaticallyRef = useRef(false);
   const titleId = useId();
 
   useEffect(() => {
@@ -56,10 +59,12 @@ export function Modal({
     if (!dialog) return;
 
     if (open) {
+      closingProgrammaticallyRef.current = false;
       if (!dialog.open) {
         dialog.showModal();
       }
     } else if (dialog.open) {
+      closingProgrammaticallyRef.current = true;
       dialog.close();
     }
   }, [open]);
@@ -70,6 +75,10 @@ export function Modal({
 
     const handleClose = () => {
       dialog.returnValue = '';
+      if (closingProgrammaticallyRef.current) {
+        closingProgrammaticallyRef.current = false;
+        return;
+      }
       onCloseRef.current();
     };
 
@@ -133,12 +142,12 @@ export function Modal({
       {(title || showCloseButton) && (
         <div className='flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4'>
           {title ? (
-            <h1
+            <h2
               id={titleId}
               className='text-base font-semibold tracking-tight text-[var(--ink-primary)]'
             >
               {title}
-            </h1>
+            </h2>
           ) : (
             <span />
           )}

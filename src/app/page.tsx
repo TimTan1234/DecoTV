@@ -19,6 +19,8 @@ import DecoTVFooterCard from '@/components/DecoTVFooterCard';
 import PageLayout from '@/components/PageLayout';
 import ScrollableRow from '@/components/ScrollableRow';
 import { useSite } from '@/components/SiteProvider';
+import { Modal } from '@/components/ui/Modal';
+import { useModalVariant } from '@/components/user-menu/useModalVariant';
 import VideoCard from '@/components/VideoCard';
 
 import { useGlobalCache } from '@/contexts/GlobalCacheContext';
@@ -28,6 +30,7 @@ function HomeClient() {
   const { siteName, announcement } = useSite();
 
   const [showAnnouncement, setShowAnnouncement] = useState(false);
+  const modalVariant = useModalVariant();
 
   // === 接入全局缓存 ===
   const { homeData, homeLoading, fetchHomeData } = useGlobalCache();
@@ -466,85 +469,29 @@ function HomeClient() {
           <DecoTVFooterCard />
         </div>
       </div>
-      {announcement && showAnnouncement && (
-        <div
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 dark:bg-black/80 p-4 transition-opacity duration-300 ${
-            showAnnouncement ? '' : 'opacity-0 pointer-events-none'
-          }`}
-          onTouchStart={(e) => {
-            // 如果点击的是背景区域，阻止触摸事件冒泡，防止背景滚动
-            if (e.target === e.currentTarget) {
-              e.preventDefault();
-            }
-          }}
-          onTouchMove={(e) => {
-            // 如果触摸的是背景区域，阻止触摸移动，防止背景滚动
-            if (e.target === e.currentTarget) {
-              e.preventDefault();
-              e.stopPropagation();
-            }
-          }}
-          onTouchEnd={(e) => {
-            // 如果触摸的是背景区域，阻止触摸结束事件，防止背景滚动
-            if (e.target === e.currentTarget) {
-              e.preventDefault();
-            }
-          }}
-          style={{
-            touchAction: 'none', // 禁用所有触摸操作
-          }}
+      {announcement && (
+        <Modal
+          open={showAnnouncement}
+          onClose={() => handleCloseAnnouncement(announcement)}
+          variant={modalVariant}
+          title='公告'
+          className='md:w-[min(28rem,calc(100vw-2rem))]'
         >
-          <div
-            className='w-full max-w-md rounded-xl bg-white p-6 shadow-xl dark:bg-gray-900 transform transition-all duration-300 hover:shadow-2xl'
-            onTouchMove={(e) => {
-              // 允许公告内容区域正常滚动，阻止事件冒泡到外层
-              e.stopPropagation();
-            }}
-            style={{
-              touchAction: 'auto', // 允许内容区域的正常触摸操作
-            }}
-          >
-            <div className='flex justify-between items-start mb-4'>
-              <h3 className='text-2xl font-bold tracking-tight text-transparent bg-clip-text bg-linear-to-r from-purple-500 via-pink-400 to-indigo-500 border-b-2 border-purple-400 pb-1 drop-shadow-lg'>
-                公告
-              </h3>
-              <button
-                onClick={() => handleCloseAnnouncement(announcement)}
-                className='text-purple-400 hover:text-purple-600 dark:text-purple-300 dark:hover:text-white transition-colors'
-                aria-label='关闭'
-              >
-                <svg
-                  className='w-6 h-6'
-                  fill='none'
-                  stroke='currentColor'
-                  viewBox='0 0 24 24'
-                >
-                  <path
-                    strokeLinecap='round'
-                    strokeLinejoin='round'
-                    strokeWidth={2}
-                    d='M6 18L18 6M6 6l12 12'
-                  />
-                </svg>
-              </button>
-            </div>
-            <div className='mb-6'>
-              <div className='relative overflow-hidden rounded-lg mb-4 p-4 bg-linear-to-r from-purple-100 via-pink-100 to-indigo-100 dark:from-purple-900/40 dark:via-pink-900/30 dark:to-indigo-900/40 shadow-lg'>
-                <div className='absolute inset-y-0 left-0 w-1.5 bg-linear-to-b from-purple-500 via-pink-400 to-indigo-500 dark:from-purple-400 dark:via-pink-400 dark:to-indigo-400'></div>
-                <p className='ml-4 text-gray-700 dark:text-gray-200 leading-relaxed font-medium'>
-                  {announcement}
-                </p>
-                <div className='absolute right-2 bottom-2 w-8 h-8 bg-linear-to-tr from-purple-400 via-pink-400 to-indigo-400 rounded-full blur-xl opacity-40 animate-pulse'></div>
-              </div>
+          <div className='space-y-5'>
+            <div className='rounded-xl border border-[var(--border-subtle)] bg-white/[0.04] p-4'>
+              <p className='text-sm leading-relaxed text-[var(--ink-secondary)]'>
+                {announcement}
+              </p>
             </div>
             <button
+              type='button'
               onClick={() => handleCloseAnnouncement(announcement)}
-              className='w-full rounded-lg bg-linear-to-r from-purple-600 via-pink-500 to-indigo-600 px-4 py-3 text-white font-medium shadow-md hover:shadow-lg hover:from-purple-700 hover:via-pink-600 hover:to-indigo-700 dark:from-purple-600 dark:via-pink-500 dark:to-indigo-600 dark:hover:from-purple-700 dark:hover:via-pink-600 dark:hover:to-indigo-700 transition-all duration-300 transform hover:-translate-y-0.5'
+              className='btn-action w-full py-2.5 text-sm'
             >
               我知道了
             </button>
           </div>
-        </div>
+        </Modal>
       )}
     </PageLayout>
   );

@@ -11,19 +11,19 @@ export default function NavbarGate({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const [mounted, setMounted] = useState(false);
+  const isAuthPage = pathname === '/login' || pathname === '/register';
+  const [authChecked, setAuthChecked] = useState(false);
+  const [hasAuth, setHasAuth] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
+    if (!isAuthPage) return;
+    setHasAuth(Boolean(getAuthInfoFromBrowserCookie()));
+    setAuthChecked(true);
+  }, [isAuthPage]);
 
-  // Keep the first client render aligned with the streamed SSR shell.
-  if (!mounted) return null;
-
-  // Hide the navbar on unauthenticated login/register pages.
-  if (pathname === '/login' || pathname === '/register') {
-    const auth = getAuthInfoFromBrowserCookie();
-    if (!auth) return null;
+  // 登录/注册页未登录时隐藏顶栏，避免闪烁
+  if (isAuthPage && (!authChecked || !hasAuth)) {
+    return null;
   }
 
   return <>{children}</>;

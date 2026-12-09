@@ -1,15 +1,20 @@
-/* eslint-disable no-undef */
-
 'use client';
 
-/// <reference lib="dom" />
-
-import { Cat, Clover, Film, Home, Search, Tv } from 'lucide-react';
-import { usePathname, useSearchParams } from 'next/navigation';
+import {
+  Bookmark,
+  Cat,
+  Clover,
+  Film,
+  Home,
+  Search,
+  Star,
+  Tv,
+} from 'lucide-react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   ComponentType,
+  FormEvent,
   memo,
-  MouseEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -27,286 +32,190 @@ interface NavItem {
   href: string;
   icon: ComponentType<{ className?: string }>;
   label: string;
-  chip: string;
-  type: 'exact' | 'douban';
-  doubanType?: string;
-  openInNewTab: boolean;
 }
 
 const BASE_NAV_ITEMS: NavItem[] = [
-  {
-    key: 'home',
-    href: '/',
-    icon: Home,
-    label: '\u9996\u9875',
-    chip: 'chip-home',
-    type: 'exact',
-    openInNewTab: false,
-  },
-  {
-    key: 'search',
-    href: '/search',
-    icon: Search,
-    label: '\u641c\u7d22',
-    chip: 'chip-search',
-    type: 'exact',
-    openInNewTab: false,
-  },
+  { key: 'home', href: '/', icon: Home, label: '首页' },
+  { key: 'movie', href: '/douban?type=movie', icon: Film, label: '电影' },
+  { key: 'tv', href: '/douban?type=tv', icon: Tv, label: '剧集' },
+  { key: 'anime', href: '/douban?type=anime', icon: Cat, label: '动漫' },
+  { key: 'show', href: '/douban?type=show', icon: Clover, label: '综艺' },
   {
     key: 'source-browser',
     href: '/source-browser',
     icon: SourceBrowserIcon,
-    label: '\u6e90\u6d4f\u89c8\u5668',
-    chip: 'chip-source-browser',
-    type: 'exact',
-    openInNewTab: false,
-  },
-  {
-    key: 'movie',
-    href: '/douban?type=movie',
-    icon: Film,
-    label: '\u7535\u5f71',
-    chip: 'chip-movie',
-    type: 'douban',
-    doubanType: 'movie',
-    openInNewTab: false,
-  },
-  {
-    key: 'tv',
-    href: '/douban?type=tv',
-    icon: Tv,
-    label: '\u5267\u96c6',
-    chip: 'chip-tv',
-    type: 'douban',
-    doubanType: 'tv',
-    openInNewTab: false,
-  },
-  {
-    key: 'anime',
-    href: '/douban?type=anime',
-    icon: Cat,
-    label: '\u52a8\u6f2b',
-    chip: 'chip-anime',
-    type: 'douban',
-    doubanType: 'anime',
-    openInNewTab: false,
-  },
-  {
-    key: 'show',
-    href: '/douban?type=show',
-    icon: Clover,
-    label: '\u7efc\u827a',
-    chip: 'chip-show',
-    type: 'douban',
-    doubanType: 'show',
-    openInNewTab: false,
+    label: '源浏览',
   },
 ];
 
-function computeActiveKey(pathname: string, type: string | null): string {
-  if (pathname.startsWith('/douban') && type) {
-    return type;
-  }
+const CUSTOM_NAV_ITEM: NavItem = {
+  key: 'custom',
+  href: '/douban?type=custom',
+  icon: Star,
+  label: '自定义',
+};
 
-  switch (pathname) {
-    case '/':
-      return 'home';
-    case '/search':
-      return 'search';
-    case '/source-browser':
-      return 'source-browser';
-    default:
-      return '';
+function computeActiveKey(pathname: string, type: string | null): string {
+  if (pathname.startsWith('/douban')) {
+    return type || 'movie';
   }
+  if (pathname === '/') return 'home';
+  if (pathname.startsWith('/source-browser')) return 'source-browser';
+  if (pathname.startsWith('/me')) return 'me';
+  return '';
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export function TopNavbarSkeleton() {
+  return (
+    <header className='hidden md:block fixed top-0 left-0 right-0 z-900'>
+      <div className='mx-auto max-w-7xl px-4'>
+        <div className='mt-2.5 h-14 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] backdrop-blur-md' />
+      </div>
+    </header>
+  );
 }
 
 function TopNavbar() {
   const { siteName } = useSite();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const router = useRouter();
 
   const currentType = useMemo(() => searchParams.get('type'), [searchParams]);
-  const navScrollRef = useRef<HTMLDivElement>(null);
-  const navItemRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
-  const didInitialAlignRef = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [activeTabKey, setActiveTabKey] = useState(() =>
-    computeActiveKey(pathname, currentType),
-  );
-  const navItems = BASE_NAV_ITEMS;
-  const [isNavOverflowing, setIsNavOverflowing] = useState(false);
-  const [showLeftMask, setShowLeftMask] = useState(false);
-  const [showRightMask, setShowRightMask] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const [hasCustomCategories, setHasCustomCategories] = useState(false);
+  const [activeTabKey, setActiveTabKey] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
 
+  // 客户端同步激活态与自定义分类（首帧渲染稳定结构，避免闪烁）
   useEffect(() => {
-    const newKey = computeActiveKey(pathname, currentType);
-    setActiveTabKey(newKey);
-  }, [pathname, currentType]);
-
-  const updateScrollMask = useCallback(() => {
-    const container = navScrollRef.current;
-    if (!container) {
-      setIsNavOverflowing(false);
-      setShowLeftMask(false);
-      setShowRightMask(false);
-      return;
+    setMounted(true);
+    const runtimeConfig = (
+      window as typeof window & {
+        RUNTIME_CONFIG?: { CUSTOM_CATEGORIES?: unknown[] };
+      }
+    ).RUNTIME_CONFIG;
+    if (
+      Array.isArray(runtimeConfig?.CUSTOM_CATEGORIES) &&
+      runtimeConfig.CUSTOM_CATEGORIES.length > 0
+    ) {
+      setHasCustomCategories(true);
     }
-
-    const maxScrollLeft = Math.max(
-      0,
-      container.scrollWidth - container.clientWidth,
-    );
-    const nextOverflowing = maxScrollLeft > 2;
-
-    const nextLeft = container.scrollLeft > 2;
-    const nextRight = maxScrollLeft - container.scrollLeft > 2;
-
-    setIsNavOverflowing((prev) =>
-      prev === nextOverflowing ? prev : nextOverflowing,
-    );
-    setShowLeftMask((prev) => (prev === nextLeft ? prev : nextLeft));
-    setShowRightMask((prev) => (prev === nextRight ? prev : nextRight));
   }, []);
 
-  const alignActiveTab = useCallback(
-    (behavior: ScrollBehavior) => {
-      if (!activeTabKey) return;
+  useEffect(() => {
+    if (!mounted) return;
+    setActiveTabKey(computeActiveKey(pathname, currentType));
+  }, [mounted, pathname, currentType]);
 
-      const container = navScrollRef.current;
-      const target = navItemRefs.current[activeTabKey];
-      if (!container || !target) return;
+  // 快捷键 `/` 聚焦搜索框（焦点在输入控件内时不响应）
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== '/' ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.isComposing
+      ) {
+        return;
+      }
+      if (isEditableElement(event.target)) return;
+      if (document.querySelector('dialog[open]')) return;
 
-      const targetCenter = target.offsetLeft + target.offsetWidth / 2;
-      const nextLeft = targetCenter - container.clientWidth / 2;
-      const maxScrollLeft = Math.max(
-        0,
-        container.scrollWidth - container.clientWidth,
-      );
-      const clampedLeft = Math.min(Math.max(nextLeft, 0), maxScrollLeft);
+      const input = searchInputRef.current;
+      if (!input) return;
+      event.preventDefault();
+      input.focus();
+      input.select();
+    };
 
-      container.scrollTo({
-        left: clampedLeft,
-        behavior,
-      });
-    },
-    [activeTabKey],
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
+
+  const navItems = useMemo(
+    () =>
+      hasCustomCategories
+        ? [...BASE_NAV_ITEMS, CUSTOM_NAV_ITEM]
+        : BASE_NAV_ITEMS,
+    [hasCustomCategories],
   );
 
-  useEffect(() => {
-    const container = navScrollRef.current;
-    if (!container) return;
-
-    const handleScroll = () => {
-      updateScrollMask();
-    };
-
-    const handleResize = () => {
-      updateScrollMask();
-      alignActiveTab('auto');
-    };
-
-    handleResize();
-    container.addEventListener('scroll', handleScroll, { passive: true });
-    window.addEventListener('resize', handleResize);
-
-    return () => {
-      container.removeEventListener('scroll', handleScroll);
-      window.removeEventListener('resize', handleResize);
-    };
-  }, [alignActiveTab, updateScrollMask]);
-
-  useEffect(() => {
-    const behavior: ScrollBehavior = didInitialAlignRef.current
-      ? 'smooth'
-      : 'auto';
-    didInitialAlignRef.current = true;
-
-    const frame = window.requestAnimationFrame(() => {
-      alignActiveTab(behavior);
-      updateScrollMask();
-    });
-
-    return () => {
-      window.cancelAnimationFrame(frame);
-    };
-  }, [activeTabKey, alignActiveTab, updateScrollMask]);
-
   const handleTabClick = useCallback((itemKey: string) => {
-    return (_e: MouseEvent<HTMLAnchorElement>) => {
+    return () => {
       setActiveTabKey(itemKey);
     };
   }, []);
 
+  const handleSearchSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const trimmed = searchQuery.trim();
+      if (trimmed) {
+        router.push(`/search?q=${encodeURIComponent(trimmed)}`);
+      } else {
+        router.push('/search');
+      }
+      searchInputRef.current?.blur();
+    },
+    [router, searchQuery],
+  );
+
+  const isMeActive = mounted && activeTabKey === 'me';
+
   return (
-    <header
-      className='hidden md:block fixed top-0 left-0 right-0 z-900'
-      style={{
-        contain: 'layout paint',
-      }}
-    >
+    <header className='hidden md:block fixed top-0 left-0 right-0 z-900'>
       <div className='mx-auto max-w-7xl px-4'>
-        <div className='mt-2 rounded-2xl border border-white/10 bg-white/85 dark:bg-gray-900/85 md:bg-white/45 md:dark:bg-gray-900/55 shadow-[0_0_1px_0_rgba(255,255,255,0.35),0_8px_20px_-12px_rgba(15,23,42,0.45)] backdrop-blur-none md:backdrop-blur-sm'>
-          <nav className='flex h-14 items-center gap-2 px-3 lg:gap-3'>
-            <div className='flex shrink-0 items-center gap-2 min-w-0'>
+        <div className='mt-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_10px_32px_-16px_rgba(0,0,0,0.65)] backdrop-blur-md'>
+          <nav
+            aria-label='主导航'
+            className='flex h-14 items-center justify-between gap-3 px-4'
+          >
+            {/* 左侧：单色品牌标识 + 导航链接 */}
+            <div className='flex min-w-0 items-center gap-4 lg:gap-6'>
               <FastLink
                 href='/'
                 prefetch={false}
                 useTransitionNav
                 onClick={handleTabClick('home')}
-                className='shrink-0 select-none hover:opacity-90 transition-opacity'
+                className='shrink-0 select-none text-lg font-semibold tracking-tight text-[var(--ink-primary)] transition-opacity hover:opacity-85'
               >
-                <span className='text-xl font-black tracking-tight deco-brand'>
-                  {siteName || 'DecoTV'}
-                </span>
+                {siteName || 'DecoTV'}
               </FastLink>
-            </div>
 
-            <div className='relative min-w-0 flex-1'>
-              <div
-                className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-6 rounded-l-2xl bg-linear-to-r from-white/95 to-transparent dark:from-gray-900/95 transition-opacity duration-200 ${
-                  showLeftMask ? 'opacity-100' : 'opacity-0'
-                }`}
-              />
-              <div
-                className={`pointer-events-none absolute inset-y-0 right-0 z-10 w-6 rounded-r-2xl bg-linear-to-l from-white/95 to-transparent dark:from-gray-900/95 transition-opacity duration-200 ${
-                  showRightMask ? 'opacity-100' : 'opacity-0'
-                }`}
-              />
-
-              <div
-                ref={navScrollRef}
-                className={`flex items-center gap-2 overflow-x-auto px-2 py-0.5 scroll-smooth whitespace-nowrap [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden ${
-                  isNavOverflowing ? 'justify-start' : 'justify-center'
-                }`}
-              >
+              <div className='flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar py-0.5'>
                 {navItems.map((item) => {
                   const Icon = item.icon;
-                  const openInNewTab = item.openInNewTab;
-                  const active = activeTabKey === item.key;
-                  const activeRingClass =
-                    item.key === 'source-browser'
-                      ? 'ring-2 ring-emerald-400/70'
-                      : 'ring-2 ring-purple-400/60';
+                  const active = mounted && activeTabKey === item.key;
 
                   return (
                     <FastLink
                       key={item.key}
-                      ref={(element) => {
-                        navItemRefs.current[item.key] = element;
-                      }}
                       href={item.href}
                       prefetch={false}
-                      useTransitionNav={!openInNewTab}
-                      onClick={
-                        openInNewTab ? undefined : handleTabClick(item.key)
-                      }
-                      target={openInNewTab ? '_blank' : undefined}
-                      rel={openInNewTab ? 'noopener noreferrer' : undefined}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] lg:gap-2 lg:px-4 lg:text-sm hover:opacity-90 transition-all glass-chip chip-glow chip-theme ${item.chip} ${
-                        active ? activeRingClass : ''
+                      useTransitionNav
+                      onClick={handleTabClick(item.key)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
+                        active
+                          ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                          : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
                       }`}
                     >
-                      <Icon className='h-4 w-4' />
+                      <Icon className='h-3.5 w-3.5 shrink-0' />
                       <span>{item.label}</span>
                     </FastLink>
                   );
@@ -314,7 +223,54 @@ function TopNavbar() {
               </div>
             </div>
 
-            <div className='flex shrink-0 items-center gap-2'>
+            {/* 右侧：紧凑搜索框 + 我的 + 用户菜单 */}
+            <div className='flex shrink-0 items-center gap-2 lg:gap-2.5'>
+              <form
+                onSubmit={handleSearchSubmit}
+                role='search'
+                className='relative flex items-center'
+              >
+                <Search
+                  className='pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--ink-muted)]'
+                  aria-hidden='true'
+                />
+                <input
+                  ref={searchInputRef}
+                  type='search'
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onFocus={() => setSearchFocused(true)}
+                  onBlur={() => setSearchFocused(false)}
+                  placeholder='搜索影片'
+                  aria-label='搜索影片'
+                  className='h-9 w-36 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] pl-8 pr-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-all focus:w-52 focus:border-[var(--border-strong)] focus:bg-white/[0.08] focus:outline-none lg:w-44 lg:text-[13px] lg:focus:w-60'
+                />
+                {!searchFocused && !searchQuery && (
+                  <kbd
+                    aria-hidden='true'
+                    className='pointer-events-none absolute right-2.5 hidden rounded border border-[var(--border-subtle)] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-muted)] lg:inline-block'
+                  >
+                    /
+                  </kbd>
+                )}
+              </form>
+
+              <FastLink
+                href='/me'
+                prefetch={false}
+                useTransitionNav
+                onClick={handleTabClick('me')}
+                aria-current={isMeActive ? 'page' : undefined}
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
+                  isMeActive
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Bookmark className='h-3.5 w-3.5 shrink-0' />
+                <span>我的</span>
+              </FastLink>
+
               <UserMenu />
             </div>
           </nav>

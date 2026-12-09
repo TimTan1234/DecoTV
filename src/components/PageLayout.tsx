@@ -15,8 +15,8 @@ const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
       {/* 移动端头部 */}
       <MobileHeader showBackButton={activePath === '/play'} />
 
-      {/* 主要布局容器：桌面端移除侧边栏，改为顶部导航占位 */}
-      <div className='w-full min-h-dvh md:min-h-auto pt-[calc(3rem+env(safe-area-inset-top))] md:pt-17'>
+      {/* 主要布局容器：顶部导航占位 */}
+      <div className='w-full min-h-dvh md:min-h-auto pt-[calc(3rem+env(safe-area-inset-top))] md:pt-[4.5rem]'>
         {/* 主内容区域 */}
         <div className='relative min-w-0 flex-1 transition-all duration-300'>
           {/* 桌面端左上角返回按钮 */}

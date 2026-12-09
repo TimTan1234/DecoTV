@@ -16,7 +16,7 @@ import { GlobalErrorIndicator } from '../components/GlobalErrorIndicator';
 import NavbarGate from '../components/NavbarGate';
 import ServiceWorkerRegister from '../components/ServiceWorkerRegister';
 import { SiteProvider } from '../components/SiteProvider';
-import TopNavbar from '../components/TopNavbar';
+import TopNavbar, { TopNavbarSkeleton } from '../components/TopNavbar';
 
 const inter = Inter({ subsets: ['latin'] });
 export const dynamic = 'force-dynamic';
@@ -151,7 +151,7 @@ export default async function RootLayout({
           <SiteProvider siteName={siteName} announcement={announcement}>
             <ServiceWorkerRegister />
             <NavbarGate>
-              <Suspense fallback={null}>
+              <Suspense fallback={<TopNavbarSkeleton />}>
                 <TopNavbar />
               </Suspense>
             </NavbarGate>

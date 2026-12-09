@@ -139,7 +139,6 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-primary);
-  font-variant-numeric: tabular-nums;
 }
 
 /* 纯 CSS 静态低饱和径向氛围光（替代 ParticleBackground） */

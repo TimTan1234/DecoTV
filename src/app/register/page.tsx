@@ -231,19 +231,18 @@ function RegisterPageClient() {
   // 如果未启用注册
   if (!registrationEnabled) {
     return (
-      <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden login-bg'>
-        <div className='absolute inset-0 bg-linear-to-br from-purple-900/20 via-blue-900/20 to-pink-900/20 dark:from-purple-900/40 dark:via-blue-900/40 dark:to-pink-900/40 animate-gradient-shift'></div>
-        <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-10 dark:border dark:border-zinc-800 text-center'>
-          <AlertCircle className='w-16 h-16 mx-auto mb-4 text-yellow-500' />
-          <h2 className='text-2xl font-bold mb-4 text-gray-900 dark:text-gray-100'>
+      <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'>
+        <div className='relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl text-center'>
+          <AlertCircle className='w-14 h-14 mx-auto mb-4 text-amber-400' />
+          <h2 className='text-xl font-semibold mb-3 text-[var(--ink-primary)]'>
             注册功能未开启
           </h2>
-          <p className='text-gray-600 dark:text-gray-400 mb-6'>
+          <p className='text-sm text-[var(--ink-secondary)] mb-6'>
             管理员未启用用户注册功能，请联系管理员或使用已有账号登录。
           </p>
           <Link
             href='/login'
-            className='inline-block px-6 py-3 bg-linear-to-r from-purple-600 via-fuchsia-600 to-pink-600 text-white rounded-lg font-semibold hover:brightness-110 transition-all'
+            className='btn-action inline-flex items-center justify-center px-6 py-2.5 text-sm'
           >
             返回登录
           </Link>
@@ -256,21 +255,20 @@ function RegisterPageClient() {
   // 如果存储模式不支持
   if (storageType === 'localstorage') {
     return (
-      <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden login-bg'>
-        <div className='absolute inset-0 bg-linear-to-br from-purple-900/20 via-blue-900/20 to-pink-900/20 dark:from-purple-900/40 dark:via-blue-900/40 dark:to-pink-900/40 animate-gradient-shift'></div>
-        <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-10 dark:border dark:border-zinc-800 text-center'>
-          <AlertCircle className='w-16 h-16 mx-auto mb-4 text-red-500' />
-          <h2 className='text-2xl font-bold mb-4 text-gray-900 dark:text-gray-100'>
+      <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'>
+        <div className='relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl text-center'>
+          <AlertCircle className='w-14 h-14 mx-auto mb-4 text-red-400' />
+          <h2 className='text-xl font-semibold mb-3 text-[var(--ink-primary)]'>
             不支持用户注册
           </h2>
-          <p className='text-gray-600 dark:text-gray-400 mb-6'>
+          <p className='text-sm text-[var(--ink-secondary)] mb-6'>
             当前存储模式为 LocalStorage，不支持多用户注册。
             <br />
             请联系管理员配置 Redis/Upstash/Kvrocks 存储。
           </p>
           <Link
             href='/login'
-            className='inline-block px-6 py-3 bg-linear-to-r from-purple-600 via-fuchsia-600 to-pink-600 text-white rounded-lg font-semibold hover:brightness-110 transition-all'
+            className='btn-action inline-flex items-center justify-center px-6 py-2.5 text-sm'
           >
             返回登录
           </Link>
@@ -281,24 +279,16 @@ function RegisterPageClient() {
   }
 
   return (
-    <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden login-bg'>
-      {/* Animated background gradient */}
-      <div className='absolute inset-0 bg-linear-to-br from-purple-900/20 via-blue-900/20 to-pink-900/20 dark:from-purple-900/40 dark:via-blue-900/40 dark:to-pink-900/40 animate-gradient-shift'></div>
-
-      {/* Floating orbs */}
-      <div className='absolute top-1/4 left-1/4 w-32 h-32 bg-purple-500/30 rounded-full blur-xl animate-float-slow'></div>
-      <div className='absolute top-3/4 right-1/4 w-24 h-24 bg-blue-500/30 rounded-full blur-xl animate-float-slower'></div>
-      <div className='absolute bottom-1/4 left-1/3 w-20 h-20 bg-pink-500/30 rounded-full blur-xl animate-float'></div>
-
-      <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-6 sm:p-10 dark:border dark:border-zinc-800 login-card'>
+    <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'>
+      <div className='relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl'>
         <div className='text-center mb-6'>
-          <h1 className='tracking-tight text-3xl sm:text-4xl font-extrabold mb-2 bg-clip-text neon-text neon-flicker'>
+          <h1 className='tracking-tight text-3xl font-semibold mb-1.5 text-[var(--ink-primary)]'>
             {siteName}
           </h1>
-          <p className='text-sm text-gray-600 dark:text-gray-400'>创建新账号</p>
+          <p className='text-sm text-[var(--ink-secondary)]'>创建新账号</p>
         </div>
 
-        <form onSubmit={handleSubmit} className='space-y-4 sm:space-y-5'>
+        <form onSubmit={handleSubmit} className='space-y-4'>
           {/* 用户名 */}
           <div>
             <label htmlFor='username' className='sr-only'>
@@ -308,17 +298,17 @@ function RegisterPageClient() {
               id='username'
               type='text'
               autoComplete='username'
-              className={`block w-full rounded-2xl border-0 py-3 px-4 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ${
+              className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
                 getUsernameError()
-                  ? 'ring-red-500 focus:ring-red-500'
-                  : 'ring-white/60 dark:ring-white/20 focus:ring-purple-500'
-              } placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:outline-none text-sm sm:text-base bg-white/60 dark:bg-zinc-800/60 backdrop-blur transition-all duration-300 hover:ring-purple-400 focus:shadow-lg focus:shadow-purple-500/25 login-input`}
+                  ? 'border-red-500/70'
+                  : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+              }`}
               placeholder='用户名 (3-20字符)'
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
             {getUsernameError() && (
-              <p className='mt-1 text-xs text-red-600 dark:text-red-400 pl-1'>
+              <p className='mt-1 text-xs text-red-400 pl-1'>
                 {getUsernameError()}
               </p>
             )}
@@ -333,17 +323,17 @@ function RegisterPageClient() {
               id='password'
               type='password'
               autoComplete='new-password'
-              className={`block w-full rounded-2xl border-0 py-3 px-4 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ${
+              className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
                 getPasswordError()
-                  ? 'ring-red-500 focus:ring-red-500'
-                  : 'ring-white/60 dark:ring-white/20 focus:ring-purple-500'
-              } placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:outline-none text-sm sm:text-base bg-white/60 dark:bg-zinc-800/60 backdrop-blur transition-all duration-300 hover:ring-purple-400 focus:shadow-lg focus:shadow-purple-500/25 login-input`}
+                  ? 'border-red-500/70'
+                  : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+              }`}
               placeholder='密码 (至少6位)'
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
             {getPasswordError() && (
-              <p className='mt-1 text-xs text-red-600 dark:text-red-400 pl-1'>
+              <p className='mt-1 text-xs text-red-400 pl-1'>
                 {getPasswordError()}
               </p>
             )}
@@ -358,17 +348,17 @@ function RegisterPageClient() {
               id='confirmPassword'
               type='password'
               autoComplete='new-password'
-              className={`block w-full rounded-2xl border-0 py-3 px-4 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ${
+              className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
                 getConfirmPasswordError()
-                  ? 'ring-red-500 focus:ring-red-500'
-                  : 'ring-white/60 dark:ring-white/20 focus:ring-purple-500'
-              } placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:outline-none text-sm sm:text-base bg-white/60 dark:bg-zinc-800/60 backdrop-blur transition-all duration-300 hover:ring-purple-400 focus:shadow-lg focus:shadow-purple-500/25 login-input`}
+                  ? 'border-red-500/70'
+                  : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+              }`}
               placeholder='确认密码'
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
             />
             {getConfirmPasswordError() && (
-              <p className='mt-1 text-xs text-red-600 dark:text-red-400 pl-1'>
+              <p className='mt-1 text-xs text-red-400 pl-1'>
                 {getConfirmPasswordError()}
               </p>
             )}
@@ -384,7 +374,7 @@ function RegisterPageClient() {
                 id='captcha'
                 type='text'
                 autoComplete='off'
-                className='block w-full min-w-0 flex-1 rounded-2xl border-0 py-3 px-4 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-white/60 dark:ring-white/20 placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:ring-purple-500 focus:outline-none text-sm sm:text-base bg-white/60 dark:bg-zinc-800/60 backdrop-blur transition-all duration-300 hover:ring-purple-400 focus:shadow-lg focus:shadow-purple-500/25 login-input uppercase'
+                className='block w-full min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] px-4 py-3 text-sm sm:text-base uppercase text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
                 placeholder='验证码'
                 value={captcha}
                 onChange={(e) => setCaptcha(e.target.value.toUpperCase())}
@@ -393,12 +383,12 @@ function RegisterPageClient() {
               {/* 验证码图片 */}
               <div className='relative shrink-0'>
                 {captchaLoading ? (
-                  <div className='w-25 sm:w-30 h-full min-h-11.5 bg-gray-200 dark:bg-gray-700 rounded-2xl flex items-center justify-center'>
-                    <RefreshCw className='w-5 h-5 animate-spin text-gray-400' />
+                  <div className='w-25 sm:w-30 h-full min-h-11.5 rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] flex items-center justify-center'>
+                    <RefreshCw className='w-5 h-5 animate-spin text-[var(--ink-muted)]' />
                   </div>
                 ) : (
                   <div
-                    className='w-25 sm:w-30 h-full min-h-11.5 rounded-2xl overflow-hidden cursor-pointer hover:opacity-80 transition-opacity bg-white/50 dark:bg-zinc-800/50 flex items-center justify-center'
+                    className='w-25 sm:w-30 h-full min-h-11.5 rounded-xl border border-[var(--border-subtle)] overflow-hidden cursor-pointer hover:opacity-85 transition-opacity bg-white/[0.08] flex items-center justify-center'
                     onClick={loadCaptcha}
                     dangerouslySetInnerHTML={{ __html: captchaSvg }}
                   />
@@ -409,19 +399,15 @@ function RegisterPageClient() {
 
           {/* 错误提示 */}
           {error && (
-            <div className='p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl'>
-              <p className='text-sm text-red-600 dark:text-red-400 text-center'>
-                {error}
-              </p>
+            <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3'>
+              <p className='text-sm text-red-300 text-center'>{error}</p>
             </div>
           )}
 
           {/* 成功提示 */}
           {success && (
-            <div className='p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-2xl'>
-              <p className='text-sm text-green-600 dark:text-green-400 text-center'>
-                {success}
-              </p>
+            <div className='rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3'>
+              <p className='text-sm text-emerald-300 text-center'>{success}</p>
             </div>
           )}
 
@@ -438,19 +424,19 @@ function RegisterPageClient() {
               !!getPasswordError() ||
               !!getConfirmPasswordError()
             }
-            className='inline-flex w-full justify-center rounded-2xl bg-linear-to-r from-purple-600 via-fuchsia-600 to-pink-600 py-3.5 text-base font-bold text-white shadow-lg transition-all duration-300 hover:brightness-110 hover:scale-[1.02] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:scale-100 neon-pulse login-button'
+            className='btn-action inline-flex w-full justify-center py-3 text-sm sm:text-base disabled:cursor-not-allowed disabled:opacity-40'
           >
             {loading ? '注册中...' : '立即注册'}
           </button>
 
           {/* 登录链接 */}
-          <div className='text-center pt-2'>
+          <div className='text-center pt-1'>
             <Link
               href='/login'
-              className='text-sm font-medium text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300 transition-colors'
+              className='text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
             >
               已有账号？
-              <span className='underline decoration-2 underline-offset-4'>
+              <span className='underline decoration-1 underline-offset-4'>
                 立即登录
               </span>
             </Link>

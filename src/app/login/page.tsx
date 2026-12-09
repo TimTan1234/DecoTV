@@ -240,7 +240,7 @@ function LoginPageClient() {
   };
 
   return (
-    <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden login-bg'>
+    <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'>
       {/* 自定义背景图 */}
       {loginBackground && (
         <>
@@ -262,42 +262,30 @@ function LoginPageClient() {
             }}
           >
             {/* 背景遮罩层，提升文字可读性 */}
-            <div className='absolute inset-0 bg-black/40 dark:bg-black/60' />
+            <div className='absolute inset-0 bg-black/65' />
           </div>
         </>
       )}
 
-      {/* Animated background gradient - 仅在没有自定义背景时显示 */}
-      {!loginBackground && (
-        <>
-          <div className='absolute inset-0 bg-linear-to-br from-purple-900/20 via-blue-900/20 to-pink-900/20 dark:from-purple-900/40 dark:via-blue-900/40 dark:to-pink-900/40 animate-gradient-shift'></div>
-
-          {/* Floating orbs */}
-          <div className='absolute top-1/4 left-1/4 w-32 h-32 bg-purple-500/30 rounded-full blur-xl animate-float-slow'></div>
-          <div className='absolute top-3/4 right-1/4 w-24 h-24 bg-blue-500/30 rounded-full blur-xl animate-float-slower'></div>
-          <div className='absolute bottom-1/4 left-1/3 w-20 h-20 bg-pink-500/30 rounded-full blur-xl animate-float'></div>
-        </>
-      )}
-
-      <div className='relative z-10 w-full max-w-md rounded-3xl bg-linear-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 backdrop-blur-xl shadow-2xl p-10 dark:border dark:border-zinc-800 login-card'>
-        <h1 className='tracking-tight text-center text-4xl font-extrabold mb-8 bg-clip-text neon-text neon-flicker'>
+      <div className='relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl'>
+        <h1 className='mb-8 text-center text-3xl font-semibold tracking-tight text-[var(--ink-primary)]'>
           {siteName}
         </h1>
         {authMode === 'public' ? (
           <div className='space-y-4 text-center'>
-            <p className='text-sm text-gray-700 dark:text-gray-200'>
+            <p className='text-sm text-[var(--ink-secondary)]'>
               当前已开启免登录家庭模式
             </p>
             <button
               type='button'
               onClick={() => router.replace('/')}
-              className='inline-flex w-full justify-center rounded-lg bg-green-600 py-3 text-base font-semibold text-white shadow-lg transition-all duration-300 hover:brightness-110 disabled:opacity-50'
+              className='btn-action inline-flex w-full justify-center py-3 text-sm sm:text-base disabled:opacity-50'
             >
               进入首页
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className='space-y-8'>
+          <form onSubmit={handleSubmit} className='space-y-5'>
             {shouldAskUsername && (
               <div>
                 <label htmlFor='username' className='sr-only'>
@@ -307,7 +295,7 @@ function LoginPageClient() {
                   id='username'
                   type='text'
                   autoComplete='username'
-                  className='block w-full rounded-lg border-0 py-3 px-4 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-white/60 dark:ring-white/20 placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:ring-purple-500 focus:outline-none sm:text-base bg-white/60 dark:bg-zinc-800/60 backdrop-blur transition-all duration-300 hover:ring-purple-400 focus:shadow-lg focus:shadow-purple-500/25 login-input'
+                  className='block w-full rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
                   placeholder='输入用户名'
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
@@ -323,16 +311,14 @@ function LoginPageClient() {
                 id='password'
                 type='password'
                 autoComplete='current-password'
-                className='block w-full rounded-lg border-0 py-3 px-4 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-white/60 dark:ring-white/20 placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:ring-purple-500 focus:outline-none sm:text-base bg-white/60 dark:bg-zinc-800/60 backdrop-blur transition-all duration-300 hover:ring-purple-400 focus:shadow-lg focus:shadow-purple-500/25 login-input'
+                className='block w-full rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
                 placeholder='输入访问密码'
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
 
-            {error && (
-              <p className='text-sm text-red-600 dark:text-red-400'>{error}</p>
-            )}
+            {error && <p className='text-sm text-red-400'>{error}</p>}
 
             {/* 登录按钮 */}
             <button
@@ -340,17 +326,17 @@ function LoginPageClient() {
               disabled={
                 !password || loading || (shouldAskUsername && !username)
               }
-              className='inline-flex w-full justify-center rounded-lg bg-linear-to-r from-purple-600 via-fuchsia-600 to-pink-600 py-3 text-base font-semibold text-white shadow-lg transition-all duration-300 hover:brightness-110 hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50 neon-pulse login-button'
+              className='btn-action inline-flex w-full justify-center py-3 text-sm sm:text-base disabled:cursor-not-allowed disabled:opacity-40'
             >
               {loading ? '登录中...' : '登录'}
             </button>
 
             {/* 注册链接 */}
             {registrationEnabled && (
-              <div className='text-center'>
+              <div className='pt-1 text-center'>
                 <Link
                   href='/register'
-                  className='text-sm text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300 transition-colors'
+                  className='text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
                 >
                   没有账号？立即注册
                 </Link>
