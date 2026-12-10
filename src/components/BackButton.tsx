@@ -1,13 +1,14 @@
-import { ArrowLeft } from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 
 export function BackButton() {
   return (
     <button
+      type='button'
       onClick={() => window.history.back()}
-      className='w-10 h-10 p-2 rounded-full flex items-center justify-center text-gray-600 hover:bg-gray-200/50 dark:text-gray-300 dark:hover:bg-gray-700/50 transition-colors'
-      aria-label='Back'
+      className='-ml-2 inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-primary)] transition-colors hover:bg-white/[0.08] active:bg-white/[0.14]'
+      aria-label='返回'
     >
-      <ArrowLeft className='w-full h-full' />
+      <ChevronLeft className='h-6 w-6' aria-hidden='true' />
     </button>
   );
 }
