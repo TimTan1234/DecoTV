@@ -279,8 +279,9 @@ function SearchPageClient() {
       });
       let max = 0;
       let res = 0;
+      // 取最多源一致的集数；票数相同时取集数多的，避免被打包成 1 集的源带偏成电影
       countMap.forEach((v, k) => {
-        if (v > max) {
+        if (v > max || (v === max && k > res)) {
           max = v;
           res = k;
         }
@@ -485,10 +486,12 @@ function SearchPageClient() {
       const keyOrder: string[] = []; // 记录键出现的顺序
 
       relevantResults.forEach((item) => {
-        // 使用 title + year + type 作为键，year 必然存在，但依然兜底 'unknown'
-        const key = `${(item.title || '').replaceAll(' ', '')}-${
-          item.year || 'unknown'
-        }-${(item.episodes?.length ?? 0) === 1 ? 'movie' : 'tv'}`;
+        // 按「规范化片名 + 年份」合并：去掉空格、括号和分隔符，
+        // 不区分电影/剧集（部分源把整部短剧打包成 1 集，会被误判为电影）
+        const key = `${(item.title || '').replace(
+          /[\s()（）[\]【】·・\-_:：]/g,
+          '',
+        )}-${item.year || 'unknown'}`;
         const arr = map.get(key) || [];
 
         // 如果是新的键，记录其顺序
