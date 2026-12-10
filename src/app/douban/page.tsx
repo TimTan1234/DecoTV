@@ -1140,13 +1140,6 @@ function DoubanPageClient() {
             : '自定义';
   };
 
-  const getPageDescription = () => {
-    if (type === 'anime' && primarySelection === '每日放送') {
-      return '来自 Bangumi 番组计划的精选内容';
-    }
-    return '来自豆瓣的精选内容';
-  };
-
   const getActivePath = () => {
     const params = new URLSearchParams();
     if (type) params.set('type', type);
@@ -1161,11 +1154,11 @@ function DoubanPageClient() {
   return (
     <PageLayout activePath={getActivePath()}>
       <div className='mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-12 overflow-visible'>
-        {/* 轻玻璃筛选栏（三页统一） */}
+        {/* 轻玻璃筛选栏：移动端顶部为类型切换 + 筛选开关；桌面端类型由顶栏提供，筛选常驻 */}
         <section className='mb-6 sm:mb-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
-          <div className='flex flex-wrap items-center justify-between gap-3'>
+          <h1 className='sr-only'>{getPageTitle()}</h1>
+          <div className='flex items-center justify-between gap-3 md:hidden'>
             <div className='min-w-0'>
-              <h1 className='sr-only'>{getPageTitle()}</h1>
               <nav
                 aria-label='片库类型'
                 className='inline-flex max-w-full gap-1 overflow-x-auto no-scrollbar rounded-full border border-[var(--border-subtle)] bg-white/[0.04] p-1'
@@ -1199,17 +1192,14 @@ function DoubanPageClient() {
                   );
                 })}
               </nav>
-              <p className='mt-2 text-xs sm:text-sm text-[var(--ink-secondary)]'>
-                {getPageDescription()}
-              </p>
             </div>
             <button
               type='button'
               onClick={() => setFiltersExpanded((prev) => !prev)}
               aria-expanded={filtersExpanded}
-              className='inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+              className='inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
             >
-              <span>{filtersExpanded ? '收起筛选' : '展开筛选'}</span>
+              <span>筛选</span>
               <ChevronDown
                 className={`h-3.5 w-3.5 transition-transform duration-200 ${
                   filtersExpanded ? 'rotate-180' : ''
@@ -1219,41 +1209,45 @@ function DoubanPageClient() {
             </button>
           </div>
 
-          {filtersExpanded && (
-            <div className='mt-4 border-t border-[var(--border-subtle)] pt-4'>
-              {type !== 'custom' ? (
-                <DoubanSelector
-                  type={type as 'movie' | 'tv' | 'show' | 'anime'}
-                  primarySelection={primarySelection}
-                  secondarySelection={secondarySelection}
-                  onPrimaryChange={handlePrimaryChange}
-                  onSecondaryChange={handleSecondaryChange}
-                  onMultiLevelChange={handleMultiLevelChange}
-                  onWeekdayChange={handleWeekdayChange}
-                  currentSource={currentSource}
-                  sourceCategories={
-                    currentSource !== 'auto'
-                      ? filteredSourceCategories
-                      : getFilteredCategories(
-                          type as 'movie' | 'tv' | 'anime' | 'show',
-                        )
-                  }
-                  isLoadingCategories={isLoadingCategories}
-                  onSourceCategoryChange={handleSourceCategoryChange}
-                  selectedSourceCategory={selectedSourceCategory}
-                  hideSourceSelector
-                />
-              ) : (
-                <DoubanCustomSelector
-                  customCategories={customCategories}
-                  primarySelection={primarySelection}
-                  secondarySelection={secondarySelection}
-                  onPrimaryChange={handlePrimaryChange}
-                  onSecondaryChange={handleSecondaryChange}
-                />
-              )}
-            </div>
-          )}
+          <div
+            className={`${
+              filtersExpanded
+                ? 'mt-4 border-t border-[var(--border-subtle)] pt-4'
+                : 'hidden'
+            } md:mt-0 md:block md:border-t-0 md:pt-0`}
+          >
+            {type !== 'custom' ? (
+              <DoubanSelector
+                type={type as 'movie' | 'tv' | 'show' | 'anime'}
+                primarySelection={primarySelection}
+                secondarySelection={secondarySelection}
+                onPrimaryChange={handlePrimaryChange}
+                onSecondaryChange={handleSecondaryChange}
+                onMultiLevelChange={handleMultiLevelChange}
+                onWeekdayChange={handleWeekdayChange}
+                currentSource={currentSource}
+                sourceCategories={
+                  currentSource !== 'auto'
+                    ? filteredSourceCategories
+                    : getFilteredCategories(
+                        type as 'movie' | 'tv' | 'anime' | 'show',
+                      )
+                }
+                isLoadingCategories={isLoadingCategories}
+                onSourceCategoryChange={handleSourceCategoryChange}
+                selectedSourceCategory={selectedSourceCategory}
+                hideSourceSelector
+              />
+            ) : (
+              <DoubanCustomSelector
+                customCategories={customCategories}
+                primarySelection={primarySelection}
+                secondarySelection={secondarySelection}
+                onPrimaryChange={handlePrimaryChange}
+                onSecondaryChange={handleSecondaryChange}
+              />
+            )}
+          </div>
         </section>
 
         {/* 内容展示区域 */}
