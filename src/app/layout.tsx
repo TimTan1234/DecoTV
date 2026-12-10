@@ -35,7 +35,6 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: siteName,
     description: '影视聚合',
-    manifest: '/manifest.json',
     appleWebApp: {
       capable: true,
       title: siteName,
@@ -126,6 +125,12 @@ export default async function RootLayout({
   return (
     <html lang='zh-CN' className='dark' suppressHydrationWarning>
       <head>
+        {/* 站点在 Cloudflare Access 后面，manifest 请求必须带 cookie，否则会被 302 到登录页 */}
+        <link
+          rel='manifest'
+          href='/manifest.json'
+          crossOrigin='use-credentials'
+        />
         <link rel='apple-touch-icon' href='/icons/icon-192x192.png' />
         {/* 将配置序列化后直接写入脚本，浏览器端可通过 window.RUNTIME_CONFIG 获取 */}
         <script
