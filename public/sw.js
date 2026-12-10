@@ -1,7 +1,7 @@
 /* DecoTV 最小 Service Worker：只缓存静态资源，页面离线时回退到 /offline.html。
  * 绝不缓存视频、m3u8、ts 分片、/api/ 以及 Next 的 RSC 请求。
  * 修改缓存策略时请同步提升 VERSION，activate 时会清理旧缓存。 */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const STATIC_CACHE = `decotv-static-${VERSION}`;
 const OFFLINE_URL = '/offline.html';
 // 运行时缓存条目上限，超出后从最旧的开始删除（不删除离线兜底页）
