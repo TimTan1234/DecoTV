@@ -12,6 +12,11 @@ import {
   tmdbSearch,
   toTmdbPosterUrl,
 } from '@/lib/tmdb';
+import type {
+  TmdbMovieDetail,
+  TmdbSearchMediaResult,
+  TmdbTvDetail,
+} from '@/lib/tmdb.types';
 import {
   findMatchingTmdbResult,
   matchTmdbSpotlightResult,
@@ -77,9 +82,59 @@ function isDetailType(value: string | null): value is DetailType {
   return value === 'movie' || value === 'tv';
 }
 
+interface DetailPerson {
+  name: string;
+  role: string;
+  avatar: string;
+}
+
+/**
+ * 详情页用的 TMDB 资料：剧照和中文 logo 一直用；豆瓣失败或缺字段时，
+ * 其余字段用来兜底（简介、海报、演职人员、相似推荐等）。
+ */
 interface DetailArtData {
   backdrop: string | null;
   logo: string | null;
+  type?: 'movie' | 'tv';
+  title?: string;
+  year?: string;
+  overview?: string;
+  poster?: string;
+  genres?: string[];
+  countries?: string[];
+  rating?: number;
+  runtime?: string;
+  episodes?: number;
+  directors?: DetailPerson[];
+  cast?: DetailPerson[];
+  similar?: Array<{
+    title: string;
+    poster: string;
+    year: string;
+    rate: string;
+  }>;
+}
+
+async function findTmdbMatch(
+  title: string,
+  year: string,
+  type: 'movie' | 'tv' | null,
+) {
+  const types: Array<'movie' | 'tv'> = type ? [type] : ['movie', 'tv'];
+  for (const candidate of types) {
+    const result = await tmdbSearch(candidate, title, 1);
+    const matched = findMatchingTmdbResult(
+      result.results || [],
+      candidate,
+      year,
+    );
+    if (matched) return { matched, type: candidate };
+  }
+  return null;
+}
+
+function pickYear(date?: string): string {
+  return /^\d{4}/.test(date || '') ? (date as string).slice(0, 4) : '';
 }
 
 interface DetailArtCacheEntry {
@@ -123,13 +178,12 @@ export async function GET(request: NextRequest) {
   if (action === 'detail-art') {
     const title = (searchParams.get('title') || '').trim();
     const year = (searchParams.get('year') || '').trim();
-    const type = searchParams.get('type');
+    const rawType = searchParams.get('type');
+    // type 可省略：豆瓣失败时详情页不一定知道是电影还是剧集，两种都试
+    const type = isDetailType(rawType) ? rawType : null;
 
-    if (!title || !isDetailType(type)) {
-      return NextResponse.json(
-        { error: 'title 不能为空且 type 必须是 movie 或 tv' },
-        { status: 400 },
-      );
+    if (!title) {
+      return NextResponse.json({ error: 'title 不能为空' }, { status: 400 });
     }
 
     const responseHeaders = {
@@ -140,7 +194,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({}, { status: 200, headers: responseHeaders });
     }
 
-    const cacheKey = `${type}|${title.toLowerCase()}|${year}`;
+    const cacheKey = `${type || 'auto'}|${title.toLowerCase()}|${year}`;
     const cached = getDetailArtCache(cacheKey);
     if (cached !== undefined) {
       return NextResponse.json(cached, {
@@ -150,14 +204,8 @@ export async function GET(request: NextRequest) {
     }
 
     try {
-      const searchResult = await tmdbSearch(type, title, 1);
-      const matched = findMatchingTmdbResult(
-        searchResult.results || [],
-        type,
-        year,
-      );
-
-      if (!matched) {
+      const found = await findTmdbMatch(title, year, type);
+      if (!found) {
         const emptyArt: DetailArtData = { backdrop: null, logo: null };
         setDetailArtCache(cacheKey, emptyArt);
         return NextResponse.json(emptyArt, {
@@ -166,9 +214,19 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      const images = await tmdbGetImages(type, matched.id, {
-        includeImageLanguage: 'zh,null',
-      });
+      const { matched, type: mediaType } = found;
+      // 剧照/logo 之外的请求失败不影响主体，按空处理
+      const [images, detail, credits, similar] = await Promise.all([
+        tmdbGetImages(mediaType, matched.id, {
+          includeImageLanguage: 'zh,null',
+        }),
+        (mediaType === 'movie'
+          ? tmdbGetMovieDetail(matched.id)
+          : tmdbGetTvDetail(matched.id)
+        ).catch(() => null),
+        tmdbGetCredits(mediaType, matched.id).catch(() => null),
+        tmdbGetSimilar(mediaType, matched.id).catch(() => null),
+      ]);
 
       const backdrops = Array.isArray(images.backdrops) ? images.backdrops : [];
       const sortedBackdrops = [...backdrops].sort((a, b) => {
@@ -189,9 +247,66 @@ export async function GET(request: NextRequest) {
         .sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0));
       const logoPath = zhLogos[0]?.file_path || null;
 
+      const movie =
+        mediaType === 'movie' ? (detail as TmdbMovieDetail | null) : null;
+      const tv = mediaType === 'tv' ? (detail as TmdbTvDetail | null) : null;
+      const toPerson = (
+        name: string,
+        role: string | undefined,
+        path: string | null,
+      ): DetailPerson => ({
+        name,
+        role: role || '',
+        avatar: path ? toTmdbPosterUrl(path, 'w185') : '',
+      });
+
       const art: DetailArtData = {
         backdrop: backdropPath ? toTmdbPosterUrl(backdropPath, 'w1280') : null,
         logo: logoPath ? toTmdbPosterUrl(logoPath, 'w500') : null,
+        type: mediaType,
+        title: movie?.title || tv?.name || matched.title || matched.name || '',
+        year: pickYear(
+          movie?.release_date ||
+            tv?.first_air_date ||
+            matched.release_date ||
+            matched.first_air_date,
+        ),
+        overview: (detail?.overview || matched.overview || '').trim(),
+        poster: toTmdbPosterUrl(
+          detail?.poster_path || matched.poster_path || null,
+          'w780',
+        ),
+        genres: (detail?.genres || []).map((g) => g.name).filter(Boolean),
+        countries: (detail?.production_countries || [])
+          .map((c) => c.name)
+          .filter(Boolean),
+        rating:
+          detail?.vote_average && detail.vote_average > 0
+            ? Math.round(detail.vote_average * 10) / 10
+            : undefined,
+        runtime: movie?.runtime ? `${movie.runtime}分钟` : undefined,
+        episodes: tv?.number_of_episodes || undefined,
+        directors: (credits?.crew || [])
+          .filter((member) => member.job === 'Director')
+          .slice(0, 3)
+          .map((member) => toPerson(member.name, '导演', member.profile_path)),
+        cast: (credits?.cast || [])
+          .slice(0, 10)
+          .map((member) =>
+            toPerson(member.name, member.character, member.profile_path),
+          ),
+        similar: ((similar?.results || []) as TmdbSearchMediaResult[])
+          .slice(0, 12)
+          .map((item) => ({
+            title: item.title || item.name || '',
+            poster: toTmdbPosterUrl(item.poster_path || null, 'w342'),
+            year: pickYear(item.release_date || item.first_air_date),
+            rate:
+              item.vote_average && item.vote_average > 0
+                ? item.vote_average.toFixed(1)
+                : '',
+          }))
+          .filter((item) => item.title),
       };
       setDetailArtCache(cacheKey, art);
 

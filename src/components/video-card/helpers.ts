@@ -154,7 +154,10 @@ export function buildVideoTargetUrl({
   const hasValidDoubanId =
     typeof doubanId === 'number' && Number.isFinite(doubanId) && doubanId > 0;
   if (hasValidDoubanId && ((from === 'douban' && !isBangumi) || isAggregate)) {
-    return `/detail/${Math.floor(doubanId)}`;
+    const params = new URLSearchParams({ title: title.trim() });
+    if (year) params.set('year', year);
+    if (searchType) params.set('stype', searchType);
+    return `/detail/${Math.floor(doubanId)}?${params.toString()}`;
   }
   if (from === 'douban' || (isAggregate && !source && !id)) {
     return `/play?title=${encodeURIComponent(title.trim())}${

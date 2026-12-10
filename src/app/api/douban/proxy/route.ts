@@ -231,7 +231,7 @@ interface ScrapedFullData {
   scrapedAt: number;
 }
 
-const RUNTIME_SUBJECT_CACHE_TTL_MS = 30 * 60 * 1000;
+const RUNTIME_SUBJECT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const RUNTIME_REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
 const runtimeSubjectCache = new Map<
   string,
@@ -253,6 +253,12 @@ function setRuntimeSubjectCache(
   subjectId: string,
   data: ScrapedFullData,
 ): void {
+  // 空数据（被反爬拦截）不进热缓存，下次请求重新尝试
+  if (!data.title) return;
+  if (runtimeSubjectCache.size >= 500 && !runtimeSubjectCache.has(subjectId)) {
+    const oldest = runtimeSubjectCache.keys().next().value;
+    if (oldest !== undefined) runtimeSubjectCache.delete(oldest);
+  }
   runtimeSubjectCache.set(subjectId, {
     data,
     expiresAt: Date.now() + RUNTIME_SUBJECT_CACHE_TTL_MS,
@@ -1475,14 +1481,33 @@ async function getDoubanDataWithFallback(
   }
 }
 
-const scrapeDoubanData = unstable_cache(
-  getDoubanDataWithFallback,
-  ['douban-scraper'],
+// 抓取失败（被反爬跳到验证页等）时抛错，让 unstable_cache 不写入空数据：
+// 首次失败不会把空结果缓存 24 小时；已有缓存过期后后台重新抓取失败时，继续返回旧数据。
+class EmptyDoubanDataError extends Error {}
+
+const cachedDoubanData = unstable_cache(
+  async (subjectId: string) => {
+    const data = await getDoubanDataWithFallback(subjectId);
+    if (!data.title) throw new EmptyDoubanDataError(subjectId);
+    return data;
+  },
+  ['douban-scraper-v2'],
   {
-    revalidate: 86400, // 24小时缓存
+    revalidate: 3 * 86400, // 3 天；豆瓣资料变化很慢
     tags: ['douban'],
   },
 );
+
+async function scrapeDoubanData(subjectId: string): Promise<ScrapedFullData> {
+  try {
+    return await cachedDoubanData(subjectId);
+  } catch (error) {
+    if (!(error instanceof EmptyDoubanDataError)) {
+      console.error('[Douban Scraper] cached fetch failed:', error);
+    }
+    return buildEmptyScrapedData(subjectId);
+  }
+}
 
 // ============================================================================
 // 独立数据抓取 (带缓存)
@@ -1663,8 +1688,12 @@ export async function GET(request: NextRequest) {
               console.warn(
                 `[Douban Proxy] 缓存数据缺少演职员头像，触发实时刷新: ${subjectId}`,
               );
-              rawData = await getDoubanDataWithFallback(subjectId);
-              setRuntimeSubjectCache(subjectId, rawData);
+              const refreshed = await getDoubanDataWithFallback(subjectId);
+              // 刷新被拦截时保留原来的数据，不用空数据覆盖
+              if (refreshed.title) {
+                rawData = refreshed;
+                setRuntimeSubjectCache(subjectId, rawData);
+              }
             } else {
               console.log(
                 `[Douban Proxy] 缺头像数据刷新冷却中，直接使用热缓存: ${subjectId}`,

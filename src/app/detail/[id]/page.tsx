@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -29,6 +29,10 @@ import {
 } from '@/lib/db.client';
 import { saveDetailSourcesCache } from '@/lib/detail-sources-cache';
 import {
+  type DetailArtResponse,
+  mergeDetailWithTmdb,
+} from '@/lib/detail-tmdb-merge';
+import {
   findMatchingFavoriteKeys,
   splitFavoriteKey,
 } from '@/lib/favorite-match';
@@ -40,18 +44,17 @@ import {
 import { findLatestMatchingPlayRecord } from '@/lib/play-record-dedupe';
 import { matchesPlayTarget } from '@/lib/player/more-sources';
 import type { SearchResult } from '@/lib/types';
-import { type DoubanCelebrity, useDoubanInfo } from '@/hooks/useDoubanInfo';
+import {
+  type DoubanCelebrity,
+  type DoubanRecommend,
+  useDoubanInfo,
+} from '@/hooks/useDoubanInfo';
 
 import ExternalImage from '@/components/ExternalImage';
 import PageLayout from '@/components/PageLayout';
 import ScrollableRow from '@/components/ScrollableRow';
 import Toast from '@/components/Toast';
 import VideoCard from '@/components/VideoCard';
-
-interface DetailArtResponse {
-  backdrop?: string | null;
-  logo?: string | null;
-}
 
 const EPISODES_PER_PAGE = 50;
 
@@ -236,12 +239,16 @@ export default function DetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const doubanId = typeof params?.id === 'string' ? params.id.trim() : '';
+  const searchParams = useSearchParams();
+  const queryTitle = searchParams.get('title')?.trim() || '';
+  const queryYear = searchParams.get('year')?.trim() || '';
+  const queryType = searchParams.get('stype');
 
   const {
-    detail,
+    detail: doubanDetail,
     detailLoading,
     detailError,
-    recommends,
+    recommends: doubanRecommends,
     recommendsLoading,
     refreshDetail,
   } = useDoubanInfo(doubanId, {
@@ -254,11 +261,22 @@ export default function DetailPage() {
   const [dominantColor, setDominantColor] = useState<string | null>(null);
   const [useFallbackPoster, setUseFallbackPoster] = useState(false);
 
-  // TMDB 剧照与中文 logo
-  const [tmdbArt, setTmdbArt] = useState<{
-    backdrop: string | null;
-    logo: string | null;
-  }>({ backdrop: null, logo: null });
+  // TMDB 剧照、中文 logo 与兜底信息
+  const [tmdbArt, setTmdbArt] = useState<DetailArtResponse>({
+    backdrop: null,
+    logo: null,
+  });
+  const [tmdbLoading, setTmdbLoading] = useState(true);
+
+  const detail = useMemo(
+    () => mergeDetailWithTmdb(doubanId, doubanDetail, tmdbArt),
+    [doubanId, doubanDetail, tmdbArt],
+  );
+  const recommends = useMemo<DoubanRecommend[]>(() => {
+    if (doubanRecommends.length > 0) return doubanRecommends;
+    // TMDB 相似推荐没有豆瓣 id，点击后直接按片名搜索播放
+    return (tmdbArt.similar || []).map((item) => ({ id: '', ...item }));
+  }, [doubanRecommends, tmdbArt.similar]);
   const [logoFailed, setLogoFailed] = useState(false);
   const [backdropLoaded, setBackdropLoaded] = useState(false);
 
@@ -378,32 +396,42 @@ export default function DetailPage() {
   }, [rawPosterUrl]);
 
   // 2. 拉取 TMDB 横版剧照与中文 logo
+  // 等豆瓣请求结束再查，避免先用 URL 片名、再用豆瓣片名重复请求
+  const artTitle = doubanDetail?.title || queryTitle;
+  const artYear = doubanDetail?.year || queryYear;
+  const doubanSubtype = doubanDetail?.subtype;
+  const artType =
+    doubanSubtype === 'movie' || doubanSubtype === 'tv'
+      ? doubanSubtype
+      : queryType === 'movie' || queryType === 'tv'
+        ? queryType
+        : '';
   useEffect(() => {
-    if (!detail?.title) return;
-    const controller = new AbortController();
-    const qs = new URLSearchParams({
-      action: 'detail-art',
-      title: detail.title,
-      type: mediaType,
-    });
-    if (detail.year) {
-      qs.set('year', detail.year);
+    if (detailLoading) return;
+    if (!artTitle) {
+      setTmdbLoading(false);
+      return;
     }
+    const controller = new AbortController();
+    const qs = new URLSearchParams({ action: 'detail-art', title: artTitle });
+    if (artType) qs.set('type', artType);
+    if (artYear) qs.set('year', artYear);
 
+    setTmdbLoading(true);
     fetch(`/api/tmdb?${qs.toString()}`, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: DetailArtResponse | null) => {
         if (data && typeof data === 'object') {
-          setTmdbArt({
-            backdrop: data.backdrop || null,
-            logo: data.logo || null,
-          });
+          setTmdbArt(data);
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!controller.signal.aborted) setTmdbLoading(false);
+      });
 
     return () => controller.abort();
-  }, [detail?.title, detail?.year, mediaType]);
+  }, [detailLoading, artTitle, artYear, artType]);
 
   // 3. 后台预搜播放源
   useEffect(() => {
@@ -632,11 +660,11 @@ export default function DetailPage() {
 
   const showLogo = Boolean(tmdbArt.logo && !logoFailed);
 
-  if (detailLoading && !detail) {
+  if ((detailLoading || tmdbLoading) && !detail) {
     return <DetailSkeleton />;
   }
 
-  if (detailError || !detail) {
+  if (!detail) {
     return (
       <PageLayout activePath='/detail'>
         <div className='mx-auto flex min-h-[calc(100dvh-10rem)] max-w-md flex-col items-center justify-center px-4 text-center'>
@@ -664,8 +692,8 @@ export default function DetailPage() {
               </button>
               <Link
                 href={
-                  detail?.title
-                    ? `/search?q=${encodeURIComponent(detail.title)}`
+                  queryTitle
+                    ? `/search?q=${encodeURIComponent(queryTitle)}`
                     : '/search'
                 }
                 className='inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-5 text-sm font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08]'
@@ -680,6 +708,8 @@ export default function DetailPage() {
     );
   }
 
+  const ratingSource =
+    (doubanDetail?.rating?.average || 0) > 0 ? '豆瓣' : 'TMDB';
   const ratingValue =
     detail.rating?.average && detail.rating.average > 0
       ? detail.rating.average.toFixed(1)
@@ -890,7 +920,7 @@ export default function DetailPage() {
                       className='h-3.5 w-3.5 fill-amber-400 text-amber-400'
                       aria-hidden='true'
                     />
-                    豆瓣 {ratingValue}
+                    {ratingSource} {ratingValue}
                   </span>
                 )}
                 {ratingValue && ratingsCountLabel && (
@@ -1262,7 +1292,10 @@ export default function DetailPage() {
                   : recommends.map((item) => {
                       const recDoubanId = Number(item.id);
                       return (
-                        <div key={item.id} className='w-32 sm:w-40 shrink-0'>
+                        <div
+                          key={item.id || item.title}
+                          className='w-32 sm:w-40 shrink-0'
+                        >
                           <VideoCard
                             title={item.title}
                             poster={item.poster || ''}
