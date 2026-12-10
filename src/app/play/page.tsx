@@ -126,10 +126,7 @@ function PlayPageClient() {
   // 状态变量（State）
   // -----------------------------------------------------------------------------
   const [loading, setLoading] = useState(true);
-  const [loadingStage, setLoadingStage] = useState<
-    'searching' | 'preferring' | 'fetching' | 'ready'
-  >('searching');
-  const [loadingMessage, setLoadingMessage] = useState('正在搜索播放源...');
+  const [loadingMessage, setLoadingMessage] = useState('正在搜索播放源');
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<SearchResult | null>(null);
 
@@ -715,11 +712,8 @@ function PlayPageClient() {
         return;
       }
       setLoading(true);
-      setLoadingStage(currentSource && currentId ? 'fetching' : 'searching');
       setLoadingMessage(
-        currentSource && currentId
-          ? '🎬 正在获取视频详情...'
-          : '🔍 正在搜索播放源...',
+        currentSource && currentId ? '正在解析影片详情' : '正在搜索播放源',
       );
 
       const [initialSourcesInfo, allPlayRecords] = await Promise.all([
@@ -796,8 +790,7 @@ function PlayPageClient() {
         if (historyTarget) {
           detailData = historyTarget;
         } else if (optimizationEnabled) {
-          setLoadingStage('preferring');
-          setLoadingMessage('⚡ 正在优选最佳播放源...');
+          setLoadingMessage('正在优选最佳线路');
           detailData = await preferBestSource(sourcesInfo);
         }
       }
@@ -847,13 +840,7 @@ function PlayPageClient() {
       newUrl.searchParams.delete('prefer');
       window.history.replaceState({}, '', newUrl.toString());
 
-      setLoadingStage('ready');
-      setLoadingMessage('✨ 准备就绪，即将开始播放...');
-
-      // 短暂延迟让用户看到完成状态
-      setTimeout(() => {
-        setLoading(false);
-      }, 1000);
+      setLoading(false);
     };
 
     initAll();
@@ -1311,66 +1298,91 @@ function PlayPageClient() {
   if (loading) {
     return (
       <PageLayout activePath='/play'>
-        <div className='flex min-h-[calc(100dvh-10rem)] md:min-h-[calc(100dvh-6rem)] items-center justify-center bg-transparent px-4'>
-          <div className='w-full max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-8 text-center backdrop-blur-md'>
-            <div className='mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-white/[0.04]'>
-              <LoaderCircle
-                className='h-5 w-5 animate-spin text-[var(--ink-primary)]'
-                aria-hidden='true'
-              />
-            </div>
-
-            {/* 进度指示器 */}
-            <div className='mx-auto mb-5 w-full max-w-64'>
-              <div className='mb-3 flex justify-center gap-2'>
-                <span
-                  className={`h-2 w-2 rounded-full transition-colors duration-300 ${
-                    loadingStage === 'searching' ||
-                    loadingStage === 'fetching' ||
-                    loadingStage === 'preferring' ||
-                    loadingStage === 'ready'
-                      ? 'bg-[var(--accent)]'
-                      : 'bg-white/15'
-                  }`}
-                />
-                <span
-                  className={`h-2 w-2 rounded-full transition-colors duration-300 ${
-                    loadingStage === 'preferring' || loadingStage === 'ready'
-                      ? 'bg-[var(--accent)]'
-                      : 'bg-white/15'
-                  }`}
-                />
-                <span
-                  className={`h-2 w-2 rounded-full transition-colors duration-300 ${
-                    loadingStage === 'ready'
-                      ? 'bg-[var(--accent)]'
-                      : 'bg-white/15'
-                  }`}
-                />
-              </div>
-
-              {/* 进度条 */}
-              <div className='h-1.5 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]'>
+        <div
+          className='mx-auto flex w-full max-w-7xl flex-col gap-3.5 md:gap-5 px-4 sm:px-6 lg:px-8 pt-0 md:pt-4 pb-12'
+          aria-busy='true'
+        >
+          {/* 放映厅结构骨架：与真实播放页 1:1 对齐，加载完成后原地无缝衔接 */}
+          <div
+            className={`-mx-4 sm:-mx-6 pt-2 md:mx-0 md:pt-0 grid gap-4 ${
+              isTheaterMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-4'
+            }`}
+          >
+            {/* 16:9 黑色放映幕布 */}
+            <div className={isTheaterMode ? 'col-span-1' : 'md:col-span-3'}>
+              <div className='relative flex w-full aspect-video max-h-[80dvh] flex-col items-center justify-center overflow-hidden rounded-none md:rounded-2xl border-y md:border border-[var(--border-subtle)] bg-[#060709] shadow-[0_20px_56px_rgba(0,0,0,0.55)]'>
                 <div
-                  className='h-full rounded-full bg-[var(--accent)] transition-all duration-500 ease-out'
-                  style={{
-                    width:
-                      loadingStage === 'searching' ||
-                      loadingStage === 'fetching'
-                        ? '33%'
-                        : loadingStage === 'preferring'
-                          ? '66%'
-                          : '100%',
-                  }}
+                  aria-hidden='true'
+                  className='pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_55%_45%_at_50%_50%,rgba(125,211,252,0.08),transparent_72%)]'
                 />
+                <div
+                  role='status'
+                  aria-live='polite'
+                  className='relative z-10 flex flex-col items-center gap-3.5'
+                >
+                  <span
+                    aria-hidden='true'
+                    className='h-8 w-8 rounded-full border-[1.5px] border-white/12 border-t-white/90 animate-spin'
+                  />
+                  <p className='text-xs tracking-wide text-[var(--ink-secondary)]'>
+                    {loadingMessage}
+                  </p>
+                </div>
               </div>
             </div>
 
-            {/* 加载消息 */}
-            <p className='text-sm font-medium text-[var(--ink-primary)]'>
-              {loadingMessage}
-            </p>
+            {/* 桌面端右侧选集骨架 */}
+            <div
+              className={`hidden md:flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 ${
+                isTheaterMode ? 'col-span-1' : 'md:col-span-1'
+              }`}
+              aria-hidden='true'
+            >
+              <div className='flex items-center gap-2'>
+                <div className='h-7 w-16 animate-pulse rounded-full bg-white/[0.08]' />
+                <div className='h-7 w-16 animate-pulse rounded-full bg-white/[0.05]' />
+              </div>
+              <div className='grid grid-cols-4 gap-2 pt-1'>
+                {Array.from({ length: 16 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className='h-9 animate-pulse rounded-lg bg-white/[0.05]'
+                  />
+                ))}
+              </div>
+            </div>
           </div>
+
+          {/* 播放器下方信息骨架（优先直接展示真实片名，避免空屏等待感） */}
+          <section className='rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>
+            <div className='flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between'>
+              <div className='min-w-0 space-y-2.5'>
+                {videoTitle ? (
+                  <h1 className='truncate text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink-primary)]'>
+                    {videoTitle}
+                  </h1>
+                ) : (
+                  <div className='h-7 w-48 animate-pulse rounded-lg bg-white/[0.08]' />
+                )}
+                <div className='flex items-center gap-2' aria-hidden='true'>
+                  <div className='h-6 w-24 animate-pulse rounded-full bg-white/[0.06]' />
+                  <div className='h-6 w-20 animate-pulse rounded-full bg-white/[0.05]' />
+                </div>
+              </div>
+              <div className='flex items-center gap-2' aria-hidden='true'>
+                <div className='h-9 w-20 animate-pulse rounded-full bg-white/[0.06]' />
+                <div className='h-9 w-28 animate-pulse rounded-full bg-white/[0.06]' />
+                <div className='h-9 w-24 animate-pulse rounded-full bg-white/[0.05]' />
+              </div>
+            </div>
+            <div
+              className='mt-4 space-y-2 border-t border-[var(--border-subtle)] pt-3.5'
+              aria-hidden='true'
+            >
+              <div className='h-3.5 w-full animate-pulse rounded bg-white/[0.05]' />
+              <div className='h-3.5 w-4/5 animate-pulse rounded bg-white/[0.05]' />
+            </div>
+          </section>
         </div>
       </PageLayout>
     );
