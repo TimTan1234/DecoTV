@@ -8,6 +8,7 @@ import { INFUSE_FADE_TRANSITION, INFUSE_SPRING } from '@/lib/motion';
 
 const PRIMARY_TAB_ROUTES = new Set(['/', '/douban', '/source-browser', '/me']);
 const SECONDARY_ROUTES = [
+  '/detail',
   '/play',
   '/search',
   '/login',

@@ -217,6 +217,9 @@ interface ScrapedFullData {
   genres: string[];
   countries: string[];
   durations: string[];
+  /** 剧集总集数（只有剧集页面有「集数」一栏），电影为 undefined */
+  episodes_count?: number;
+  subtype?: 'movie' | 'tv';
   summary: string;
   images: { small: string; medium: string; large: string };
   // 富媒体数据（前端期望格式）
@@ -570,6 +573,12 @@ async function _scrapeDoubanData(subjectId: string): Promise<ScrapedFullData> {
   $('span[property="v:runtime"]').each((_, el) => {
     durations.push($(el).text().trim());
   });
+
+  // 剧集才有「集数」一栏，用它区分电影和剧集
+  const episodesMatch = $('#info')
+    .text()
+    .match(/集数:\s*(\d+)/);
+  const episodesCount = episodesMatch ? parseInt(episodesMatch[1], 10) : 0;
 
   // 简介 (完整版)
   let summary = '';
@@ -1008,6 +1017,8 @@ async function _scrapeDoubanData(subjectId: string): Promise<ScrapedFullData> {
     genres,
     countries,
     durations,
+    episodes_count: episodesCount > 0 ? episodesCount : undefined,
+    subtype: episodesCount > 0 ? 'tv' : 'movie',
     summary,
     images: {
       small: poster,

@@ -15,14 +15,14 @@ export function extractYear(value?: string | number | null): number | null {
 }
 
 /**
- * 纯匹配函数：在 TMDB 搜索结果中寻找第一个类型一致且上映/首播年份与目标年份相差 <= 1 年的条目。
+ * 纯匹配函数：在 TMDB 搜索结果中寻找第一个类型一致且上映/首播年份与目标年份相差 <= 1 年的原始条目。
  * 宁缺勿错：无法解析年份、类型不符或年份差 > 1 均拒绝。
  */
-export function matchTmdbSpotlightResult(
+export function findMatchingTmdbResult(
   results: TmdbSearchMediaResult[],
   expectedType: TmdbMediaType,
   targetYear?: string | number | null,
-): TmdbSpotlightMatch | null {
+): TmdbSearchMediaResult | null {
   const expectedYear = extractYear(targetYear);
   if (expectedYear === null || !Array.isArray(results)) {
     return null;
@@ -45,20 +45,31 @@ export function matchTmdbSpotlightResult(
     }
 
     if (Math.abs(candidateYear - expectedYear) <= 1) {
-      const backdropPath =
-        typeof item.backdrop_path === 'string' && item.backdrop_path.trim()
-          ? item.backdrop_path.trim()
-          : null;
-      const overview =
-        typeof item.overview === 'string' ? item.overview.trim() : '';
-
-      if (!backdropPath && !overview) {
-        return null;
-      }
-
-      return { backdropPath, overview };
+      return item;
     }
   }
 
   return null;
+}
+
+export function matchTmdbSpotlightResult(
+  results: TmdbSearchMediaResult[],
+  expectedType: TmdbMediaType,
+  targetYear?: string | number | null,
+): TmdbSpotlightMatch | null {
+  const item = findMatchingTmdbResult(results, expectedType, targetYear);
+  if (!item) return null;
+
+  const backdropPath =
+    typeof item.backdrop_path === 'string' && item.backdrop_path.trim()
+      ? item.backdrop_path.trim()
+      : null;
+  const overview =
+    typeof item.overview === 'string' ? item.overview.trim() : '';
+
+  if (!backdropPath && !overview) {
+    return null;
+  }
+
+  return { backdropPath, overview };
 }

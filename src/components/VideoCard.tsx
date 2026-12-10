@@ -256,6 +256,8 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
           isAggregate,
           query,
           searchType: actualSearchType,
+          doubanId: dynamicDoubanId,
+          isBangumi,
         }),
       [
         origin,
@@ -267,6 +269,8 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
         isAggregate,
         query,
         actualSearchType,
+        dynamicDoubanId,
+        isBangumi,
       ],
     );
 

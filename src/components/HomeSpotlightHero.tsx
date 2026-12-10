@@ -404,9 +404,14 @@ export default function HomeSpotlightHero({
               )}
             </div>
 
-            {/* 片名 */}
+            {/* 片名（点击进入详情页） */}
             <h1 className='text-2xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[var(--ink-primary)] line-clamp-2'>
-              {currentSlide.title}
+              <Link
+                href={`/detail/${encodeURIComponent(currentId)}`}
+                className='transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-sm'
+              >
+                {currentSlide.title}
+              </Link>
             </h1>
 
             {/* 简介（有 TMDB 数据时展示 2-3 行） */}

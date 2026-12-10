@@ -131,6 +131,8 @@ export interface VideoTargetUrlParams {
   isAggregate: boolean;
   query: string;
   searchType: string;
+  doubanId?: number;
+  isBangumi?: boolean;
 }
 
 export function buildVideoTargetUrl({
@@ -143,9 +145,16 @@ export function buildVideoTargetUrl({
   isAggregate,
   query,
   searchType,
+  doubanId,
+  isBangumi = false,
 }: VideoTargetUrlParams): string | null {
   if (origin === 'live' && source && id) {
     return `/live?source=${source.replace('live_', '')}&id=${id.replace('live_', '')}`;
+  }
+  const hasValidDoubanId =
+    typeof doubanId === 'number' && Number.isFinite(doubanId) && doubanId > 0;
+  if (hasValidDoubanId && ((from === 'douban' && !isBangumi) || isAggregate)) {
+    return `/detail/${Math.floor(doubanId)}`;
   }
   if (from === 'douban' || (isAggregate && !source && !id)) {
     return `/play?title=${encodeURIComponent(title.trim())}${

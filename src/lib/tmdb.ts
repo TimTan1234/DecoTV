@@ -360,11 +360,20 @@ export async function tmdbGetCredits(
 export async function tmdbGetImages(
   mediaType: TmdbMediaType,
   id: number,
+  options?: { includeImageLanguage?: string },
 ): Promise<TmdbImageSet> {
+  const params: Record<string, string | number | undefined> =
+    options?.includeImageLanguage
+      ? { include_image_language: options.includeImageLanguage }
+      : {};
+
   return withLanguageFallback<TmdbImageSet>({
     endpoint: `/${mediaType}/${id}/images`,
+    params,
     isMeaningful: (data) =>
-      (data.posters?.length || 0) > 0 || (data.backdrops?.length || 0) > 0,
+      (data.posters?.length || 0) > 0 ||
+      (data.backdrops?.length || 0) > 0 ||
+      (data.logos?.length || 0) > 0,
   });
 }
 

@@ -12,7 +12,10 @@ import {
   tmdbSearch,
   toTmdbPosterUrl,
 } from '@/lib/tmdb';
-import { matchTmdbSpotlightResult } from '@/lib/tmdb-spotlight';
+import {
+  findMatchingTmdbResult,
+  matchTmdbSpotlightResult,
+} from '@/lib/tmdb-spotlight';
 
 export const runtime = 'nodejs';
 
@@ -74,9 +77,133 @@ function isDetailType(value: string | null): value is DetailType {
   return value === 'movie' || value === 'tv';
 }
 
+interface DetailArtData {
+  backdrop: string | null;
+  logo: string | null;
+}
+
+interface DetailArtCacheEntry {
+  value: DetailArtData;
+  expiresAt: number;
+}
+
+const DETAIL_ART_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DETAIL_ART_CACHE_MAX_SIZE = 500;
+const detailArtCache = new Map<string, DetailArtCacheEntry>();
+
+function getDetailArtCache(key: string): DetailArtData | undefined {
+  const entry = detailArtCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    detailArtCache.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function setDetailArtCache(key: string, value: DetailArtData): void {
+  if (detailArtCache.has(key)) {
+    detailArtCache.delete(key);
+  } else if (detailArtCache.size >= DETAIL_ART_CACHE_MAX_SIZE) {
+    const oldestKey = detailArtCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      detailArtCache.delete(oldestKey);
+    }
+  }
+  detailArtCache.set(key, {
+    value,
+    expiresAt: Date.now() + DETAIL_ART_CACHE_TTL_MS,
+  });
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const action = (searchParams.get('action') || '').trim();
+
+  if (action === 'detail-art') {
+    const title = (searchParams.get('title') || '').trim();
+    const year = (searchParams.get('year') || '').trim();
+    const type = searchParams.get('type');
+
+    if (!title || !isDetailType(type)) {
+      return NextResponse.json(
+        { error: 'title 不能为空且 type 必须是 movie 或 tv' },
+        { status: 400 },
+      );
+    }
+
+    const responseHeaders = {
+      'Cache-Control': 'private, max-age=86400',
+    };
+
+    if (!(await isTmdbEnabled())) {
+      return NextResponse.json({}, { status: 200, headers: responseHeaders });
+    }
+
+    const cacheKey = `${type}|${title.toLowerCase()}|${year}`;
+    const cached = getDetailArtCache(cacheKey);
+    if (cached !== undefined) {
+      return NextResponse.json(cached, {
+        status: 200,
+        headers: responseHeaders,
+      });
+    }
+
+    try {
+      const searchResult = await tmdbSearch(type, title, 1);
+      const matched = findMatchingTmdbResult(
+        searchResult.results || [],
+        type,
+        year,
+      );
+
+      if (!matched) {
+        const emptyArt: DetailArtData = { backdrop: null, logo: null };
+        setDetailArtCache(cacheKey, emptyArt);
+        return NextResponse.json(emptyArt, {
+          status: 200,
+          headers: responseHeaders,
+        });
+      }
+
+      const images = await tmdbGetImages(type, matched.id, {
+        includeImageLanguage: 'zh,null',
+      });
+
+      const backdrops = Array.isArray(images.backdrops) ? images.backdrops : [];
+      const sortedBackdrops = [...backdrops].sort((a, b) => {
+        const aNoLang = a.iso_639_1 === null ? 1 : 0;
+        const bNoLang = b.iso_639_1 === null ? 1 : 0;
+        if (aNoLang !== bNoLang) return bNoLang - aNoLang;
+        return (b.vote_average || 0) - (a.vote_average || 0);
+      });
+      const backdropPath =
+        sortedBackdrops[0]?.file_path || matched.backdrop_path || null;
+
+      const logos = Array.isArray(images.logos) ? images.logos : [];
+      const zhLogos = logos
+        .filter((item) => {
+          const lang = (item.iso_639_1 || '').toLowerCase();
+          return lang === 'zh' || lang.startsWith('zh-');
+        })
+        .sort((a, b) => (b.vote_average || 0) - (a.vote_average || 0));
+      const logoPath = zhLogos[0]?.file_path || null;
+
+      const art: DetailArtData = {
+        backdrop: backdropPath ? toTmdbPosterUrl(backdropPath, 'w1280') : null,
+        logo: logoPath ? toTmdbPosterUrl(logoPath, 'w500') : null,
+      };
+      setDetailArtCache(cacheKey, art);
+
+      return NextResponse.json(art, {
+        status: 200,
+        headers: responseHeaders,
+      });
+    } catch {
+      // 网络错误不缓存，前端正常降级
+      return NextResponse.json({ backdrop: null, logo: null }, { status: 200 });
+    }
+  }
 
   if (!(await isTmdbEnabled())) {
     return NextResponse.json({ error: 'TMDB 未启用' }, { status: 400 });

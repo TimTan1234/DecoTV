@@ -1,20 +1,17 @@
 export type TmdbMediaType = 'movie' | 'tv';
 
+export interface TmdbImageItem {
+  file_path: string;
+  iso_639_1: string | null;
+  width: number;
+  height: number;
+  vote_average: number;
+}
+
 export interface TmdbImageSet {
-  posters: Array<{
-    file_path: string;
-    iso_639_1: string | null;
-    width: number;
-    height: number;
-    vote_average: number;
-  }>;
-  backdrops: Array<{
-    file_path: string;
-    iso_639_1: string | null;
-    width: number;
-    height: number;
-    vote_average: number;
-  }>;
+  posters: TmdbImageItem[];
+  backdrops: TmdbImageItem[];
+  logos?: TmdbImageItem[];
 }
 
 export interface TmdbCreditSet {

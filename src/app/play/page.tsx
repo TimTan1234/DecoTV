@@ -20,6 +20,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
 
 import { getAllPlayRecords, type PlayRecord } from '@/lib/db.client';
+import { consumeDetailSourcesCache } from '@/lib/detail-sources-cache';
 import { findLatestMatchingPlayRecord } from '@/lib/play-record-dedupe';
 import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
@@ -188,8 +189,19 @@ function PlayPageClient() {
   useEffect(() => {
     needPreferRef.current = needPrefer;
   }, [needPrefer]);
+  // URL 显式指定的起始集数（从 0 开始，由详情页选集传入；有该参数时从头播放对应集）
+  const [explicitEpisodeIndex] = useState<number | null>(() => {
+    const raw = searchParams.get('index');
+    if (raw === null || raw.trim() === '') return null;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0) return null;
+    return parsed;
+  });
+
   // 集数相关
-  const [currentEpisodeIndex, setCurrentEpisodeIndex] = useState(0);
+  const [currentEpisodeIndex, setCurrentEpisodeIndex] = useState(
+    () => explicitEpisodeIndex ?? 0,
+  );
 
   const currentSourceRef = useRef(currentSource);
   const currentIdRef = useRef(currentId);
@@ -675,6 +687,27 @@ function PlayPageClient() {
       }
     };
     const fetchSourcesData = async (query: string): Promise<SearchResult[]> => {
+      // 优先消费详情页预搜的 sessionStorage 缓存（有效期 10 分钟），跳过 /api/search
+      const cachedSources =
+        consumeDetailSourcesCache(videoTitleRef.current || query) ||
+        (query !== videoTitleRef.current
+          ? consumeDetailSourcesCache(query)
+          : null);
+      if (cachedSources && cachedSources.length > 0) {
+        const filteredCached = cachedSources.filter((result: SearchResult) =>
+          matchesPlayTarget(result, {
+            title: videoTitleRef.current,
+            year: videoYearRef.current,
+            searchType,
+          }),
+        );
+        const results =
+          filteredCached.length > 0 ? filteredCached : cachedSources;
+        setAvailableSources(results);
+        setSourceSearchLoading(false);
+        return results;
+      }
+
       // 根据搜索词获取全部源信息
       try {
         const response = await fetch(
@@ -795,9 +828,15 @@ function PlayPageClient() {
         }
       }
 
-      // 继承同名作品上次观看的集数与时间点（包含通过片名进入或主动切换到新片源的情况）
+      // 继承同名作品上次观看的集数与时间点；若 URL 显式指定了 index（如详情页选集），则覆盖并从头播放该集
       let nextEpisodeIndex = currentEpisodeIndex;
-      if (matchedHistory) {
+      if (explicitEpisodeIndex !== null) {
+        nextEpisodeIndex =
+          explicitEpisodeIndex < detailData.episodes.length
+            ? explicitEpisodeIndex
+            : 0;
+        resumeTimeRef.current = 0;
+      } else if (matchedHistory) {
         const historyEpisodeIndex = Math.max(
           0,
           (matchedHistory.index || 1) - 1,
@@ -838,6 +877,7 @@ function PlayPageClient() {
       newUrl.searchParams.set('year', detailData.year);
       newUrl.searchParams.set('title', detailData.title);
       newUrl.searchParams.delete('prefer');
+      newUrl.searchParams.delete('index');
       window.history.replaceState({}, '', newUrl.toString());
 
       setLoading(false);
