@@ -1188,6 +1188,21 @@ function PlayPageClient() {
   const [isMobileSheetOpen, setIsMobileSheetOpen] = useState(false);
   const [isNarrowScreen, setIsNarrowScreen] = useState(false);
   const episodePanelRef = useRef<HTMLDivElement | null>(null);
+  const episodeStripRef = useRef<HTMLDivElement | null>(null);
+
+  // 移动端选集快选条：把当前集滚到可见区域中间（只滚动快选条本身，不滚动页面）
+  useEffect(() => {
+    const strip = episodeStripRef.current;
+    const current = strip?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!strip || !current) return;
+    strip.scrollTo({
+      left: Math.max(
+        0,
+        current.offsetLeft - (strip.clientWidth - current.clientWidth) / 2,
+      ),
+      behavior: 'smooth',
+    });
+  }, [currentEpisodeIndex, totalEpisodes]);
 
   useEffect(() => {
     const query = window.matchMedia('(max-width: 767px)');
@@ -1422,17 +1437,21 @@ function PlayPageClient() {
 
   return (
     <PageLayout activePath='/play'>
-      <div className='mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 sm:px-6 lg:px-8 pt-4 pb-12'>
+      <div className='mx-auto flex w-full max-w-7xl flex-col gap-3.5 md:gap-5 px-4 sm:px-6 lg:px-8 pt-0 md:pt-4 pb-12'>
         {/* 第一区域：播放器与选集/换源面板（切换宽屏时仅改外层布局 class，不重建播放器） */}
         <div
           className={`grid gap-4 transition-all duration-300 ease-in-out ${
             isTheaterMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-4'
           }`}
         >
-          {/* 播放器（保持 React 树位置不变） */}
-          <div className={isTheaterMode ? 'col-span-1' : 'md:col-span-3'}>
+          {/* 播放器（保持 React 树位置不变；移动端全宽贴边最大化画面） */}
+          <div
+            className={`-mx-4 sm:-mx-6 md:mx-0 ${
+              isTheaterMode ? 'col-span-1' : 'md:col-span-3'
+            }`}
+          >
             <div
-              className='relative w-full max-h-[80dvh] rounded-2xl border border-[var(--border-subtle)] bg-black shadow-[0_20px_56px_rgba(0,0,0,0.55)]'
+              className='relative w-full max-h-[80dvh] rounded-none md:rounded-2xl border-y md:border border-[var(--border-subtle)] bg-black shadow-[0_20px_56px_rgba(0,0,0,0.55)]'
               style={{ aspectRatio: String(videoAspectRatio) }}
             >
               {videoUrl ? (
@@ -1440,7 +1459,7 @@ function PlayPageClient() {
                   ref={playerRef}
                   fill
                   videoFit={videoFit}
-                  className='rounded-2xl overflow-hidden'
+                  className='rounded-none md:rounded-2xl overflow-hidden [&_.dp-player]:rounded-none md:[&_.dp-player]:rounded-[var(--dp-radius)]'
                   src={videoUrl}
                   title={playerTitle}
                   poster={videoCover}
@@ -1525,22 +1544,22 @@ function PlayPageClient() {
                   }
                 />
               ) : (
-                <div className='bg-black w-full h-full rounded-2xl' />
+                <div className='bg-black w-full h-full rounded-none md:rounded-2xl' />
               )}
             </div>
           </div>
 
-          {/* 选集与换源面板：移动端常驻播放器下方；桌面标准模式在右侧贴合播放器高度，宽屏模式移至下方展开 */}
+          {/* 选集与换源面板：桌面标准模式在右侧贴合播放器高度，宽屏模式移至下方展开；移动端通过底部抽屉打开 */}
           <div
             ref={episodePanelRef}
-            className={`relative h-[min(26rem,60dvh)] md:h-auto ${
+            className={`hidden md:block relative ${
               isTheaterMode ? 'col-span-1' : 'md:col-span-1 md:overflow-hidden'
             }`}
           >
             <div
               className={
                 isTheaterMode
-                  ? 'absolute inset-0 md:static md:max-h-[420px]'
+                  ? 'md:static md:max-h-[420px]'
                   : 'absolute inset-0'
               }
             >
@@ -1630,7 +1649,24 @@ function PlayPageClient() {
                 <span>{favorited ? '已收藏' : '收藏'}</span>
               </button>
 
-              {/* 选集 / 换源入口 */}
+              {/* 移动端选集 / 换源抽屉入口 */}
+              <button
+                type='button'
+                onClick={() => setIsMobileSheetOpen(true)}
+                className='md:hidden inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-3.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08]'
+              >
+                <Layers className='h-4 w-4' aria-hidden='true' />
+                <span>
+                  选集 · 换源
+                  {availableSources.length > 0 ? (
+                    <span className='ml-1 tabular-nums opacity-75'>
+                      ({availableSources.length})
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+
+              {/* 桌面端换源定位入口 */}
               <button
                 type='button'
                 onClick={() => {
@@ -1667,6 +1703,47 @@ function PlayPageClient() {
               </button>
             </div>
           </div>
+
+          {/* 移动端紧凑单行选集快选条（避免占用大面积纵向空间，完整选集/换源在底部抽屉） */}
+          {totalEpisodes > 1 && (
+            <div className='mt-3.5 md:hidden border-t border-[var(--border-subtle)] pt-3'>
+              <div className='flex items-center gap-2'>
+                <div
+                  ref={episodeStripRef}
+                  className='relative flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5'
+                >
+                  {Array.from({ length: totalEpisodes }, (_, idx) => {
+                    const isCurrent = idx === currentEpisodeIndex;
+                    const label =
+                      detail?.episodes_titles?.[idx]?.trim() ||
+                      String(idx + 1).padStart(2, '0');
+                    return (
+                      <button
+                        key={idx}
+                        type='button'
+                        onClick={() => handleEpisodeChange(idx)}
+                        aria-current={isCurrent ? 'true' : undefined}
+                        className={`h-8 min-w-[2.5rem] shrink-0 rounded-lg px-2.5 text-xs tabular-nums transition-colors ${
+                          isCurrent
+                            ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                            : 'border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type='button'
+                  onClick={() => setIsMobileSheetOpen(true)}
+                  className='shrink-0 rounded-lg border border-[var(--border-subtle)] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                >
+                  全部
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* 简介：默认显示 3 行，支持展开 */}
           {detail?.desc && (
