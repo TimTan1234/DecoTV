@@ -23,7 +23,7 @@ const nextConfig = {
   // 性能优化：包体积优化、模块化导入与客户端路由缓存
   experimental: {
     // 自动优化大型库的导入，只打包实际使用的部分
-    optimizePackageImports: ['lucide-react'],
+    optimizePackageImports: ['lucide-react', 'motion'],
     // 各主页面均为客户端数据渲染，缓存 RSC 路由壳可消除重复切页时的服务端往返
     staleTimes: {
       dynamic: 300,

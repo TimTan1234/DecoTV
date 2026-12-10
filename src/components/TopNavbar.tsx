@@ -10,6 +10,7 @@ import {
   Star,
   Tv,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   ComponentType,
@@ -22,6 +23,8 @@ import {
   useRef,
   useState,
 } from 'react';
+
+import { INFUSE_PILL_SPRING } from '@/lib/motion';
 
 import FastLink from './FastLink';
 import SourceBrowserIcon from './icons/SourceBrowserIcon';
@@ -276,14 +279,22 @@ function TopNavbar() {
                       prefetch={true}
                       onClick={handleTabClick(item.key, item.href)}
                       aria-current={active ? 'page' : undefined}
-                      className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
+                      className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
                         active
-                          ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                          ? 'text-[var(--action-ink)] font-semibold'
                           : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
                       }`}
                     >
-                      <Icon className='h-3.5 w-3.5 shrink-0' />
-                      <span>{item.label}</span>
+                      {active && (
+                        <motion.span
+                          layoutId='top-nav-active-pill'
+                          transition={INFUSE_PILL_SPRING}
+                          aria-hidden='true'
+                          className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
+                        />
+                      )}
+                      <Icon className='relative z-10 h-3.5 w-3.5 shrink-0' />
+                      <span className='relative z-10'>{item.label}</span>
                     </FastLink>
                   );
                 })}
@@ -331,14 +342,22 @@ function TopNavbar() {
                 prefetch={true}
                 onClick={handleTabClick('me')}
                 aria-current={isMeActive ? 'page' : undefined}
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
+                className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
                   isMeActive
-                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    ? 'text-[var(--action-ink)] font-semibold'
                     : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <Bookmark className='h-3.5 w-3.5 shrink-0' />
-                <span>我的</span>
+                {isMeActive && (
+                  <motion.span
+                    layoutId='top-nav-active-pill'
+                    transition={INFUSE_PILL_SPRING}
+                    aria-hidden='true'
+                    className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
+                  />
+                )}
+                <Bookmark className='relative z-10 h-3.5 w-3.5 shrink-0' />
+                <span className='relative z-10'>我的</span>
               </FastLink>
 
               <UserMenu />

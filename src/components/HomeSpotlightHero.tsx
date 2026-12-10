@@ -9,6 +9,7 @@ import {
   Plus,
   Star,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -20,6 +21,12 @@ import {
   saveFavorite,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import {
+  INFUSE_EASE,
+  INFUSE_EXIT_TRANSITION,
+  INFUSE_FADE_TRANSITION,
+  INFUSE_SPRING,
+} from '@/lib/motion';
 import type { DoubanItem } from '@/lib/types';
 
 import ExternalImage from '@/components/ExternalImage';
@@ -289,13 +296,17 @@ export default function HomeSpotlightHero({
         );
 
         return (
-          <div
+          <motion.div
             key={`${slide.mediaType}-${slideId}`}
             aria-hidden={!isActive}
-            className={`absolute inset-0 transition-opacity duration-700 ${
-              isActive
-                ? 'opacity-100 pointer-events-auto'
-                : 'opacity-0 pointer-events-none'
+            initial={false}
+            animate={{ opacity: isActive ? 1 : 0 }}
+            transition={{
+              duration: prefersReducedMotion ? 0.15 : 0.65,
+              ease: INFUSE_EASE,
+            }}
+            className={`absolute inset-0 ${
+              isActive ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
             {/* 模糊放大的竖版海报兜底背景 */}
@@ -329,7 +340,7 @@ export default function HomeSpotlightHero({
                 }`}
               />
             )}
-          </div>
+          </motion.div>
         );
       })}
 
@@ -345,69 +356,87 @@ export default function HomeSpotlightHero({
 
       {/* 前景内容区 */}
       <div className='relative z-10 flex h-full flex-col justify-end p-6 sm:p-10 lg:p-12'>
-        <div className='max-w-xl space-y-3 sm:space-y-4'>
-          {/* 元信息行 */}
-          <div className='flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--ink-secondary)]'>
-            <span className='rounded-full border border-white/15 bg-black/35 px-2.5 py-0.5 text-[var(--ink-primary)] backdrop-blur-md'>
-              {currentSlide.mediaType === 'movie' ? '精选电影' : '精选剧集'}
-            </span>
-            {currentSlide.rate && (
-              <span className='inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2.5 py-0.5 tabular-nums text-[var(--ink-primary)] backdrop-blur-md'>
-                <Star
-                  className='h-3 w-3 fill-amber-400 text-amber-400'
-                  aria-hidden='true'
-                />
-                {currentSlide.rate}
+        <AnimatePresence mode='wait' initial={false}>
+          <motion.div
+            key={`${currentSlide.mediaType}-${currentId}`}
+            initial={{ opacity: 0, y: prefersReducedMotion ? 0 : 10 }}
+            animate={{
+              opacity: 1,
+              y: 0,
+              transition: prefersReducedMotion
+                ? INFUSE_FADE_TRANSITION
+                : INFUSE_SPRING,
+            }}
+            exit={{
+              opacity: 0,
+              y: prefersReducedMotion ? 0 : -6,
+              transition: INFUSE_EXIT_TRANSITION,
+            }}
+            className='max-w-xl space-y-3 sm:space-y-4'
+          >
+            {/* 元信息行 */}
+            <div className='flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--ink-secondary)]'>
+              <span className='rounded-full border border-white/15 bg-black/35 px-2.5 py-0.5 text-[var(--ink-primary)] backdrop-blur-md'>
+                {currentSlide.mediaType === 'movie' ? '精选电影' : '精选剧集'}
               </span>
-            )}
-            {currentSlide.year && (
-              <span className='tabular-nums text-[var(--ink-secondary)]'>
-                {currentSlide.year}
-              </span>
-            )}
-          </div>
-
-          {/* 片名 */}
-          <h1 className='text-2xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[var(--ink-primary)] line-clamp-2'>
-            {currentSlide.title}
-          </h1>
-
-          {/* 简介（有 TMDB 数据时展示 2-3 行） */}
-          {currentMeta?.overview && (
-            <p className='text-sm sm:text-[15px] leading-relaxed text-[var(--ink-secondary)] line-clamp-2 sm:line-clamp-3'>
-              {currentMeta.overview}
-            </p>
-          )}
-
-          {/* 主次操作按钮 */}
-          <div className='flex items-center gap-3 pt-1'>
-            <Link
-              href={playHref}
-              className='btn-action inline-flex h-10 sm:h-11 items-center gap-2 px-6 text-sm sm:text-[15px]'
-            >
-              <Play className='h-4 w-4 fill-current' aria-hidden='true' />
-              <span>播放</span>
-            </Link>
-
-            <button
-              type='button'
-              onClick={() => void handleToggleFavorite(currentSlide)}
-              aria-label={isCurrentFavorited ? '取消收藏' : '加入收藏'}
-              aria-pressed={isCurrentFavorited}
-              className={`inline-flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border backdrop-blur-md transition-colors ${
-                isCurrentFavorited
-                  ? 'border-transparent bg-[var(--action)] text-[var(--action-ink)]'
-                  : 'border-white/20 bg-black/35 text-[var(--ink-primary)] hover:border-white/35 hover:bg-black/50'
-              }`}
-            >
-              {isCurrentFavorited ? (
-                <Check className='h-4 w-4' aria-hidden='true' />
-              ) : (
-                <Plus className='h-4 w-4' aria-hidden='true' />
+              {currentSlide.rate && (
+                <span className='inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/35 px-2.5 py-0.5 tabular-nums text-[var(--ink-primary)] backdrop-blur-md'>
+                  <Star
+                    className='h-3 w-3 fill-amber-400 text-amber-400'
+                    aria-hidden='true'
+                  />
+                  {currentSlide.rate}
+                </span>
               )}
-            </button>
-          </div>
-        </div>
+              {currentSlide.year && (
+                <span className='tabular-nums text-[var(--ink-secondary)]'>
+                  {currentSlide.year}
+                </span>
+              )}
+            </div>
+
+            {/* 片名 */}
+            <h1 className='text-2xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[var(--ink-primary)] line-clamp-2'>
+              {currentSlide.title}
+            </h1>
+
+            {/* 简介（有 TMDB 数据时展示 2-3 行） */}
+            {currentMeta?.overview && (
+              <p className='text-sm sm:text-[15px] leading-relaxed text-[var(--ink-secondary)] line-clamp-2 sm:line-clamp-3'>
+                {currentMeta.overview}
+              </p>
+            )}
+
+            {/* 主次操作按钮 */}
+            <div className='flex items-center gap-3 pt-1'>
+              <Link
+                href={playHref}
+                className='btn-action inline-flex h-10 sm:h-11 items-center gap-2 px-6 text-sm sm:text-[15px]'
+              >
+                <Play className='h-4 w-4 fill-current' aria-hidden='true' />
+                <span>播放</span>
+              </Link>
+
+              <button
+                type='button'
+                onClick={() => void handleToggleFavorite(currentSlide)}
+                aria-label={isCurrentFavorited ? '取消收藏' : '加入收藏'}
+                aria-pressed={isCurrentFavorited}
+                className={`inline-flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border backdrop-blur-md transition-colors ${
+                  isCurrentFavorited
+                    ? 'border-transparent bg-[var(--action)] text-[var(--action-ink)]'
+                    : 'border-white/20 bg-black/35 text-[var(--ink-primary)] hover:border-white/35 hover:bg-black/50'
+                }`}
+              >
+                {isCurrentFavorited ? (
+                  <Check className='h-4 w-4' aria-hidden='true' />
+                ) : (
+                  <Plus className='h-4 w-4' aria-hidden='true' />
+                )}
+              </button>
+            </div>
+          </motion.div>
+        </AnimatePresence>
 
         {/* 底部控制栏：指示点 + 左右切换 + 暂停/播放按钮 */}
         {slides.length > 1 && (

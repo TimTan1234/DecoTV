@@ -1,6 +1,7 @@
 'use client';
 
 import { Bookmark, Clock, Play, Search, Trash2, X } from 'lucide-react';
+import { motion } from 'motion/react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
@@ -15,6 +16,7 @@ import {
   getAllPlayRecords,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import { INFUSE_FADE_TRANSITION, INFUSE_PILL_SPRING } from '@/lib/motion';
 import { useModalVariant } from '@/hooks/useModalVariant';
 
 import ExternalImage from '@/components/ExternalImage';
@@ -256,15 +258,26 @@ function MePageClient() {
                 role='tab'
                 aria-selected={activeTab === 'favorites'}
                 onClick={() => handleSwitchTab('favorites')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
                   activeTab === 'favorites'
-                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    ? 'text-[var(--action-ink)] font-semibold'
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <Bookmark className='h-3.5 w-3.5' aria-hidden='true' />
-                <span>收藏夹</span>
-                <span className='tabular-nums text-xs opacity-75'>
+                {activeTab === 'favorites' && (
+                  <motion.span
+                    layoutId='me-tab-active-pill'
+                    transition={INFUSE_PILL_SPRING}
+                    aria-hidden='true'
+                    className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
+                  />
+                )}
+                <Bookmark
+                  className='relative z-10 h-3.5 w-3.5'
+                  aria-hidden='true'
+                />
+                <span className='relative z-10'>收藏夹</span>
+                <span className='relative z-10 tabular-nums text-xs opacity-75'>
                   {favorites.length}
                 </span>
               </button>
@@ -273,15 +286,26 @@ function MePageClient() {
                 role='tab'
                 aria-selected={activeTab === 'history'}
                 onClick={() => handleSwitchTab('history')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
                   activeTab === 'history'
-                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    ? 'text-[var(--action-ink)] font-semibold'
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <Clock className='h-3.5 w-3.5' aria-hidden='true' />
-                <span>观看历史</span>
-                <span className='tabular-nums text-xs opacity-75'>
+                {activeTab === 'history' && (
+                  <motion.span
+                    layoutId='me-tab-active-pill'
+                    transition={INFUSE_PILL_SPRING}
+                    aria-hidden='true'
+                    className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
+                  />
+                )}
+                <Clock
+                  className='relative z-10 h-3.5 w-3.5'
+                  aria-hidden='true'
+                />
+                <span className='relative z-10'>观看历史</span>
+                <span className='relative z-10 tabular-nums text-xs opacity-75'>
                   {history.length}
                 </span>
               </button>
@@ -337,156 +361,167 @@ function MePageClient() {
               </div>
             ))}
           </div>
-        ) : activeTab === 'favorites' ? (
-          filteredFavorites.length === 0 ? (
-            <EmptyState
-              icon={<Bookmark className='h-7 w-7 text-[var(--ink-muted)]' />}
-              title={filterText ? '没有匹配的收藏' : '还没有收藏任何影片'}
-              description={
-                filterText
-                  ? '试试换个关键词筛选'
-                  : '在首页或播放页点击收藏，方便下次快速找到'
-              }
-            />
-          ) : (
-            <div className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 md:grid-cols-5 lg:grid-cols-6'>
-              {filteredFavorites.map((item) => (
-                <div key={item.key} className='group relative'>
-                  <VideoCard
-                    id={item.id}
-                    source={item.source}
-                    title={item.title}
-                    poster={item.poster}
-                    year={item.year}
-                    episodes={item.episodes}
-                    currentEpisode={item.currentEpisode}
-                    source_name={item.source_name}
-                    query={item.search_title}
-                    origin={item.origin}
-                    from={item.source === 'douban' ? 'douban' : 'search'}
-                    type={item.episodes > 1 ? 'tv' : 'movie'}
-                  />
-                  <button
-                    type='button'
-                    aria-label={`取消收藏 ${item.title}`}
-                    onClick={async (e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      await deleteFavorite(item.source, item.id);
-                    }}
-                    className='absolute top-2 right-2 z-30 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/85 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 backdrop-blur-md transition-all hover:bg-black/85 hover:text-red-400'
-                  >
-                    <X className='h-3.5 w-3.5' aria-hidden='true' />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )
-        ) : filteredHistory.length === 0 ? (
-          <EmptyState
-            icon={<Clock className='h-7 w-7 text-[var(--ink-muted)]' />}
-            title={filterText ? '没有匹配的观看记录' : '还没有观看历史'}
-            description={
-              filterText
-                ? '试试换个关键词筛选'
-                : '开始观看影片后，这里会自动记录进度'
-            }
-          />
         ) : (
-          <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-            {filteredHistory.map((record) => {
-              const progress = getProgress(record);
-              const href =
-                buildVideoTargetUrl({
-                  origin: 'vod',
-                  from: 'playrecord',
-                  source: record.source,
-                  id: record.id,
-                  title: record.title,
-                  year: record.year,
-                  isAggregate: false,
-                  query: record.search_title || '',
-                  searchType: record.total_episodes > 1 ? 'tv' : 'movie',
-                }) || '#';
-
-              return (
-                <div
-                  key={record.key}
-                  className='group relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)]'
-                >
-                  <Link href={href} className='flex gap-3.5 p-3'>
-                    <div className='relative aspect-2/3 w-20 shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black/40'>
-                      <ExternalImage
-                        src={record.cover}
-                        alt={record.title}
-                        fill
-                        sizes='80px'
-                        referrerPolicy='no-referrer'
-                        className='object-cover'
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0.35 }}
+            animate={{ opacity: 1 }}
+            transition={INFUSE_FADE_TRANSITION}
+          >
+            {activeTab === 'favorites' ? (
+              filteredFavorites.length === 0 ? (
+                <EmptyState
+                  icon={
+                    <Bookmark className='h-7 w-7 text-[var(--ink-muted)]' />
+                  }
+                  title={filterText ? '没有匹配的收藏' : '还没有收藏任何影片'}
+                  description={
+                    filterText
+                      ? '试试换个关键词筛选'
+                      : '在首页或播放页点击收藏，方便下次快速找到'
+                  }
+                />
+              ) : (
+                <div className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 md:grid-cols-5 lg:grid-cols-6'>
+                  {filteredFavorites.map((item) => (
+                    <div key={item.key} className='group relative'>
+                      <VideoCard
+                        id={item.id}
+                        source={item.source}
+                        title={item.title}
+                        poster={item.poster}
+                        year={item.year}
+                        episodes={item.episodes}
+                        currentEpisode={item.currentEpisode}
+                        source_name={item.source_name}
+                        query={item.search_title}
+                        origin={item.origin}
+                        from={item.source === 'douban' ? 'douban' : 'search'}
+                        type={item.episodes > 1 ? 'tv' : 'movie'}
                       />
-                      <span
-                        aria-hidden='true'
-                        className='absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity group-hover:opacity-100'
+                      <button
+                        type='button'
+                        aria-label={`取消收藏 ${item.title}`}
+                        onClick={async (e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          await deleteFavorite(item.source, item.id);
+                        }}
+                        className='absolute top-2 right-2 z-30 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/85 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 backdrop-blur-md transition-all hover:bg-black/85 hover:text-red-400'
                       >
-                        <span className='flex h-8 w-8 items-center justify-center rounded-full bg-[var(--action)] text-[var(--action-ink)]'>
-                          <Play className='h-3.5 w-3.5 fill-current ml-0.5' />
-                        </span>
-                      </span>
+                        <X className='h-3.5 w-3.5' aria-hidden='true' />
+                      </button>
                     </div>
-
-                    <div className='flex min-w-0 flex-1 flex-col justify-between py-0.5 pr-8'>
-                      <div>
-                        <h3 className='truncate text-sm sm:text-[15px] font-semibold text-[var(--ink-primary)]'>
-                          {record.title}
-                        </h3>
-                        <div className='mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-[var(--ink-secondary)]'>
-                          <span>
-                            {record.total_episodes > 1
-                              ? `已看至第 ${record.index} 集 / 共 ${record.total_episodes} 集`
-                              : '电影'}
-                          </span>
-                          {record.source_name && (
-                            <>
-                              <span className='text-white/20'>·</span>
-                              <span className='truncate text-[var(--ink-muted)]'>
-                                {record.source_name}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className='space-y-1.5 pt-2'>
-                        <div className='h-1 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]'>
-                          <div
-                            className='h-full rounded-full bg-[var(--accent)]'
-                            style={{ width: `${progress}%` }}
-                          />
-                        </div>
-                        <div className='flex items-center justify-between text-[11px] tabular-nums text-[var(--ink-muted)]'>
-                          <span>{Math.round(progress)}%</span>
-                          <span>{formatWatchedAt(record.save_time)}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </Link>
-
-                  <button
-                    type='button'
-                    aria-label={`删除 ${record.title} 观看历史`}
-                    onClick={async (e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      await deletePlayRecord(record.source, record.id);
-                    }}
-                    className='absolute top-2.5 right-2.5 inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-muted)] opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 transition-all hover:bg-white/10 hover:text-red-400'
-                  >
-                    <X className='h-3.5 w-3.5' aria-hidden='true' />
-                  </button>
+                  ))}
                 </div>
-              );
-            })}
-          </div>
+              )
+            ) : filteredHistory.length === 0 ? (
+              <EmptyState
+                icon={<Clock className='h-7 w-7 text-[var(--ink-muted)]' />}
+                title={filterText ? '没有匹配的观看记录' : '还没有观看历史'}
+                description={
+                  filterText
+                    ? '试试换个关键词筛选'
+                    : '开始观看影片后，这里会自动记录进度'
+                }
+              />
+            ) : (
+              <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'>
+                {filteredHistory.map((record) => {
+                  const progress = getProgress(record);
+                  const href =
+                    buildVideoTargetUrl({
+                      origin: 'vod',
+                      from: 'playrecord',
+                      source: record.source,
+                      id: record.id,
+                      title: record.title,
+                      year: record.year,
+                      isAggregate: false,
+                      query: record.search_title || '',
+                      searchType: record.total_episodes > 1 ? 'tv' : 'movie',
+                    }) || '#';
+
+                  return (
+                    <div
+                      key={record.key}
+                      className='group relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)]'
+                    >
+                      <Link href={href} className='flex gap-3.5 p-3'>
+                        <div className='relative aspect-2/3 w-20 shrink-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-black/40'>
+                          <ExternalImage
+                            src={record.cover}
+                            alt={record.title}
+                            fill
+                            sizes='80px'
+                            referrerPolicy='no-referrer'
+                            className='object-cover'
+                          />
+                          <span
+                            aria-hidden='true'
+                            className='absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity group-hover:opacity-100'
+                          >
+                            <span className='flex h-8 w-8 items-center justify-center rounded-full bg-[var(--action)] text-[var(--action-ink)]'>
+                              <Play className='h-3.5 w-3.5 fill-current ml-0.5' />
+                            </span>
+                          </span>
+                        </div>
+
+                        <div className='flex min-w-0 flex-1 flex-col justify-between py-0.5 pr-8'>
+                          <div>
+                            <h3 className='truncate text-sm sm:text-[15px] font-semibold text-[var(--ink-primary)]'>
+                              {record.title}
+                            </h3>
+                            <div className='mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-[var(--ink-secondary)]'>
+                              <span>
+                                {record.total_episodes > 1
+                                  ? `已看至第 ${record.index} 集 / 共 ${record.total_episodes} 集`
+                                  : '电影'}
+                              </span>
+                              {record.source_name && (
+                                <>
+                                  <span className='text-white/20'>·</span>
+                                  <span className='truncate text-[var(--ink-muted)]'>
+                                    {record.source_name}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className='space-y-1.5 pt-2'>
+                            <div className='h-1 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]'>
+                              <div
+                                className='h-full rounded-full bg-[var(--accent)]'
+                                style={{ width: `${progress}%` }}
+                              />
+                            </div>
+                            <div className='flex items-center justify-between text-[11px] tabular-nums text-[var(--ink-muted)]'>
+                              <span>{Math.round(progress)}%</span>
+                              <span>{formatWatchedAt(record.save_time)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </Link>
+
+                      <button
+                        type='button'
+                        aria-label={`删除 ${record.title} 观看历史`}
+                        onClick={async (e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          await deletePlayRecord(record.source, record.id);
+                        }}
+                        className='absolute top-2.5 right-2.5 inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-muted)] opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 transition-all hover:bg-white/10 hover:text-red-400'
+                      >
+                        <X className='h-3.5 w-3.5' aria-hidden='true' />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </motion.div>
         )}
       </div>
 

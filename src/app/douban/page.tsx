@@ -3,6 +3,7 @@
 'use client';
 
 import { ChevronDown } from 'lucide-react';
+import { motion } from 'motion/react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -21,6 +22,7 @@ import {
   getDoubanList,
   getDoubanRecommends,
 } from '@/lib/douban.client';
+import { INFUSE_FADE_TRANSITION } from '@/lib/motion';
 import { DoubanItem, DoubanResult } from '@/lib/types';
 import { generateCacheKey } from '@/lib/unified-cache';
 import useBrowseVideos from '@/hooks/useBrowseVideos';
@@ -1263,7 +1265,12 @@ function DoubanPageClient() {
               ))}
             </div>
           ) : isSourceMode && sourceItems.length > 0 ? (
-            <>
+            <motion.div
+              key={`source-${currentSource}-${sourceCategoryId || ''}`}
+              initial={{ opacity: 0.35 }}
+              animate={{ opacity: 1 }}
+              transition={INFUSE_FADE_TRANSITION}
+            >
               {sourceCategoryError && (
                 <div className='mb-4 rounded-xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-200'>
                   {sourceCategoryError}
@@ -1293,7 +1300,7 @@ function DoubanPageClient() {
                   />
                 )}
               />
-            </>
+            </motion.div>
           ) : isSourceMode && sourceCategoryError ? (
             <div className='rounded-xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-200'>
               {sourceCategoryError}
@@ -1313,29 +1320,36 @@ function DoubanPageClient() {
               </p>
             </div>
           ) : doubanData.length > 0 ? (
-            <VirtualizedVideoGrid
-              data={doubanData}
-              mode='auto'
-              virtualizationThreshold={36}
-              overscan={620}
-              className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'
-              itemClassName='w-full'
-              itemKey={(item) =>
-                `douban-${item.id || item.title}-${item.year || ''}`
-              }
-              renderItem={(item) => (
-                <VideoCard
-                  from='douban'
-                  title={item.title}
-                  poster={item.poster}
-                  douban_id={Number(item.id)}
-                  rate={item.rate}
-                  year={item.year}
-                  type={type === 'movie' ? 'movie' : ''}
-                  isBangumi={type === 'anime' && Boolean(selectedWeekday)}
-                />
-              )}
-            />
+            <motion.div
+              key={`${type}-${primarySelection}-${secondarySelection}`}
+              initial={{ opacity: 0.35 }}
+              animate={{ opacity: 1 }}
+              transition={INFUSE_FADE_TRANSITION}
+            >
+              <VirtualizedVideoGrid
+                data={doubanData}
+                mode='auto'
+                virtualizationThreshold={36}
+                overscan={620}
+                className='grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-5 sm:gap-y-8 md:grid-cols-5 lg:grid-cols-6'
+                itemClassName='w-full'
+                itemKey={(item) =>
+                  `douban-${item.id || item.title}-${item.year || ''}`
+                }
+                renderItem={(item) => (
+                  <VideoCard
+                    from='douban'
+                    title={item.title}
+                    poster={item.poster}
+                    douban_id={Number(item.id)}
+                    rate={item.rate}
+                    year={item.year}
+                    type={type === 'movie' ? 'movie' : ''}
+                    isBangumi={type === 'anime' && Boolean(selectedWeekday)}
+                  />
+                )}
+              />
+            </motion.div>
           ) : (
             <div className='py-8 text-center text-sm text-[var(--ink-muted)]'>
               暂无相关内容

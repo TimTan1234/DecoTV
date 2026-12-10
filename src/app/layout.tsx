@@ -13,6 +13,7 @@ import { isClientDirectConfigured } from '@/lib/player/direct-manifest';
 import { GlobalCacheProvider } from '@/contexts/GlobalCacheContext';
 
 import { GlobalErrorIndicator } from '../components/GlobalErrorIndicator';
+import { MotionProvider } from '../components/MotionProvider';
 import NavbarGate from '../components/NavbarGate';
 import ServiceWorkerRegister from '../components/ServiceWorkerRegister';
 import { SiteProvider } from '../components/SiteProvider';
@@ -156,14 +157,16 @@ export default async function RootLayout({
         />
         <GlobalCacheProvider>
           <SiteProvider siteName={siteName} announcement={announcement}>
-            <ServiceWorkerRegister />
-            <NavbarGate>
-              <Suspense fallback={<TopNavbarSkeleton />}>
-                <TopNavbar />
-              </Suspense>
-            </NavbarGate>
-            {children}
-            <GlobalErrorIndicator />
+            <MotionProvider>
+              <ServiceWorkerRegister />
+              <NavbarGate>
+                <Suspense fallback={<TopNavbarSkeleton />}>
+                  <TopNavbar />
+                </Suspense>
+              </NavbarGate>
+              {children}
+              <GlobalErrorIndicator />
+            </MotionProvider>
           </SiteProvider>
         </GlobalCacheProvider>
       </body>

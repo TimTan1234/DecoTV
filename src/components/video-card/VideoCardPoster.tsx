@@ -67,7 +67,7 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
 
   return (
     <div
-      className='relative aspect-2/3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-300 ease-out group-hover:scale-[1.03] group-hover:border-[var(--border-strong)] group-hover:shadow-[0_12px_28px_rgba(0,0,0,0.45)]'
+      className='relative aspect-2/3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.03] group-hover:border-[var(--border-strong)] group-hover:shadow-[0_14px_34px_-10px_rgba(0,0,0,0.75)] group-active:duration-100 group-active:scale-[0.97] motion-reduce:group-hover:scale-100 motion-reduce:group-active:scale-100'
       style={NO_SELECT_STYLE}
       onContextMenu={preventContextMenu}
     >

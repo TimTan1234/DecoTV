@@ -1,6 +1,7 @@
 'use client';
 
 import { ChevronRight, Play, X } from 'lucide-react';
+import { motion } from 'motion/react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -11,6 +12,7 @@ import {
   getAllPlayRecords,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import { INFUSE_SPRING, INFUSE_TAP_SCALE } from '@/lib/motion';
 
 import ExternalImage from '@/components/ExternalImage';
 import ScrollableRow from '@/components/ScrollableRow';
@@ -238,80 +240,85 @@ export default function ContinueWatching({ className }: ContinueWatchingProps) {
                   className='group relative min-w-[240px] w-[240px] sm:min-w-[280px] sm:w-[280px]'
                 >
                   <Link href={href} className='block'>
-                    <div className='relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-300 group-hover:scale-[1.03] group-hover:border-[var(--border-strong)] group-hover:shadow-[0_12px_28px_rgba(0,0,0,0.45)]'>
-                      {/* 竖版海报裁切居中作为初始封面 */}
-                      <ExternalImage
-                        src={record.cover}
-                        alt={record.title}
-                        fill
-                        sizes='(max-width: 640px) 240px, 280px'
-                        referrerPolicy='no-referrer'
-                        className='object-cover object-center'
-                      />
-
-                      {/* TMDB 横版剧照到达后淡入替换 */}
-                      {backdropUrl && (
+                    <motion.div
+                      whileTap={{ scale: INFUSE_TAP_SCALE }}
+                      transition={INFUSE_SPRING}
+                    >
+                      <div className='relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.03] group-hover:border-[var(--border-strong)] group-hover:shadow-[0_14px_34px_-10px_rgba(0,0,0,0.75)] motion-reduce:group-hover:scale-100'>
+                        {/* 竖版海报裁切居中作为初始封面 */}
                         <ExternalImage
-                          src={backdropUrl}
+                          src={record.cover}
                           alt={record.title}
                           fill
                           sizes='(max-width: 640px) 240px, 280px'
-                          onLoad={() =>
-                            setLoadedBackdrops((prev) =>
-                              prev[cacheKey]
-                                ? prev
-                                : { ...prev, [cacheKey]: true },
-                            )
-                          }
-                          className={`object-cover object-center transition-opacity duration-500 ${
-                            isBackdropLoaded ? 'opacity-100' : 'opacity-0'
-                          }`}
+                          referrerPolicy='no-referrer'
+                          className='object-cover object-center'
                         />
-                      )}
 
-                      {/* 底部渐变遮罩 */}
-                      <div
-                        aria-hidden='true'
-                        className='pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent'
-                      />
-
-                      {/* 居中悬浮播放图标 */}
-                      <div
-                        aria-hidden='true'
-                        className='pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100'
-                      >
-                        <span className='flex h-10 w-10 items-center justify-center rounded-full bg-[var(--action)] text-[var(--action-ink)] shadow-lg'>
-                          <Play className='h-4 w-4 fill-current ml-0.5' />
-                        </span>
-                      </div>
-
-                      {/* 底部文字与进度条 */}
-                      <div className='absolute inset-x-0 bottom-0 p-3'>
-                        <div className='flex items-center justify-between gap-2 text-[11px] tabular-nums text-white/80'>
-                          <span>
-                            {record.total_episodes > 1
-                              ? `第 ${record.index} 集 / 共 ${record.total_episodes} 集`
-                              : record.source_name || '电影'}
-                          </span>
-                          {remaining && <span>{remaining}</span>}
-                        </div>
-                        <div className='mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]'>
-                          <div
-                            className='h-full rounded-full bg-[var(--accent)] transition-all duration-300'
-                            style={{ width: `${progress}%` }}
+                        {/* TMDB 横版剧照到达后淡入替换 */}
+                        {backdropUrl && (
+                          <ExternalImage
+                            src={backdropUrl}
+                            alt={record.title}
+                            fill
+                            sizes='(max-width: 640px) 240px, 280px'
+                            onLoad={() =>
+                              setLoadedBackdrops((prev) =>
+                                prev[cacheKey]
+                                  ? prev
+                                  : { ...prev, [cacheKey]: true },
+                              )
+                            }
+                            className={`object-cover object-center transition-opacity duration-500 ${
+                              isBackdropLoaded ? 'opacity-100' : 'opacity-0'
+                            }`}
                           />
+                        )}
+
+                        {/* 底部渐变遮罩 */}
+                        <div
+                          aria-hidden='true'
+                          className='pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent'
+                        />
+
+                        {/* 居中悬浮播放图标 */}
+                        <div
+                          aria-hidden='true'
+                          className='pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100'
+                        >
+                          <span className='flex h-10 w-10 items-center justify-center rounded-full bg-[var(--action)] text-[var(--action-ink)] shadow-lg'>
+                            <Play className='h-4 w-4 fill-current ml-0.5' />
+                          </span>
+                        </div>
+
+                        {/* 底部文字与进度条 */}
+                        <div className='absolute inset-x-0 bottom-0 p-3'>
+                          <div className='flex items-center justify-between gap-2 text-[11px] tabular-nums text-white/80'>
+                            <span>
+                              {record.total_episodes > 1
+                                ? `第 ${record.index} 集 / 共 ${record.total_episodes} 集`
+                                : record.source_name || '电影'}
+                            </span>
+                            {remaining && <span>{remaining}</span>}
+                          </div>
+                          <div className='mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]'>
+                            <div
+                              className='h-full rounded-full bg-[var(--accent)] transition-all duration-300'
+                              style={{ width: `${progress}%` }}
+                            />
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className='mt-2 px-0.5'>
-                      <p className='truncate text-sm font-medium text-[var(--ink-primary)]'>
-                        {record.title}
-                      </p>
-                      <p className='mt-0.5 truncate text-xs text-[var(--ink-muted)]'>
-                        {record.source_name}
-                      </p>
-                    </div>
+                      <div className='mt-2 px-0.5'>
+                        <p className='truncate text-sm font-medium text-[var(--ink-primary)]'>
+                          {record.title}
+                        </p>
+                        <p className='mt-0.5 truncate text-xs text-[var(--ink-muted)]'>
+                          {record.source_name}
+                        </p>
+                      </div>
+                    </motion.div>
                   </Link>
 
                   {/* 删除单条记录按钮 */}

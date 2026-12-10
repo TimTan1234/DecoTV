@@ -374,7 +374,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
           role='link'
           tabIndex={0}
           aria-label={title || undefined}
-          className='video-card-root group relative w-full rounded-xl bg-transparent cursor-pointer transition-transform duration-150 ease-out hover:z-20 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2'
+          className='video-card-root group relative w-full rounded-xl bg-transparent cursor-pointer hover:z-20 focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2'
           onClick={handleClick}
           onKeyDown={handleKeyDown}
           {...longPressProps}
