@@ -1,7 +1,7 @@
 'use client';
 
 import { Bookmark, Compass, Home } from 'lucide-react';
-import { motion } from 'motion/react';
+import { LayoutGroup, motion } from 'motion/react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -139,47 +139,49 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
   }
 
   const nav = (
-    <nav
-      aria-label='移动端主导航'
-      className='md:hidden fixed left-1/2 z-600 w-[min(22rem,calc(100vw-1.5rem))] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[0_14px_36px_rgba(0,0,0,0.55)] backdrop-blur-md'
-      style={{
-        bottom: 'calc(0.875rem + env(safe-area-inset-bottom))',
-      }}
-    >
-      <div className='grid grid-cols-4 gap-1 p-1.5'>
-        {MOBILE_NAV_ITEMS.map((item) => {
-          const active = isActive(item.href);
-          const Icon = item.icon;
+    <LayoutGroup id='mobile-bottom-nav'>
+      <nav
+        aria-label='移动端主导航'
+        className='md:hidden fixed left-1/2 z-600 w-[min(22rem,calc(100vw-1.5rem))] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[0_14px_36px_rgba(0,0,0,0.55)] backdrop-blur-md'
+        style={{
+          bottom: 'calc(0.875rem + env(safe-area-inset-bottom))',
+        }}
+      >
+        <motion.div layoutRoot className='grid grid-cols-4 gap-1 p-1.5'>
+          {MOBILE_NAV_ITEMS.map((item) => {
+            const active = isActive(item.href);
+            const Icon = item.icon;
 
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              prefetch={true}
-              aria-current={active ? 'page' : undefined}
-              className={`relative flex flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-medium transition-colors active:scale-95 ${
-                active
-                  ? 'text-[var(--action-ink)] font-semibold'
-                  : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              {active && (
-                <motion.span
-                  layoutId='mobile-nav-active-pill'
-                  transition={INFUSE_PILL_SPRING}
-                  aria-hidden='true'
-                  className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
-                />
-              )}
-              <Icon className='relative z-10 h-4 w-4 shrink-0' />
-              <span className='relative z-10 whitespace-nowrap'>
-                {item.label}
-              </span>
-            </Link>
-          );
-        })}
-      </div>
-    </nav>
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                prefetch={true}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 text-[11px] font-medium transition-colors active:scale-95 ${
+                  active
+                    ? 'text-[var(--action-ink)] font-semibold'
+                    : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId='mobile-nav-active-pill'
+                    transition={INFUSE_PILL_SPRING}
+                    aria-hidden='true'
+                    className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
+                  />
+                )}
+                <Icon className='relative z-10 h-4 w-4 shrink-0' />
+                <span className='relative z-10 whitespace-nowrap'>
+                  {item.label}
+                </span>
+              </Link>
+            );
+          })}
+        </motion.div>
+      </nav>
+    </LayoutGroup>
   );
 
   return isClient ? createPortal(nav, document.body) : nav;

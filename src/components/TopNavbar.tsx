@@ -10,7 +10,7 @@ import {
   Star,
   Tv,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { LayoutGroup, motion } from 'motion/react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   ComponentType,
@@ -249,123 +249,131 @@ function TopNavbar() {
   const isMeActive = mounted && activeTabKey === 'me';
 
   return (
-    <header className='hidden md:block fixed top-0 left-0 right-0 z-900'>
-      <div className='mx-auto max-w-7xl px-4 sm:px-6 lg:px-8'>
-        <div className='mt-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_10px_32px_-16px_rgba(0,0,0,0.65)] backdrop-blur-md'>
-          <nav
-            aria-label='主导航'
-            className='flex h-14 items-center justify-between gap-3 px-4'
-          >
-            {/* 左侧：单色品牌标识 + 导航链接 */}
-            <div className='flex min-w-0 items-center gap-4 lg:gap-6'>
-              <FastLink
-                href='/'
-                prefetch={true}
-                onClick={handleTabClick('home')}
-                className='shrink-0 select-none text-lg font-semibold tracking-tight text-[var(--ink-primary)] transition-opacity hover:opacity-85'
-              >
-                {siteName || 'DecoTV'}
-              </FastLink>
+    <LayoutGroup id='top-navbar'>
+      <motion.header
+        layoutRoot
+        className='hidden md:block fixed top-0 left-0 right-0 z-900'
+      >
+        <div className='mx-auto max-w-7xl px-4 sm:px-6 lg:px-8'>
+          <div className='mt-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_10px_32px_-16px_rgba(0,0,0,0.65)] backdrop-blur-md'>
+            <nav
+              aria-label='主导航'
+              className='flex h-14 items-center justify-between gap-3 px-4'
+            >
+              {/* 左侧：单色品牌标识 + 导航链接 */}
+              <div className='flex min-w-0 items-center gap-4 lg:gap-6'>
+                <FastLink
+                  href='/'
+                  prefetch={true}
+                  onClick={handleTabClick('home')}
+                  className='shrink-0 select-none text-lg font-semibold tracking-tight text-[var(--ink-primary)] transition-opacity hover:opacity-85'
+                >
+                  {siteName || 'DecoTV'}
+                </FastLink>
 
-              <div className='flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar py-0.5'>
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = mounted && activeTabKey === item.key;
+                <motion.div
+                  layoutScroll
+                  className='flex min-w-0 items-center gap-1 overflow-x-auto no-scrollbar py-0.5'
+                >
+                  {navItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = mounted && activeTabKey === item.key;
 
-                  return (
-                    <FastLink
-                      key={item.key}
-                      href={item.href}
-                      prefetch={true}
-                      onClick={handleTabClick(item.key, item.href)}
-                      aria-current={active ? 'page' : undefined}
-                      className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
-                        active
-                          ? 'text-[var(--action-ink)] font-semibold'
-                          : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId='top-nav-active-pill'
-                          transition={INFUSE_PILL_SPRING}
-                          aria-hidden='true'
-                          className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
-                        />
-                      )}
-                      <Icon className='relative z-10 h-3.5 w-3.5 shrink-0' />
-                      <span className='relative z-10'>{item.label}</span>
-                    </FastLink>
-                  );
-                })}
+                    return (
+                      <FastLink
+                        key={item.key}
+                        href={item.href}
+                        prefetch={true}
+                        onClick={handleTabClick(item.key, item.href)}
+                        aria-current={active ? 'page' : undefined}
+                        className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
+                          active
+                            ? 'text-[var(--action-ink)] font-semibold'
+                            : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId='top-nav-active-pill'
+                            transition={INFUSE_PILL_SPRING}
+                            aria-hidden='true'
+                            className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
+                          />
+                        )}
+                        <Icon className='relative z-10 h-3.5 w-3.5 shrink-0' />
+                        <span className='relative z-10'>{item.label}</span>
+                      </FastLink>
+                    );
+                  })}
+                </motion.div>
               </div>
-            </div>
 
-            {/* 右侧：紧凑搜索框 + 我的 + 用户菜单 */}
-            <div className='flex shrink-0 items-center gap-2 lg:gap-2.5'>
-              <form
-                onSubmit={handleSearchSubmit}
-                role='search'
-                className='relative flex items-center'
-              >
-                <Search
-                  className='pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--ink-muted)]'
-                  aria-hidden='true'
-                />
-                <input
-                  ref={searchInputRef}
-                  type='search'
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onMouseEnter={prefetchSearchRoute}
-                  onFocus={() => {
-                    setSearchFocused(true);
-                    prefetchSearchRoute();
-                  }}
-                  onBlur={() => setSearchFocused(false)}
-                  placeholder='搜索影片'
-                  aria-label='搜索影片'
-                  className='h-9 w-36 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] pl-8 pr-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-all focus:w-52 focus:border-[var(--border-strong)] focus:bg-white/[0.08] focus:outline-none lg:w-44 lg:text-[13px] lg:focus:w-60'
-                />
-                {!searchFocused && !searchQuery && (
-                  <kbd
+              {/* 右侧：紧凑搜索框 + 我的 + 用户菜单 */}
+              <div className='flex shrink-0 items-center gap-2 lg:gap-2.5'>
+                <form
+                  onSubmit={handleSearchSubmit}
+                  role='search'
+                  className='relative flex items-center'
+                >
+                  <Search
+                    className='pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--ink-muted)]'
                     aria-hidden='true'
-                    className='pointer-events-none absolute right-2.5 hidden rounded border border-[var(--border-subtle)] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-muted)] lg:inline-block'
-                  >
-                    /
-                  </kbd>
-                )}
-              </form>
-
-              <FastLink
-                href='/me'
-                prefetch={true}
-                onClick={handleTabClick('me')}
-                aria-current={isMeActive ? 'page' : undefined}
-                className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
-                  isMeActive
-                    ? 'text-[var(--action-ink)] font-semibold'
-                    : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {isMeActive && (
-                  <motion.span
-                    layoutId='top-nav-active-pill'
-                    transition={INFUSE_PILL_SPRING}
-                    aria-hidden='true'
-                    className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
                   />
-                )}
-                <Bookmark className='relative z-10 h-3.5 w-3.5 shrink-0' />
-                <span className='relative z-10'>我的</span>
-              </FastLink>
+                  <input
+                    ref={searchInputRef}
+                    type='search'
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onMouseEnter={prefetchSearchRoute}
+                    onFocus={() => {
+                      setSearchFocused(true);
+                      prefetchSearchRoute();
+                    }}
+                    onBlur={() => setSearchFocused(false)}
+                    placeholder='搜索影片'
+                    aria-label='搜索影片'
+                    className='h-9 w-36 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] pl-8 pr-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-all focus:w-52 focus:border-[var(--border-strong)] focus:bg-white/[0.08] focus:outline-none lg:w-44 lg:text-[13px] lg:focus:w-60'
+                  />
+                  {!searchFocused && !searchQuery && (
+                    <kbd
+                      aria-hidden='true'
+                      className='pointer-events-none absolute right-2.5 hidden rounded border border-[var(--border-subtle)] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-muted)] lg:inline-block'
+                    >
+                      /
+                    </kbd>
+                  )}
+                </form>
 
-              <UserMenu />
-            </div>
-          </nav>
+                <FastLink
+                  href='/me'
+                  prefetch={true}
+                  onClick={handleTabClick('me')}
+                  aria-current={isMeActive ? 'page' : undefined}
+                  className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
+                    isMeActive
+                      ? 'text-[var(--action-ink)] font-semibold'
+                      : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {isMeActive && (
+                    <motion.span
+                      layoutId='top-nav-active-pill'
+                      transition={INFUSE_PILL_SPRING}
+                      aria-hidden='true'
+                      className='pointer-events-none absolute inset-0 rounded-full bg-[var(--action)]'
+                    />
+                  )}
+                  <Bookmark className='relative z-10 h-3.5 w-3.5 shrink-0' />
+                  <span className='relative z-10'>我的</span>
+                </FastLink>
+
+                <UserMenu />
+              </div>
+            </nav>
+          </div>
         </div>
-      </div>
-    </header>
+      </motion.header>
+    </LayoutGroup>
   );
 }
 
