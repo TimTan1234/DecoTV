@@ -40,7 +40,7 @@ import { usePlayPersistence } from '@/hooks/play/usePlayPersistence';
 import { formatSkipTime, useSkipConfig } from '@/hooks/play/useSkipConfig';
 import { useSourceProbing } from '@/hooks/play/useSourceProbing';
 import { isIOSPlatform, useCast } from '@/hooks/useCast';
-import { useDoubanInfo } from '@/hooks/useDoubanInfo';
+import { type DoubanComment, useDoubanInfo } from '@/hooks/useDoubanInfo';
 
 import EpisodeSelector from '@/components/EpisodeSelector';
 import { MovieMetaInfo } from '@/components/MovieMetaInfo';
@@ -2172,20 +2172,25 @@ function TmdbSupplementAccordionBody({
 }
 
 /**
- * 仅在影评手风琴展开后才挂载并拉取豆瓣影评
+ * 豆瓣短评。数据来自详情接口的热门短评（hotComments）：
+ * 单独的短评接口要抓取豆瓣网页，会被 sec.douban.com 反爬拦截，拿不到内容。
  */
-function ReviewsAccordionBody({ doubanId }: { doubanId: number }) {
-  const { comments, commentsLoading, commentsTotal } = useDoubanInfo(doubanId, {
-    fetchDetail: false,
-    fetchComments: true,
-    fetchRecommends: false,
-  });
-
+function ReviewsAccordionBody({
+  doubanId,
+  comments,
+  loading,
+  total,
+}: {
+  doubanId: number;
+  comments: DoubanComment[];
+  loading: boolean;
+  total: number;
+}) {
   return (
     <MovieReviews
       comments={comments}
-      loading={commentsLoading}
-      total={commentsTotal}
+      loading={loading}
+      total={total}
       doubanId={doubanId}
       maxDisplay={6}
     />
@@ -2277,12 +2282,19 @@ const DoubanInfoSection = ({
     };
   }, [initialDoubanId, title, year]);
 
-  const { detail, recommends, detailLoading, recommendsLoading } =
-    useDoubanInfo(resolvedDoubanId, {
-      fetchDetail: resolvedDoubanId > 0,
-      fetchComments: false,
-      fetchRecommends: resolvedDoubanId > 0,
-    });
+  const {
+    detail,
+    recommends,
+    detailLoading,
+    recommendsLoading,
+    comments,
+    commentsLoading,
+    commentsTotal,
+  } = useDoubanInfo(resolvedDoubanId, {
+    fetchDetail: resolvedDoubanId > 0,
+    fetchComments: false,
+    fetchRecommends: resolvedDoubanId > 0,
+  });
 
   if (!title && !detail && !detailLoading) {
     return null;
@@ -2294,7 +2306,12 @@ const DoubanInfoSection = ({
       {mobileTab === 'reviews' && (
         <div className='md:hidden'>
           {resolvedDoubanId > 0 ? (
-            <ReviewsAccordionBody doubanId={resolvedDoubanId} />
+            <ReviewsAccordionBody
+              doubanId={resolvedDoubanId}
+              comments={comments}
+              loading={commentsLoading}
+              total={commentsTotal}
+            />
           ) : (
             <p className='py-10 text-center text-sm text-[var(--ink-muted)]'>
               暂无影评
@@ -2372,7 +2389,12 @@ const DoubanInfoSection = ({
             </button>
             {isReviewsOpen && (
               <div className='border-t border-[var(--border-subtle)] px-4 py-4 sm:px-5'>
-                <ReviewsAccordionBody doubanId={resolvedDoubanId} />
+                <ReviewsAccordionBody
+                  doubanId={resolvedDoubanId}
+                  comments={comments}
+                  loading={commentsLoading}
+                  total={commentsTotal}
+                />
               </div>
             )}
           </section>
