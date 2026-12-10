@@ -15,6 +15,7 @@ import {
   ComponentType,
   FormEvent,
   memo,
+  MouseEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -134,7 +135,15 @@ function TopNavbar() {
     if (navWithConnection.connection?.saveData) return;
 
     const warmRoutes = () => {
-      const targets = ['/search', '/douban', '/source-browser', '/me'];
+      const targets = [
+        '/search',
+        '/douban?type=movie',
+        '/douban?type=tv',
+        '/douban?type=anime',
+        '/douban?type=show',
+        '/source-browser',
+        '/me',
+      ];
       targets.forEach((route) => {
         if (route !== pathname) {
           router.prefetch(route);
@@ -197,11 +206,28 @@ function TopNavbar() {
     [hasCustomCategories],
   );
 
-  const handleTabClick = useCallback((itemKey: string) => {
-    return () => {
-      setActiveTabKey(itemKey);
-    };
-  }, []);
+  const handleTabClick = useCallback(
+    (itemKey: string, href?: string) => {
+      return (e: MouseEvent) => {
+        setActiveTabKey(itemKey);
+        // 同在 /douban 下切换电影/剧集/动漫/综艺时直接改写 URL 参数，0ms 同步 useSearchParams，避免 RSC 往返
+        if (
+          href &&
+          pathname === '/douban' &&
+          href.startsWith('/douban?') &&
+          e.button === 0 &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.shiftKey &&
+          !e.altKey
+        ) {
+          e.preventDefault();
+          window.history.pushState(null, '', href);
+        }
+      };
+    },
+    [pathname],
+  );
 
   const handleSearchSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
@@ -248,7 +274,7 @@ function TopNavbar() {
                       key={item.key}
                       href={item.href}
                       prefetch={true}
-                      onClick={handleTabClick(item.key)}
+                      onClick={handleTabClick(item.key, item.href)}
                       aria-current={active ? 'page' : undefined}
                       className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
                         active

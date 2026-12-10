@@ -101,6 +101,9 @@ function DoubanPageClient() {
   >([]);
 
   // 选择器状态 - 完全独立，不依赖URL参数
+  // 当前 primary/secondary 选择属于哪个 type。type 切换的那次渲染里，
+  // 选择状态尚未重置，加载数据前必须等它与 type 一致，否则会用上一个类型的分类发请求。
+  const [selectionType, setSelectionType] = useState(type);
   const [primarySelection, setPrimarySelection] = useState<string>(() => {
     if (type === 'movie') return '热门';
     if (type === 'tv' || type === 'show') return '最近热门';
@@ -201,23 +204,12 @@ function DoubanPageClient() {
     currentPage,
   ]);
 
-  // 初始化时标记选择器为准备好状态
+  // 初始化时立即标记选择器准备好（无需人为延迟）
   useEffect(() => {
-    // 短暂延迟确保初始状态设置完成
-    const timer = setTimeout(() => {
-      setSelectorsReady(true);
-    }, 50);
+    setSelectorsReady(true);
+  }, []);
 
-    return () => clearTimeout(timer);
-  }, []); // 只在组件挂载时执行一次
-
-  // type变化时立即重置selectorsReady（最高优先级）
-  useEffect(() => {
-    setSelectorsReady(false);
-    setLoading(true); // 立即显示loading状态
-  }, [type]);
-
-  // 当type变化时重置选择器状态
+  // 当type变化时同步重置选择器状态并立即就绪
   useEffect(() => {
     if (type === 'custom' && customCategories.length > 0) {
       // 自定义分类模式：优先选择 movie，如果没有 movie 则选择 tv
@@ -225,8 +217,7 @@ function DoubanPageClient() {
         new Set(customCategories.map((cat) => cat.type)),
       );
       if (types.length > 0) {
-        // 优先选择 movie，如果没有 movie 则选择 tv
-        let selectedType = types[0]; // 默认选择第一个
+        let selectedType = types[0];
         if (types.includes('movie')) {
           selectedType = 'movie';
         } else {
@@ -234,7 +225,6 @@ function DoubanPageClient() {
         }
         setPrimarySelection(selectedType);
 
-        // 设置选中类型的第一个分类的 query 作为二级选择
         const firstCategory = customCategories.find(
           (cat) => cat.type === selectedType,
         );
@@ -243,7 +233,6 @@ function DoubanPageClient() {
         }
       }
     } else {
-      // 原有逻辑
       if (type === 'movie') {
         setPrimarySelection('热门');
         setSecondarySelection('全部');
@@ -272,12 +261,8 @@ function DoubanPageClient() {
       sort: 'T',
     });
 
-    // 使用短暂延迟确保状态更新完成后标记选择器准备好
-    const timer = setTimeout(() => {
-      setSelectorsReady(true);
-    }, 50);
-
-    return () => clearTimeout(timer);
+    setSelectionType(type);
+    setSelectorsReady(true);
   }, [type, customCategories]);
 
   // 生成骨架屏数据
@@ -597,7 +582,7 @@ function DoubanPageClient() {
   // 只在选择器准备好后才加载数据 - 智能防抖
   useEffect(() => {
     // 只有在选择器准备好时才开始加载
-    if (!selectorsReady) {
+    if (!selectorsReady || selectionType !== type) {
       return;
     }
 
@@ -641,6 +626,7 @@ function DoubanPageClient() {
     };
   }, [
     selectorsReady,
+    selectionType,
     type,
     primarySelection,
     secondarySelection,
@@ -1180,6 +1166,22 @@ function DoubanPageClient() {
                       replace
                       scroll={false}
                       prefetch={true}
+                      onClick={(e) => {
+                        if (
+                          e.button === 0 &&
+                          !e.metaKey &&
+                          !e.ctrlKey &&
+                          !e.shiftKey &&
+                          !e.altKey
+                        ) {
+                          e.preventDefault();
+                          window.history.replaceState(
+                            null,
+                            '',
+                            `/douban?type=${tab.value}`,
+                          );
+                        }
+                      }}
                       aria-current={active ? 'page' : undefined}
                       className={`shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors ${
                         active

@@ -79,9 +79,7 @@ async function fetchDoubanApi(
 ): Promise<DoubanResult> {
   appendProxyConfig(params);
 
-  const response = await fetch(`${path}?${params.toString()}`, {
-    cache: 'no-store',
-  });
+  const response = await fetch(`${path}?${params.toString()}`);
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {

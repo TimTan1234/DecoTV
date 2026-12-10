@@ -26,6 +26,42 @@ interface DoubanCategoryApiResponse {
 
 export const runtime = 'nodejs';
 
+const CATEGORIES_CACHE_TTL_MS = 10 * 60 * 1000;
+const CATEGORIES_CACHE_MAX_ENTRIES = 200;
+
+interface CachedCategoryEntry {
+  response: DoubanResult;
+  provider: string;
+  durationMs: number;
+  expiresAt: number;
+}
+
+const categoriesCache = new Map<string, CachedCategoryEntry>();
+const inFlightCategoryRequests = new Map<
+  string,
+  Promise<CachedCategoryEntry>
+>();
+
+function getCachedCategory(key: string): CachedCategoryEntry | null {
+  const entry = categoriesCache.get(key);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    categoriesCache.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedCategory(key: string, entry: CachedCategoryEntry): void {
+  if (categoriesCache.size >= CATEGORIES_CACHE_MAX_ENTRIES) {
+    const oldestKey = categoriesCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      categoriesCache.delete(oldestKey);
+    }
+  }
+  categoriesCache.set(key, entry);
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
 
@@ -75,36 +111,65 @@ export async function GET(request: Request) {
 
   try {
     const proxyConfig = await resolveServerDoubanProxyConfig(request);
-    const doubanResult = await fetchDoubanJson<DoubanCategoryApiResponse>(
-      target,
-      proxyConfig,
-    );
-    const doubanData = doubanResult.data;
+    const cacheKey = `${kind}|${category}|${type}|${pageLimit}|${pageStart}|${proxyConfig.proxyType}|${proxyConfig.proxyUrl}`;
 
-    // 转换数据格式
-    const list: DoubanItem[] = doubanData.items.map((item) => ({
-      id: item.id,
-      title: item.title,
-      poster: item.pic?.normal || item.pic?.large || '',
-      rate: item.rating?.value ? item.rating.value.toFixed(1) : '',
-      year: item.card_subtitle?.match(/(\d{4})/)?.[1] || '',
-    }));
+    let entry = getCachedCategory(cacheKey);
+    let cacheStatus: 'HIT' | 'MISS' = 'HIT';
 
-    const response: DoubanResult = {
-      code: 200,
-      message: '获取成功',
-      list: list,
-    };
+    if (!entry) {
+      cacheStatus = 'MISS';
+      let pending = inFlightCategoryRequests.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          const doubanResult = await fetchDoubanJson<DoubanCategoryApiResponse>(
+            target,
+            proxyConfig,
+          );
+          const doubanData = doubanResult.data;
+
+          // 转换数据格式
+          const list: DoubanItem[] = doubanData.items.map((item) => ({
+            id: item.id,
+            title: item.title,
+            poster: item.pic?.normal || item.pic?.large || '',
+            rate: item.rating?.value ? item.rating.value.toFixed(1) : '',
+            year: item.card_subtitle?.match(/(\d{4})/)?.[1] || '',
+          }));
+
+          const nextEntry: CachedCategoryEntry = {
+            response: {
+              code: 200,
+              message: '获取成功',
+              list,
+            },
+            provider: doubanResult.provider,
+            durationMs: doubanResult.durationMs,
+            expiresAt: Date.now() + CATEGORIES_CACHE_TTL_MS,
+          };
+
+          if (list.length > 0) {
+            setCachedCategory(cacheKey, nextEntry);
+          }
+          return nextEntry;
+        })().finally(() => {
+          inFlightCategoryRequests.delete(cacheKey);
+        });
+        inFlightCategoryRequests.set(cacheKey, pending);
+      }
+      entry = await pending;
+    }
 
     const cacheTime = await getCacheTime();
-    return NextResponse.json(response, {
+    return NextResponse.json(entry.response, {
       headers: {
         'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
         'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
         'Netlify-Vary': 'query',
-        'X-DecoTV-Douban-Provider': doubanResult.provider,
-        'X-DecoTV-Douban-Duration': doubanResult.durationMs.toString(),
+        'X-DecoTV-Douban-Cache': cacheStatus,
+        'X-DecoTV-Douban-Provider': entry.provider,
+        'X-DecoTV-Douban-Duration':
+          cacheStatus === 'HIT' ? '0' : entry.durationMs.toString(),
       },
     });
   } catch (error) {

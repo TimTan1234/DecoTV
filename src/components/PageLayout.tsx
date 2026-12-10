@@ -1,6 +1,5 @@
 import React from 'react';
 
-import { BackButton } from './BackButton';
 import MobileBottomNav from './MobileBottomNav';
 import MobileHeader from './MobileHeader';
 
@@ -19,13 +18,6 @@ const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
       <div className='w-full min-h-dvh md:min-h-auto pt-[calc(3rem+env(safe-area-inset-top))] md:pt-[4.5rem]'>
         {/* 主内容区域 */}
         <div className='relative min-w-0 flex-1 transition-all duration-300'>
-          {/* 桌面端左上角返回按钮 */}
-          {activePath === '/play' && (
-            <div className='absolute top-3 left-1 z-20 hidden md:flex'>
-              <BackButton />
-            </div>
-          )}
-
           {/* 主内容 */}
           <main className='flex-1 md:min-h-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-0'>
             {children}
