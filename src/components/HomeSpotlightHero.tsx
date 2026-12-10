@@ -412,7 +412,11 @@ export default function HomeSpotlightHero({
         {/* 底部控制栏：指示点 + 左右切换 + 暂停/播放按钮 */}
         {slides.length > 1 && (
           <div className='mt-6 flex items-center justify-between gap-4'>
-            <div className='flex items-center gap-2' role='tablist'>
+            <div
+              className='flex items-center gap-1'
+              role='tablist'
+              aria-label='精选推荐切换'
+            >
               {slides.map((slide, index) => {
                 const active = index === activeIndex;
                 return (
@@ -422,13 +426,38 @@ export default function HomeSpotlightHero({
                     role='tab'
                     aria-selected={active}
                     aria-label={`切换到第 ${index + 1} 张：${slide.title}`}
+                    tabIndex={active ? 0 : -1}
                     onClick={() => setActiveIndex(index)}
-                    className={`h-1.5 rounded-full transition-all ${
-                      active
-                        ? 'w-7 bg-[var(--action)]'
-                        : 'w-2 bg-white/30 hover:bg-white/55'
-                    }`}
-                  />
+                    onKeyDown={(e) => {
+                      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') {
+                        return;
+                      }
+                      e.preventDefault();
+                      const nextIndex =
+                        e.key === 'ArrowRight'
+                          ? (index + 1) % slides.length
+                          : (index - 1 + slides.length) % slides.length;
+                      setActiveIndex(nextIndex);
+                      const tabs =
+                        e.currentTarget.parentElement?.querySelectorAll(
+                          '[role="tab"]',
+                        );
+                      const nextTab = tabs?.[nextIndex];
+                      if (nextTab instanceof HTMLElement) {
+                        nextTab.focus();
+                      }
+                    }}
+                    className='group/dot inline-flex h-6 min-w-6 items-center justify-center rounded-full p-1'
+                  >
+                    <span
+                      aria-hidden='true'
+                      className={`h-1.5 rounded-full transition-all ${
+                        active
+                          ? 'w-7 bg-[var(--action)]'
+                          : 'w-2 bg-white/30 group-hover/dot:bg-white/55'
+                      }`}
+                    />
+                  </button>
                 );
               })}
             </div>

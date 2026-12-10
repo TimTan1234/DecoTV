@@ -247,55 +247,27 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   const categoryContainerRef = useRef<HTMLDivElement>(null);
   const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  // 添加鼠标悬停状态管理
-  const [isCategoryHovered, setIsCategoryHovered] = useState(false);
-
-  // 阻止页面竖向滚动
-  const preventPageScroll = useCallback(
-    (e: WheelEvent) => {
-      if (isCategoryHovered) {
-        e.preventDefault();
-      }
-    },
-    [isCategoryHovered],
-  );
-
-  // 处理滚轮事件，实现横向滚动
-  const handleWheel = useCallback(
-    (e: WheelEvent) => {
-      if (isCategoryHovered && categoryContainerRef.current) {
-        e.preventDefault(); // 阻止默认的竖向滚动
-
-        const container = categoryContainerRef.current;
-        const scrollAmount = e.deltaY * 2; // 调整滚动速度
-
-        // 根据滚轮方向进行横向滚动
-        container.scrollBy({
-          left: scrollAmount,
-          behavior: 'smooth',
-        });
-      }
-    },
-    [isCategoryHovered],
-  );
-
-  // 添加全局wheel事件监听器
+  // 在分页标签容器上监听滚轮事件，仅在存在横向溢出时转为横向滚动
   useEffect(() => {
-    if (isCategoryHovered) {
-      // 鼠标悬停时阻止页面滚动
-      document.addEventListener('wheel', preventPageScroll, { passive: false });
-      document.addEventListener('wheel', handleWheel, { passive: false });
-    } else {
-      // 鼠标离开时恢复页面滚动
-      document.removeEventListener('wheel', preventPageScroll);
-      document.removeEventListener('wheel', handleWheel);
-    }
+    const container = categoryContainerRef.current;
+    if (!container) return;
 
-    return () => {
-      document.removeEventListener('wheel', preventPageScroll);
-      document.removeEventListener('wheel', handleWheel);
+    const handleWheel = (e: WheelEvent) => {
+      if (container.scrollWidth <= container.clientWidth) return;
+      if (e.deltaY === 0) return;
+
+      e.preventDefault();
+      container.scrollBy({
+        left: e.deltaY * 2,
+        behavior: 'smooth',
+      });
     };
-  }, [isCategoryHovered, preventPageScroll, handleWheel]);
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+    };
+  }, [activeTab]);
 
   // 当分页切换时，将激活的分页标签滚动到视口中间
   useEffect(() => {
@@ -634,8 +606,6 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
             <div
               className='flex-1 overflow-x-auto no-scrollbar'
               ref={categoryContainerRef}
-              onMouseEnter={() => setIsCategoryHovered(true)}
-              onMouseLeave={() => setIsCategoryHovered(false)}
             >
               <div className='flex min-w-max gap-1'>
                 {categories.map((label, idx) => {

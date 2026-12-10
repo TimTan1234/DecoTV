@@ -326,7 +326,7 @@ export default function ContinueWatching({ className }: ContinueWatchingProps) {
                         prev.filter((item) => item.key !== record.key),
                       );
                     }}
-                    className='absolute top-2 right-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 opacity-0 backdrop-blur-md transition-all hover:bg-black/80 hover:text-white group-hover:opacity-100 focus-visible:opacity-100'
+                    className='absolute top-2 right-2 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/80 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 backdrop-blur-md transition-all hover:bg-black/80 hover:text-white'
                   >
                     <X className='h-3.5 w-3.5' aria-hidden='true' />
                   </button>

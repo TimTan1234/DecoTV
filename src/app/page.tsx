@@ -101,7 +101,7 @@ function HomeClient() {
             </h2>
             <Link
               href='/douban?type=movie'
-              className='inline-flex items-center text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
+              className='inline-flex min-h-[32px] items-center py-1.5 text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
             >
               查看更多
               <ChevronRight className='ml-0.5 h-4 w-4' aria-hidden='true' />
@@ -151,7 +151,7 @@ function HomeClient() {
             </h2>
             <Link
               href='/douban?type=tv'
-              className='inline-flex items-center text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
+              className='inline-flex min-h-[32px] items-center py-1.5 text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
             >
               查看更多
               <ChevronRight className='ml-0.5 h-4 w-4' aria-hidden='true' />
@@ -201,7 +201,7 @@ function HomeClient() {
             </h2>
             <Link
               href='/douban?type=anime'
-              className='inline-flex items-center text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
+              className='inline-flex min-h-[32px] items-center py-1.5 text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
             >
               查看更多
               <ChevronRight className='ml-0.5 h-4 w-4' aria-hidden='true' />
@@ -252,7 +252,7 @@ function HomeClient() {
             </h2>
             <Link
               href='/douban?type=show'
-              className='inline-flex items-center text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
+              className='inline-flex min-h-[32px] items-center py-1.5 text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
             >
               查看更多
               <ChevronRight className='ml-0.5 h-4 w-4' aria-hidden='true' />

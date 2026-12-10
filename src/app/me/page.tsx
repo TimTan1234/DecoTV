@@ -363,7 +363,7 @@ function MePageClient() {
                     source_name={item.source_name}
                     query={item.search_title}
                     origin={item.origin}
-                    from={item.source === 'douban' ? 'douban' : 'favorite'}
+                    from={item.source === 'douban' ? 'douban' : 'search'}
                     type={item.episodes > 1 ? 'tv' : 'movie'}
                   />
                   <button
@@ -374,7 +374,7 @@ function MePageClient() {
                       e.stopPropagation();
                       await deleteFavorite(item.source, item.id);
                     }}
-                    className='absolute top-2 right-2 z-30 inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/85 opacity-0 backdrop-blur-md transition-all hover:bg-black/85 hover:text-red-400 group-hover:opacity-100 focus-visible:opacity-100'
+                    className='absolute top-2 right-2 z-30 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/85 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 backdrop-blur-md transition-all hover:bg-black/85 hover:text-red-400'
                   >
                     <X className='h-3.5 w-3.5' aria-hidden='true' />
                   </button>
@@ -434,7 +434,7 @@ function MePageClient() {
                       </span>
                     </div>
 
-                    <div className='flex min-w-0 flex-1 flex-col justify-between py-0.5 pr-6'>
+                    <div className='flex min-w-0 flex-1 flex-col justify-between py-0.5 pr-8'>
                       <div>
                         <h3 className='truncate text-sm sm:text-[15px] font-semibold text-[var(--ink-primary)]'>
                           {record.title}
@@ -479,7 +479,7 @@ function MePageClient() {
                       e.stopPropagation();
                       await deletePlayRecord(record.source, record.id);
                     }}
-                    className='absolute top-2.5 right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--ink-muted)] transition-colors hover:bg-white/10 hover:text-red-400'
+                    className='absolute top-2.5 right-2.5 inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-muted)] opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100 transition-all hover:bg-white/10 hover:text-red-400'
                   >
                     <X className='h-3.5 w-3.5' aria-hidden='true' />
                   </button>

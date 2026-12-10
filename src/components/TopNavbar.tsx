@@ -76,7 +76,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 export function TopNavbarSkeleton() {
   return (
     <header className='hidden md:block fixed top-0 left-0 right-0 z-900'>
-      <div className='mx-auto max-w-7xl px-4'>
+      <div className='mx-auto max-w-7xl px-4 sm:px-6 lg:px-8'>
         <div className='mt-2.5 h-14 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] backdrop-blur-md' />
       </div>
     </header>
@@ -247,7 +247,7 @@ function TopNavbar() {
 
   return (
     <header className='hidden md:block fixed top-0 left-0 right-0 z-900'>
-      <div className='mx-auto max-w-7xl px-4'>
+      <div className='mx-auto max-w-7xl px-4 sm:px-6 lg:px-8'>
         <div className='mt-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_10px_32px_-16px_rgba(0,0,0,0.65)] backdrop-blur-md'>
           <nav
             aria-label='主导航'
@@ -276,7 +276,7 @@ function TopNavbar() {
                       prefetch={true}
                       onClick={handleTabClick(item.key, item.href)}
                       aria-current={active ? 'page' : undefined}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
+                      className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors lg:px-3.5 lg:text-sm ${
                         active
                           ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
                           : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'

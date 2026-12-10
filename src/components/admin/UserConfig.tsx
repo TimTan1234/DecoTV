@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { AdminConfig } from '@/lib/admin.types';
@@ -82,6 +82,58 @@ const UserConfig = ({
   } | null>(null);
   const [showDeleteUserModal, setShowDeleteUserModal] = useState(false);
   const [deletingUser, setDeletingUser] = useState<string | null>(null);
+
+  // Escape 键关闭弹窗
+  useEffect(() => {
+    const anyModalOpen =
+      showConfigureApisModal ||
+      showAddUserGroupForm ||
+      showEditUserGroupForm ||
+      showConfigureUserGroupModal ||
+      showDeleteUserGroupModal ||
+      showDeleteUserModal ||
+      showBatchUserGroupModal;
+    if (!anyModalOpen) return;
+
+    const handleKeyDown = (e: { key: string }) => {
+      if (e.key !== 'Escape') return;
+      if (showDeleteUserModal) {
+        setShowDeleteUserModal(false);
+        setDeletingUser(null);
+      } else if (showDeleteUserGroupModal) {
+        setShowDeleteUserGroupModal(false);
+        setDeletingUserGroup(null);
+      } else if (showBatchUserGroupModal) {
+        setShowBatchUserGroupModal(false);
+        setSelectedUserGroup('');
+      } else if (showConfigureUserGroupModal) {
+        setShowConfigureUserGroupModal(false);
+        setSelectedUserForGroup(null);
+        setSelectedUserGroups([]);
+      } else if (showEditUserGroupForm) {
+        setShowEditUserGroupForm(false);
+        setEditingUserGroup(null);
+      } else if (showAddUserGroupForm) {
+        setShowAddUserGroupForm(false);
+        setNewUserGroup({ name: '', enabledApis: [] });
+      } else if (showConfigureApisModal) {
+        setShowConfigureApisModal(false);
+        setSelectedUser(null);
+        setSelectedApis([]);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    showConfigureApisModal,
+    showAddUserGroupForm,
+    showEditUserGroupForm,
+    showConfigureUserGroupModal,
+    showDeleteUserGroupModal,
+    showDeleteUserModal,
+    showBatchUserGroupModal,
+  ]);
 
   // 当前登录用户名
   const currentUsername = getAuthInfoFromBrowserCookie()?.username || null;
@@ -545,9 +597,7 @@ const UserConfig = ({
 
   if (!config) {
     return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
+      <div className='text-center text-[var(--ink-secondary)]'>加载中...</div>
     );
   }
 
@@ -555,14 +605,14 @@ const UserConfig = ({
     <div className='space-y-6'>
       {/* 公开注册策略 */}
       <div>
-        <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300 mb-3'>
+        <h4 className='text-sm font-medium text-[var(--ink-primary)] mb-3'>
           公开注册
         </h4>
-        <div className='space-y-4 rounded-lg border border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-900/40'>
+        <div className='space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4'>
           <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
             <div>
               <div className='flex items-center gap-2'>
-                <p className='text-sm font-medium text-gray-900 dark:text-gray-100'>
+                <p className='text-sm font-medium text-[var(--ink-primary)]'>
                   允许访客自行注册账号
                 </p>
                 <span
@@ -571,7 +621,7 @@ const UserConfig = ({
                       ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300'
                       : registrationEnabled
                         ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300'
-                        : 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300'
+                        : 'bg-white/[0.08] text-[var(--ink-secondary)]'
                   }`}
                 >
                   {storageMode === 'local'
@@ -581,7 +631,7 @@ const UserConfig = ({
                       : '已关闭'}
                 </span>
               </div>
-              <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+              <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
                 开启后，登录页会出现注册入口；关闭后服务端立即拒绝新的注册请求。
               </p>
             </div>
@@ -624,7 +674,7 @@ const UserConfig = ({
           <div>
             <label
               htmlFor='registration-default-user-group'
-              className='mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300'
+              className='mb-2 block text-sm font-medium text-[var(--ink-primary)]'
             >
               新注册用户默认用户组
             </label>
@@ -641,7 +691,7 @@ const UserConfig = ({
               disabled={
                 !canManageRegistration || isLoading('saveRegistrationSettings')
               }
-              className='w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100'
+              className='w-full rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-60'
             >
               <option value=''>不分配用户组（默认拥有全部可用视频源）</option>
               {!registrationDefaultGroupExists && (
@@ -661,7 +711,7 @@ const UserConfig = ({
               </p>
             )}
             {!registrationDefaultGroupExists && (
-              <p className='mt-2 text-xs text-red-600 dark:text-red-400'>
+              <p className='mt-2 text-xs text-red-400'>
                 当前默认用户组已不存在，请重新选择；在修复前新用户不会自动分组。
               </p>
             )}
@@ -672,7 +722,7 @@ const UserConfig = ({
               </p>
             )}
             {role !== 'owner' && storageMode !== 'local' && (
-              <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
+              <p className='mt-2 text-xs text-[var(--ink-secondary)]'>
                 公开开放账号创建属于站点安全策略，仅站长可以修改。
               </p>
             )}
@@ -682,23 +732,21 @@ const UserConfig = ({
 
       {/* 用户统计 */}
       <div>
-        <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300 mb-3'>
+        <h4 className='text-sm font-medium text-[var(--ink-primary)] mb-3'>
           用户统计
         </h4>
-        <div className='p-4 bg-green-50 dark:bg-green-900/20 rounded-lg border border-green-200 dark:border-green-800'>
-          <div className='text-2xl font-bold text-green-800 dark:text-green-300'>
+        <div className='p-4 bg-emerald-500/10 rounded-lg border border-green-200 dark:border-green-800'>
+          <div className='text-2xl font-bold text-emerald-300'>
             {config.UserConfig.Users.length}
           </div>
-          <div className='text-sm text-green-600 dark:text-green-400'>
-            总用户数
-          </div>
+          <div className='text-sm text-emerald-400'>总用户数</div>
         </div>
       </div>
 
       {/* 用户组管理 */}
       <div>
         <div className='flex items-center justify-between mb-3'>
-          <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
+          <h4 className='text-sm font-medium text-[var(--ink-primary)]'>
             用户组管理
           </h4>
           <button
@@ -720,33 +768,33 @@ const UserConfig = ({
         </div>
 
         {/* 用户组列表 */}
-        <div className='border border-gray-200 dark:border-gray-700 rounded-lg max-h-80 overflow-y-auto overflow-x-auto relative'>
-          <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
-            <thead className='bg-gray-50 dark:bg-gray-900 sticky top-0 z-10'>
+        <div className='border border-[var(--border-subtle)] rounded-lg max-h-80 overflow-y-auto overflow-x-auto relative'>
+          <table className='min-w-full divide-y divide-[var(--border-subtle)]'>
+            <thead className='bg-[var(--bg-elevated)] sticky top-0 z-10'>
               <tr>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   用户组名称
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   可用视频源
                 </th>
-                <th className='px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-right text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   操作
                 </th>
               </tr>
             </thead>
-            <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
+            <tbody className='divide-y divide-[var(--border-subtle)]'>
               {userGroups.map((group) => (
                 <tr
                   key={group.name}
-                  className='hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors'
+                  className='hover:bg-white/[0.04] transition-colors'
                 >
-                  <td className='px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100'>
+                  <td className='px-6 py-4 whitespace-nowrap text-sm font-medium text-[var(--ink-primary)]'>
                     {group.name}
                   </td>
                   <td className='px-6 py-4 whitespace-nowrap'>
                     <div className='flex items-center space-x-2'>
-                      <span className='text-sm text-gray-900 dark:text-gray-100'>
+                      <span className='text-sm text-[var(--ink-primary)]'>
                         {group.enabledApis && group.enabledApis.length > 0
                           ? `${group.enabledApis.length} 个源`
                           : '无限制'}
@@ -778,7 +826,7 @@ const UserConfig = ({
                 <tr>
                   <td
                     colSpan={3}
-                    className='px-6 py-8 text-center text-sm text-gray-500 dark:text-gray-400'
+                    className='px-6 py-8 text-center text-sm text-[var(--ink-secondary)]'
                   >
                     暂无用户组，请添加用户组来管理用户权限
                   </td>
@@ -792,7 +840,7 @@ const UserConfig = ({
       {/* 用户列表 */}
       <div>
         <div className='flex items-center justify-between mb-3'>
-          <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
+          <h4 className='text-sm font-medium text-[var(--ink-primary)]'>
             用户列表
           </h4>
           <div className='flex items-center space-x-2'>
@@ -800,7 +848,7 @@ const UserConfig = ({
             {selectedUsers.size > 0 && (
               <>
                 <div className='flex items-center space-x-3'>
-                  <span className='text-sm text-gray-600 dark:text-gray-400'>
+                  <span className='text-sm text-[var(--ink-secondary)]'>
                     已选择 {selectedUsers.size} 个用户
                   </span>
                   <button
@@ -810,7 +858,7 @@ const UserConfig = ({
                     批量设置用户组
                   </button>
                 </div>
-                <div className='w-px h-6 bg-gray-300 dark:bg-gray-600'></div>
+                <div className='w-px h-6 bg-[var(--border-subtle)]'></div>
               </>
             )}
             <button
@@ -832,7 +880,7 @@ const UserConfig = ({
 
         {/* 添加用户表单 */}
         {showAddUserForm && (
-          <div className='mb-4 p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700'>
+          <div className='mb-4 p-4 bg-[var(--bg-elevated)] rounded-lg border border-[var(--border-subtle)]'>
             <div className='space-y-4'>
               <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
                 <input
@@ -845,7 +893,7 @@ const UserConfig = ({
                       username: e.target.value,
                     }))
                   }
-                  className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+                  className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:ring-2 focus:ring-green-500 focus:border-transparent'
                 />
                 <input
                   type='password'
@@ -857,11 +905,11 @@ const UserConfig = ({
                       password: e.target.value,
                     }))
                   }
-                  className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+                  className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:ring-2 focus:ring-green-500 focus:border-transparent'
                 />
               </div>
               <div>
-                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
                   用户组（可选）
                 </label>
                 <select
@@ -872,7 +920,7 @@ const UserConfig = ({
                       userGroup: e.target.value,
                     }))
                   }
-                  className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+                  className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:ring-2 focus:ring-green-500 focus:border-transparent'
                 >
                   <option value=''>无用户组（无限制）</option>
                   {userGroups.map((group) => (
@@ -911,8 +959,8 @@ const UserConfig = ({
 
         {/* 修改密码表单 */}
         {showChangePasswordForm && (
-          <div className='mb-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-700'>
-            <h5 className='text-sm font-medium text-blue-800 dark:text-blue-300 mb-3'>
+          <div className='mb-4 p-4 bg-[var(--accent-soft)] rounded-lg border border-blue-200 dark:border-blue-700'>
+            <h5 className='text-sm font-medium text-[var(--accent)] mb-3'>
               修改用户密码
             </h5>
             <div className='flex flex-col sm:flex-row gap-4 sm:gap-3'>
@@ -921,7 +969,7 @@ const UserConfig = ({
                 placeholder='用户名'
                 value={changePasswordUser.username}
                 disabled
-                className='flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-gray-100 dark:bg-gray-700 text-gray-900 dark:text-gray-100 cursor-not-allowed'
+                className='flex-1 px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-white/[0.08] text-[var(--ink-primary)] cursor-not-allowed'
               />
               <input
                 type='password'
@@ -933,7 +981,7 @@ const UserConfig = ({
                     password: e.target.value,
                   }))
                 }
-                className='flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent'
+                className='flex-1 px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent'
               />
               <button
                 onClick={handleChangePassword}
@@ -967,11 +1015,11 @@ const UserConfig = ({
 
         {/* 用户列表 */}
         <div
-          className='border border-gray-200 dark:border-gray-700 rounded-lg max-h-112 overflow-y-auto overflow-x-auto relative'
+          className='border border-[var(--border-subtle)] rounded-lg max-h-112 overflow-y-auto overflow-x-auto relative'
           data-table='user-list'
         >
-          <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
-            <thead className='bg-gray-50 dark:bg-gray-900 sticky top-0 z-10'>
+          <table className='min-w-full divide-y divide-[var(--border-subtle)]'>
+            <thead className='bg-[var(--bg-elevated)] sticky top-0 z-10'>
               <tr>
                 <th className='w-4' />
                 <th className='w-10 px-1 py-3 text-center'>
@@ -990,7 +1038,7 @@ const UserConfig = ({
                         type='checkbox'
                         checked={selectAllUsers}
                         onChange={(e) => handleSelectAllUsers(e.target.checked)}
-                        className='w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600'
+                        className='w-4 h-4 accent-[var(--accent)] bg-[var(--bg-canvas)] border-[var(--border-strong)] rounded'
                       />
                     ) : (
                       <div className='w-4 h-4' />
@@ -999,37 +1047,37 @@ const UserConfig = ({
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                 >
                   用户名
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                 >
                   角色
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                 >
                   状态
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                 >
                   用户组
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                 >
                   采集源权限
                 </th>
                 <th
                   scope='col'
-                  className='px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-right text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                 >
                   操作
                 </th>
@@ -1048,7 +1096,7 @@ const UserConfig = ({
                 return priority(a) - priority(b);
               });
               return (
-                <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
+                <tbody className='divide-y divide-[var(--border-subtle)]'>
                   {sortedUsers.map((user) => {
                     // 修改密码权限：站长可修改管理员和普通用户密码，管理员可修改普通用户和自己的密码，但任何人都不能修改站长密码
                     const canChangePassword =
@@ -1072,7 +1120,7 @@ const UserConfig = ({
                     return (
                       <tr
                         key={user.username}
-                        className='hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors'
+                        className='hover:bg-white/[0.04] transition-colors'
                       >
                         <td className='w-4' />
                         <td className='w-10 px-1 py-3 text-center'>
@@ -1089,23 +1137,23 @@ const UserConfig = ({
                                   e.target.checked,
                                 )
                               }
-                              className='w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600'
+                              className='w-4 h-4 accent-[var(--accent)] bg-[var(--bg-canvas)] border-[var(--border-strong)] rounded'
                             />
                           ) : (
                             <div className='w-4 h-4' />
                           )}
                         </td>
-                        <td className='px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100'>
+                        <td className='px-6 py-4 whitespace-nowrap text-sm font-medium text-[var(--ink-primary)]'>
                           {user.username}
                         </td>
                         <td className='px-6 py-4 whitespace-nowrap'>
                           <span
                             className={`px-2 py-1 text-xs rounded-full ${
                               user.role === 'owner'
-                                ? 'bg-yellow-100 dark:bg-yellow-900/20 text-yellow-800 dark:text-yellow-300'
+                                ? 'bg-amber-500/15 text-amber-300'
                                 : user.role === 'admin'
-                                  ? 'bg-purple-100 dark:bg-purple-900/20 text-purple-800 dark:text-purple-300'
-                                  : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300'
+                                  ? 'bg-purple-500/15 text-purple-300'
+                                  : 'bg-white/[0.08] text-[var(--ink-primary)]'
                             }`}
                           >
                             {user.role === 'owner'
@@ -1119,8 +1167,8 @@ const UserConfig = ({
                           <span
                             className={`px-2 py-1 text-xs rounded-full ${
                               !user.banned
-                                ? 'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
-                                : 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-red-500/15 text-red-300'
                             }`}
                           >
                             {!user.banned ? '正常' : '已封禁'}
@@ -1128,7 +1176,7 @@ const UserConfig = ({
                         </td>
                         <td className='px-6 py-4 whitespace-nowrap'>
                           <div className='flex items-center space-x-2'>
-                            <span className='text-sm text-gray-900 dark:text-gray-100'>
+                            <span className='text-sm text-[var(--ink-primary)]'>
                               {user.tags && user.tags.length > 0
                                 ? user.tags.join(', ')
                                 : '无用户组'}
@@ -1149,7 +1197,7 @@ const UserConfig = ({
                         </td>
                         <td className='px-6 py-4 whitespace-nowrap'>
                           <div className='flex items-center space-x-2'>
-                            <span className='text-sm text-gray-900 dark:text-gray-100'>
+                            <span className='text-sm text-[var(--ink-primary)]'>
                               {user.enabledApis && user.enabledApis.length > 0
                                 ? `${user.enabledApis.length} 个源`
                                 : '无限制'}
@@ -1278,7 +1326,7 @@ const UserConfig = ({
         selectedUser &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => {
               setShowConfigureApisModal(false);
               setSelectedUser(null);
@@ -1286,21 +1334,26 @@ const UserConfig = ({
             }}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[80vh] overflow-y-auto'
+              role='dialog'
+              aria-modal='true'
+              aria-label={`配置用户采集源权限 - ${selectedUser.username}`}
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-4xl w-full max-h-[80vh] overflow-y-auto'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     配置用户采集源权限 - {selectedUser.username}
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => {
                       setShowConfigureApisModal(false);
                       setSelectedUser(null);
                       setSelectedApis([]);
                     }}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-6 h-6'
@@ -1319,10 +1372,10 @@ const UserConfig = ({
                 </div>
 
                 <div className='mb-6'>
-                  <div className='bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4'>
+                  <div className='bg-[var(--accent-soft)] border border-[var(--accent)]/25 rounded-lg p-4'>
                     <div className='flex items-center space-x-2 mb-2'>
                       <svg
-                        className='w-5 h-5 text-blue-600 dark:text-blue-400'
+                        className='w-5 h-5 text-[var(--accent)]'
                         fill='none'
                         stroke='currentColor'
                         viewBox='0 0 24 24'
@@ -1334,11 +1387,11 @@ const UserConfig = ({
                           d='M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
                         />
                       </svg>
-                      <span className='text-sm font-medium text-blue-800 dark:text-blue-300'>
+                      <span className='text-sm font-medium text-[var(--accent)]'>
                         配置说明
                       </span>
                     </div>
-                    <p className='text-sm text-blue-700 dark:text-blue-400 mt-1'>
+                    <p className='text-sm text-[var(--ink-primary)] mt-1'>
                       提示：全不选为无限制，选中的采集源将限制用户只能访问这些源
                     </p>
                   </div>
@@ -1346,14 +1399,14 @@ const UserConfig = ({
 
                 {/* 采集源选择 - 多列布局 */}
                 <div className='mb-6'>
-                  <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300 mb-4'>
+                  <h4 className='text-sm font-medium text-[var(--ink-primary)] mb-4'>
                     选择可用的采集源：
                   </h4>
                   <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'>
                     {config?.SourceConfig?.map((source) => (
                       <label
                         key={source.key}
-                        className='flex items-center space-x-3 p-3 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors'
+                        className='flex items-center space-x-3 p-3 border border-[var(--border-subtle)] rounded-lg hover:bg-white/[0.04] cursor-pointer transition-colors'
                       >
                         <input
                           type='checkbox'
@@ -1369,14 +1422,14 @@ const UserConfig = ({
                               );
                             }
                           }}
-                          className='rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700'
+                          className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
                         />
                         <div className='flex-1 min-w-0'>
-                          <div className='text-sm font-medium text-gray-900 dark:text-gray-100 truncate'>
+                          <div className='text-sm font-medium text-[var(--ink-primary)] truncate'>
                             {source.name}
                           </div>
                           {source.api && (
-                            <div className='text-xs text-gray-500 dark:text-gray-400 truncate'>
+                            <div className='text-xs text-[var(--ink-secondary)] truncate'>
                               {extractDomain(source.api)}
                             </div>
                           )}
@@ -1387,7 +1440,7 @@ const UserConfig = ({
                 </div>
 
                 {/* 快速操作按钮 */}
-                <div className='flex flex-wrap items-center justify-between mb-6 p-4 bg-gray-50 dark:bg-gray-900 rounded-lg'>
+                <div className='flex flex-wrap items-center justify-between mb-6 p-4 bg-[var(--bg-elevated)] rounded-lg'>
                   <div className='flex space-x-2'>
                     <button
                       onClick={() => setSelectedApis([])}
@@ -1408,9 +1461,9 @@ const UserConfig = ({
                       全选
                     </button>
                   </div>
-                  <div className='text-sm text-gray-600 dark:text-gray-400'>
+                  <div className='text-sm text-[var(--ink-secondary)]'>
                     已选择：
-                    <span className='font-medium text-blue-600 dark:text-blue-400'>
+                    <span className='font-medium text-[var(--accent)]'>
                       {selectedApis.length > 0
                         ? `${selectedApis.length} 个源`
                         : '无限制'}
@@ -1456,27 +1509,32 @@ const UserConfig = ({
       {showAddUserGroupForm &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => {
               setShowAddUserGroupForm(false);
               setNewUserGroup({ name: '', enabledApis: [] });
             }}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[80vh] overflow-y-auto'
+              role='dialog'
+              aria-modal='true'
+              aria-label='添加新用户组'
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-4xl w-full max-h-[80vh] overflow-y-auto'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     添加新用户组
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => {
                       setShowAddUserGroupForm(false);
                       setNewUserGroup({ name: '', enabledApis: [] });
                     }}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-6 h-6'
@@ -1497,7 +1555,7 @@ const UserConfig = ({
                 <div className='space-y-6'>
                   {/* 用户组名称 */}
                   <div>
-                    <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                    <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
                       用户组名称
                     </label>
                     <input
@@ -1510,20 +1568,20 @@ const UserConfig = ({
                           name: e.target.value,
                         }))
                       }
-                      className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent'
+                      className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent'
                     />
                   </div>
 
                   {/* 可用视频源 */}
                   <div>
-                    <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-4'>
+                    <label className='block text-sm font-medium text-[var(--ink-primary)] mb-4'>
                       可用视频源
                     </label>
                     <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3'>
                       {config?.SourceConfig?.map((source) => (
                         <label
                           key={source.key}
-                          className='flex items-center space-x-3 p-3 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors'
+                          className='flex items-center space-x-3 p-3 border border-[var(--border-subtle)] rounded-lg hover:bg-white/[0.04] cursor-pointer transition-colors'
                         >
                           <input
                             type='checkbox'
@@ -1548,14 +1606,14 @@ const UserConfig = ({
                                 }));
                               }
                             }}
-                            className='rounded border-gray-300 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700'
+                            className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
                           />
                           <div className='flex-1 min-w-0'>
-                            <div className='text-sm font-medium text-gray-900 dark:text-gray-100 truncate'>
+                            <div className='text-sm font-medium text-[var(--ink-primary)] truncate'>
                               {source.name}
                             </div>
                             {source.api && (
-                              <div className='text-xs text-gray-500 dark:text-gray-400 truncate'>
+                              <div className='text-xs text-[var(--ink-secondary)] truncate'>
                                 {extractDomain(source.api)}
                               </div>
                             )}
@@ -1596,7 +1654,7 @@ const UserConfig = ({
                   </div>
 
                   {/* 操作按钮 */}
-                  <div className='flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700'>
+                  <div className='flex justify-end space-x-3 pt-4 border-t border-[var(--border-subtle)]'>
                     <button
                       onClick={() => {
                         setShowAddUserGroupForm(false);
@@ -1636,27 +1694,32 @@ const UserConfig = ({
         editingUserGroup &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => {
               setShowEditUserGroupForm(false);
               setEditingUserGroup(null);
             }}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[80vh] overflow-y-auto'
+              role='dialog'
+              aria-modal='true'
+              aria-label={`编辑用户组 - ${editingUserGroup.name}`}
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-4xl w-full max-h-[80vh] overflow-y-auto'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     编辑用户组 - {editingUserGroup.name}
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => {
                       setShowEditUserGroupForm(false);
                       setEditingUserGroup(null);
                     }}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-6 h-6'
@@ -1677,14 +1740,14 @@ const UserConfig = ({
                 <div className='space-y-6'>
                   {/* 可用视频源 */}
                   <div>
-                    <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-4'>
+                    <label className='block text-sm font-medium text-[var(--ink-primary)] mb-4'>
                       可用视频源
                     </label>
                     <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3'>
                       {config?.SourceConfig?.map((source) => (
                         <label
                           key={source.key}
-                          className='flex items-center space-x-3 p-3 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors'
+                          className='flex items-center space-x-3 p-3 border border-[var(--border-subtle)] rounded-lg hover:bg-white/[0.04] cursor-pointer transition-colors'
                         >
                           <input
                             type='checkbox'
@@ -1717,14 +1780,14 @@ const UserConfig = ({
                                 );
                               }
                             }}
-                            className='rounded border-gray-300 text-purple-600 focus:ring-purple-500 dark:border-gray-600 dark:bg-gray-700'
+                            className='rounded accent-purple-400 border-[var(--border-strong)] bg-[var(--bg-canvas)]'
                           />
                           <div className='flex-1 min-w-0'>
-                            <div className='text-sm font-medium text-gray-900 dark:text-gray-100 truncate'>
+                            <div className='text-sm font-medium text-[var(--ink-primary)] truncate'>
                               {source.name}
                             </div>
                             {source.api && (
-                              <div className='text-xs text-gray-500 dark:text-gray-400 truncate'>
+                              <div className='text-xs text-[var(--ink-secondary)] truncate'>
                                 {extractDomain(source.api)}
                               </div>
                             )}
@@ -1763,7 +1826,7 @@ const UserConfig = ({
                   </div>
 
                   {/* 操作按钮 */}
-                  <div className='flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700'>
+                  <div className='flex justify-end space-x-3 pt-4 border-t border-[var(--border-subtle)]'>
                     <button
                       onClick={() => {
                         setShowEditUserGroupForm(false);
@@ -1801,7 +1864,7 @@ const UserConfig = ({
         selectedUserForGroup &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => {
               setShowConfigureUserGroupModal(false);
               setSelectedUserForGroup(null);
@@ -1809,21 +1872,26 @@ const UserConfig = ({
             }}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[80vh] overflow-y-auto'
+              role='dialog'
+              aria-modal='true'
+              aria-label={`配置用户组 - ${selectedUserForGroup.username}`}
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-4xl w-full max-h-[80vh] overflow-y-auto'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     配置用户组 - {selectedUserForGroup.username}
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => {
                       setShowConfigureUserGroupModal(false);
                       setSelectedUserForGroup(null);
                       setSelectedUserGroups([]);
                     }}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-6 h-6'
@@ -1842,10 +1910,10 @@ const UserConfig = ({
                 </div>
 
                 <div className='mb-6'>
-                  <div className='bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4'>
+                  <div className='bg-[var(--accent-soft)] border border-[var(--accent)]/25 rounded-lg p-4'>
                     <div className='flex items-center space-x-2 mb-2'>
                       <svg
-                        className='w-5 h-5 text-blue-600 dark:text-blue-400'
+                        className='w-5 h-5 text-[var(--accent)]'
                         fill='none'
                         stroke='currentColor'
                         viewBox='0 0 24 24'
@@ -1857,11 +1925,11 @@ const UserConfig = ({
                           d='M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
                         />
                       </svg>
-                      <span className='text-sm font-medium text-blue-800 dark:text-blue-300'>
+                      <span className='text-sm font-medium text-[var(--accent)]'>
                         配置说明
                       </span>
                     </div>
-                    <p className='text-sm text-blue-700 dark:text-blue-400 mt-1'>
+                    <p className='text-sm text-[var(--ink-primary)] mt-1'>
                       提示：选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的采集源
                     </p>
                   </div>
@@ -1869,7 +1937,7 @@ const UserConfig = ({
 
                 {/* 用户组选择 - 下拉选择器 */}
                 <div className='mb-6'>
-                  <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                  <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
                     选择用户组：
                   </label>
                   <select
@@ -1880,7 +1948,7 @@ const UserConfig = ({
                       const value = e.target.value;
                       setSelectedUserGroups(value ? [value] : []);
                     }}
-                    className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors'
+                    className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors'
                   >
                     <option value=''>无用户组（无限制）</option>
                     {userGroups.map((group) => (
@@ -1892,7 +1960,7 @@ const UserConfig = ({
                       </option>
                     ))}
                   </select>
-                  <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
+                  <p className='mt-2 text-xs text-[var(--ink-secondary)]'>
                     选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的采集源
                   </p>
                 </div>
@@ -1940,27 +2008,32 @@ const UserConfig = ({
         deletingUserGroup &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => {
               setShowDeleteUserGroupModal(false);
               setDeletingUserGroup(null);
             }}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full'
+              role='dialog'
+              aria-modal='true'
+              aria-label='确认删除用户组'
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-2xl w-full'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     确认删除用户组
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => {
                       setShowDeleteUserGroupModal(false);
                       setDeletingUserGroup(null);
                     }}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-6 h-6'
@@ -1979,10 +2052,10 @@ const UserConfig = ({
                 </div>
 
                 <div className='mb-6'>
-                  <div className='bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 mb-4'>
+                  <div className='bg-red-500/10 border border-red-500/30 rounded-lg p-4 mb-4'>
                     <div className='flex items-center space-x-2 mb-2'>
                       <svg
-                        className='w-5 h-5 text-red-600 dark:text-red-400'
+                        className='w-5 h-5 text-red-400'
                         fill='none'
                         stroke='currentColor'
                         viewBox='0 0 24 24'
@@ -1994,21 +2067,21 @@ const UserConfig = ({
                           d='M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.732 16.5c-.77.833.192 2.5 1.732 2.5z'
                         />
                       </svg>
-                      <span className='text-sm font-medium text-red-800 dark:text-red-300'>
+                      <span className='text-sm font-medium text-red-300'>
                         危险操作警告
                       </span>
                     </div>
-                    <p className='text-sm text-red-700 dark:text-red-400'>
+                    <p className='text-sm text-red-200/90'>
                       删除用户组 <strong>{deletingUserGroup.name}</strong>{' '}
                       将影响所有使用该组的用户，此操作不可恢复！
                     </p>
                   </div>
 
                   {deletingUserGroup.affectedUsers.length > 0 ? (
-                    <div className='bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4'>
+                    <div className='bg-amber-500/10 border border-amber-500/30 rounded-lg p-4'>
                       <div className='flex items-center space-x-2 mb-2'>
                         <svg
-                          className='w-5 h-5 text-yellow-600 dark:text-yellow-400'
+                          className='w-5 h-5 text-amber-400'
                           fill='none'
                           stroke='currentColor'
                           viewBox='0 0 24 24'
@@ -2020,7 +2093,7 @@ const UserConfig = ({
                             d='M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
                           />
                         </svg>
-                        <span className='text-sm font-medium text-yellow-800 dark:text-yellow-300'>
+                        <span className='text-sm font-medium text-amber-300'>
                           ⚠️ 将影响 {deletingUserGroup.affectedUsers.length}{' '}
                           个用户：
                         </span>
@@ -2035,15 +2108,15 @@ const UserConfig = ({
                           </div>
                         ))}
                       </div>
-                      <p className='text-xs text-yellow-600 dark:text-yellow-400 mt-2'>
+                      <p className='text-xs text-amber-400 mt-2'>
                         这些用户的用户组将被自动移除
                       </p>
                     </div>
                   ) : (
-                    <div className='bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-4'>
+                    <div className='bg-emerald-500/10 border border-green-200 dark:border-green-800 rounded-lg p-4'>
                       <div className='flex items-center space-x-2'>
                         <svg
-                          className='w-5 h-5 text-green-600 dark:text-green-400'
+                          className='w-5 h-5 text-emerald-400'
                           fill='none'
                           stroke='currentColor'
                           viewBox='0 0 24 24'
@@ -2055,7 +2128,7 @@ const UserConfig = ({
                             d='M5 13l4 4L19 7'
                           />
                         </svg>
-                        <span className='text-sm font-medium text-green-800 dark:text-green-300'>
+                        <span className='text-sm font-medium text-emerald-300'>
                           ✅ 当前没有用户使用此用户组
                         </span>
                       </div>
@@ -2101,27 +2174,32 @@ const UserConfig = ({
         deletingUser &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => {
               setShowDeleteUserModal(false);
               setDeletingUser(null);
             }}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full'
+              role='dialog'
+              aria-modal='true'
+              aria-label='确认删除用户'
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-2xl w-full'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     确认删除用户
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => {
                       setShowDeleteUserModal(false);
                       setDeletingUser(null);
                     }}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-6 h-6'
@@ -2140,10 +2218,10 @@ const UserConfig = ({
                 </div>
 
                 <div className='mb-6'>
-                  <div className='bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 mb-4'>
+                  <div className='bg-red-500/10 border border-red-500/30 rounded-lg p-4 mb-4'>
                     <div className='flex items-center space-x-2 mb-2'>
                       <svg
-                        className='w-5 h-5 text-red-600 dark:text-red-400'
+                        className='w-5 h-5 text-red-400'
                         fill='none'
                         stroke='currentColor'
                         viewBox='0 0 24 24'
@@ -2155,11 +2233,11 @@ const UserConfig = ({
                           d='M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.732 16.5c-.77.833.192 2.5 1.732 2.5z'
                         />
                       </svg>
-                      <span className='text-sm font-medium text-red-800 dark:text-red-300'>
+                      <span className='text-sm font-medium text-red-300'>
                         危险操作警告
                       </span>
                     </div>
-                    <p className='text-sm text-red-700 dark:text-red-400'>
+                    <p className='text-sm text-red-200/90'>
                       删除用户 <strong>{deletingUser}</strong>{' '}
                       将同时删除其搜索历史、播放记录和收藏夹，此操作不可恢复！
                     </p>
@@ -2194,27 +2272,32 @@ const UserConfig = ({
       {showBatchUserGroupModal &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => {
               setShowBatchUserGroupModal(false);
               setSelectedUserGroup('');
             }}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full'
+              role='dialog'
+              aria-modal='true'
+              aria-label='批量设置用户组'
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-2xl w-full'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     批量设置用户组
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => {
                       setShowBatchUserGroupModal(false);
                       setSelectedUserGroup('');
                     }}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-6 h-6'
@@ -2233,10 +2316,10 @@ const UserConfig = ({
                 </div>
 
                 <div className='mb-6'>
-                  <div className='bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-4'>
+                  <div className='bg-[var(--accent-soft)] border border-[var(--accent)]/25 rounded-lg p-4 mb-4'>
                     <div className='flex items-center space-x-2 mb-2'>
                       <svg
-                        className='w-5 h-5 text-blue-600 dark:text-blue-400'
+                        className='w-5 h-5 text-[var(--accent)]'
                         fill='none'
                         stroke='currentColor'
                         viewBox='0 0 24 24'
@@ -2248,23 +2331,23 @@ const UserConfig = ({
                           d='M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
                         />
                       </svg>
-                      <span className='text-sm font-medium text-blue-800 dark:text-blue-300'>
+                      <span className='text-sm font-medium text-[var(--accent)]'>
                         批量操作说明
                       </span>
                     </div>
-                    <p className='text-sm text-blue-700 dark:text-blue-400'>
+                    <p className='text-sm text-[var(--ink-primary)]'>
                       将为选中的 <strong>{selectedUsers.size} 个用户</strong>{' '}
                       设置用户组，选择"无用户组"为无限制
                     </p>
                   </div>
 
                   <div>
-                    <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                    <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
                       选择用户组：
                     </label>
                     <select
                       onChange={(e) => setSelectedUserGroup(e.target.value)}
-                      className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors'
+                      className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors'
                       value={selectedUserGroup}
                     >
                       <option value=''>无用户组（无限制）</option>
@@ -2277,7 +2360,7 @@ const UserConfig = ({
                         </option>
                       ))}
                     </select>
-                    <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
+                    <p className='mt-2 text-xs text-[var(--ink-secondary)]'>
                       选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的采集源
                     </p>
                   </div>

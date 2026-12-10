@@ -1,7 +1,7 @@
 'use client';
 
 import { ChevronLeft, ChevronRight, LoaderCircle, User } from 'lucide-react';
-import { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 
 import type { DoubanCelebrity, DoubanMovieDetail } from '@/hooks/useDoubanInfo';
 
@@ -105,7 +105,7 @@ const CastSlider = memo(function CastSlider({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showLeftArrow, setShowLeftArrow] = useState(false);
-  const [showRightArrow, setShowRightArrow] = useState(true);
+  const [showRightArrow, setShowRightArrow] = useState(false);
 
   const allCelebrities = [
     ...(directors?.map((director) => ({ ...director, role: '导演' })) || []),
@@ -119,8 +119,14 @@ const CastSlider = memo(function CastSlider({
     if (!scrollRef.current) return;
     const { scrollLeft, scrollWidth, clientWidth } = scrollRef.current;
     setShowLeftArrow(scrollLeft > 10);
-    setShowRightArrow(scrollLeft + clientWidth < scrollWidth - 10);
+    setShowRightArrow(
+      scrollWidth > clientWidth && scrollLeft + clientWidth < scrollWidth - 10,
+    );
   }, []);
+
+  useEffect(() => {
+    handleScroll();
+  }, [handleScroll, allCelebrities.length]);
 
   const scroll = useCallback((direction: 'left' | 'right') => {
     if (!scrollRef.current) return;

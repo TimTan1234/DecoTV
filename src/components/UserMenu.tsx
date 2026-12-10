@@ -56,6 +56,8 @@ function getRoleText(role?: string): string {
 export const UserMenu: React.FC = () => {
   const router = useRouter();
   const menuContainerRef = useRef<HTMLDivElement>(null);
+  const triggerButtonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const [isOpen, setIsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -116,8 +118,48 @@ export const UserMenu: React.FC = () => {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
         setIsOpen(false);
+        triggerButtonRef.current?.focus();
+        return;
       }
+
+      if (
+        event.key !== 'ArrowDown' &&
+        event.key !== 'ArrowUp' &&
+        event.key !== 'Home' &&
+        event.key !== 'End'
+      ) {
+        return;
+      }
+
+      const menu = menuRef.current;
+      if (!menu) return;
+      const items = Array.from(
+        menu.querySelectorAll('[role="menuitem"]'),
+      ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+      if (items.length === 0) return;
+
+      event.preventDefault();
+      const activeEl = document.activeElement;
+      const currentIndex =
+        activeEl instanceof HTMLElement ? items.indexOf(activeEl) : -1;
+
+      let nextIndex = 0;
+      if (event.key === 'ArrowDown') {
+        nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % items.length;
+      } else if (event.key === 'ArrowUp') {
+        nextIndex =
+          currentIndex === -1
+            ? items.length - 1
+            : (currentIndex - 1 + items.length) % items.length;
+      } else if (event.key === 'Home') {
+        nextIndex = 0;
+      } else if (event.key === 'End') {
+        nextIndex = items.length - 1;
+      }
+
+      items[nextIndex]?.focus();
     };
 
     document.addEventListener('mousedown', handlePointerDown);
@@ -162,6 +204,7 @@ export const UserMenu: React.FC = () => {
     <>
       <div ref={menuContainerRef} className='relative'>
         <button
+          ref={triggerButtonRef}
           type='button'
           onClick={() => setIsOpen((prev) => !prev)}
           aria-label='用户菜单'
@@ -180,6 +223,7 @@ export const UserMenu: React.FC = () => {
 
         {isOpen && (
           <div
+            ref={menuRef}
             role='menu'
             className='absolute right-0 mt-2 w-56 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[0_20px_48px_rgba(0,0,0,0.6)] backdrop-blur-xl select-none z-1001'
           >

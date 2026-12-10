@@ -1371,6 +1371,7 @@ function SearchPageClient() {
   return (
     <PageLayout activePath='/search'>
       <div className='mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-12 overflow-visible'>
+        <h1 className='sr-only'>搜索影片</h1>
         {/* 搜索框 */}
         <div className='mb-6 sm:mb-8'>
           <form onSubmit={handleSearch} className='max-w-2xl mx-auto'>
@@ -1378,13 +1379,14 @@ function SearchPageClient() {
               <Search className='pointer-events-none absolute z-10 left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]' />
               <input
                 id='searchInput'
-                type='text'
+                type='search'
+                aria-label='搜索电影、电视剧'
                 value={searchQuery}
                 onChange={handleInputChange}
                 onFocus={handleInputFocus}
                 placeholder='搜索电影、电视剧...'
                 autoComplete='off'
-                className='h-12 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-11 pr-11 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:bg-[var(--bg-elevated)]'
+                className='h-12 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-11 pr-11 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:bg-[var(--bg-elevated)] [&::-webkit-search-cancel-button]:appearance-none'
               />
 
               {/* 清除按钮 */}
@@ -1396,7 +1398,7 @@ function SearchPageClient() {
                     setShowSuggestions(false);
                     document.getElementById('searchInput')?.focus();
                   }}
-                  className='absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-[var(--ink-muted)] transition-colors hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+                  className='absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-[var(--ink-muted)] transition-colors hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
                   aria-label='清除搜索内容'
                 >
                   <X className='h-4 w-4' />
@@ -1714,7 +1716,7 @@ function SearchPageClient() {
                   清空
                 </button>
               </div>
-              <div className='flex flex-wrap gap-2'>
+              <div className='flex flex-wrap gap-2.5'>
                 {searchHistory.map((item) => (
                   <div key={item} className='group relative'>
                     <button
@@ -1725,7 +1727,7 @@ function SearchPageClient() {
                           `/search?q=${encodeURIComponent(item.trim())}`,
                         );
                       }}
-                      className='rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3.5 py-1.5 text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
+                      className='min-h-[34px] rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3.5 py-1.5 text-xs sm:text-sm text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
                     >
                       {item}
                     </button>
@@ -1737,15 +1739,25 @@ function SearchPageClient() {
                         e.preventDefault();
                         deleteSearchHistory(item);
                       }}
-                      className='absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] opacity-0 transition-opacity hover:text-red-300 group-hover:opacity-100 focus-visible:opacity-100'
+                      className='absolute -top-1.5 -right-1.5 flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] opacity-100 transition-opacity hover:text-red-300 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100'
                     >
-                      <X className='h-2.5 w-2.5' />
+                      <X className='h-3 w-3' />
                     </button>
                   </div>
                 ))}
               </div>
             </section>
-          ) : null}
+          ) : (
+            <div className='mx-auto max-w-2xl rounded-2xl border border-dashed border-[var(--border-subtle)] bg-white/[0.02] px-6 py-12 text-center'>
+              <Search
+                className='mx-auto mb-3 h-6 w-6 text-[var(--ink-muted)]'
+                aria-hidden='true'
+              />
+              <p className='text-sm text-[var(--ink-secondary)]'>
+                输入片名、演员或关键词开始搜索
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1753,7 +1765,7 @@ function SearchPageClient() {
       <button
         type='button'
         onClick={scrollToTop}
-        className={`fixed bottom-20 md:bottom-6 right-6 z-500 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-[0_12px_28px_rgba(0,0,0,0.5)] backdrop-blur-md transition-all duration-200 hover:border-[var(--border-strong)] hover:bg-[var(--action)] hover:text-[var(--action-ink)] ${
+        className={`fixed bottom-20 md:bottom-6 right-6 z-[500] flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-[0_12px_28px_rgba(0,0,0,0.5)] backdrop-blur-md transition-all duration-200 hover:border-[var(--border-strong)] hover:bg-[var(--action)] hover:text-[var(--action-ink)] ${
           showBackToTop
             ? 'opacity-100 translate-y-0 pointer-events-auto'
             : 'opacity-0 translate-y-4 pointer-events-none'

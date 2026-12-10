@@ -276,6 +276,17 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
       }
     }, [router, targetUrl]);
 
+    const handleKeyDown = useCallback(
+      (e: React.KeyboardEvent) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleClick();
+        }
+      },
+      [handleClick],
+    );
+
     const handlePlayInNewTab = useCallback(() => {
       if (targetUrl) {
         window.open(targetUrl, '_blank');
@@ -360,8 +371,12 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     return (
       <>
         <div
-          className='video-card-root group relative w-full rounded-xl bg-transparent cursor-pointer transition-transform duration-150 ease-out hover:z-20 active:scale-[0.98]'
+          role='link'
+          tabIndex={0}
+          aria-label={title || undefined}
+          className='video-card-root group relative w-full rounded-xl bg-transparent cursor-pointer transition-transform duration-150 ease-out hover:z-20 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2'
           onClick={handleClick}
+          onKeyDown={handleKeyDown}
           {...longPressProps}
           style={CARD_ROOT_STYLE}
           onContextMenu={handleContextMenu}

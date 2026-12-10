@@ -273,19 +273,31 @@ function AdminPageClient() {
     });
   };
 
+  // Escape 键关闭重置配置弹窗
+  useEffect(() => {
+    if (!showResetConfigModal) return;
+    const handleKeyDown = (e: { key: string }) => {
+      if (e.key === 'Escape') {
+        setShowResetConfigModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showResetConfigModal]);
+
   if (loading) {
     return (
       <PageLayout activePath='/admin'>
         <div className='px-2 sm:px-10 py-4 sm:py-8'>
           <div className='max-w-[95%] mx-auto'>
-            <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100 mb-8'>
+            <h1 className='text-2xl font-bold text-[var(--ink-primary)] mb-8'>
               管理员设置
             </h1>
             <div className='space-y-4'>
               {Array.from({ length: 3 }).map((_, index) => (
                 <div
                   key={index}
-                  className='h-20 bg-gray-200 dark:bg-gray-700 rounded-lg animate-pulse'
+                  className='h-20 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl animate-pulse'
                 />
               ))}
             </div>
@@ -301,18 +313,18 @@ function AdminPageClient() {
       <PageLayout activePath='/admin'>
         <div className='px-2 sm:px-10 py-4 sm:py-8'>
           <div className='max-w-[95%] mx-auto'>
-            <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100 mb-8'>
+            <h1 className='text-2xl font-bold text-[var(--ink-primary)] mb-8'>
               管理员设置
             </h1>
-            <div className='p-6 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800'>
+            <div className='p-6 bg-red-500/10 rounded-2xl border border-red-500/30'>
               <div className='flex items-start gap-3'>
-                <AlertCircle className='w-6 h-6 text-red-600 dark:text-red-400 shrink-0 mt-0.5' />
+                <AlertCircle className='w-6 h-6 text-red-400 shrink-0 mt-0.5' />
                 <div className='flex-1'>
-                  <h3 className='text-lg font-semibold text-red-800 dark:text-red-300 mb-2'>
+                  <h3 className='text-lg font-semibold text-red-300 mb-2'>
                     加载失败
                   </h3>
-                  <p className='text-red-700 dark:text-red-400 mb-4'>{error}</p>
-                  <div className='text-sm text-red-600 dark:text-red-500 mb-4'>
+                  <p className='text-red-200 mb-4'>{error}</p>
+                  <div className='text-sm text-red-300/90 mb-4'>
                     <p className='mb-2'>可能的原因：</p>
                     <ul className='list-disc list-inside space-y-1'>
                       <li>数据库连接失败（请检查 Redis/Upstash 配置）</li>
@@ -321,6 +333,7 @@ function AdminPageClient() {
                     </ul>
                   </div>
                   <button
+                    type='button'
                     onClick={() => {
                       setError(null);
                       fetchConfig(true);
@@ -344,16 +357,16 @@ function AdminPageClient() {
         <div className='max-w-[95%] mx-auto'>
           {/* 本地模式警告提示 */}
           {storageMode === 'local' && (
-            <div className='mb-6 p-4 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg border border-yellow-200 dark:border-yellow-800'>
+            <div className='mb-6 p-4 bg-amber-500/10 rounded-2xl border border-amber-500/30'>
               <div className='flex items-start gap-3'>
-                <AlertTriangle className='w-5 h-5 text-yellow-600 dark:text-yellow-400 shrink-0 mt-0.5' />
+                <AlertTriangle className='w-5 h-5 text-amber-400 shrink-0 mt-0.5' />
                 <div className='flex-1'>
-                  <h4 className='text-sm font-semibold text-yellow-800 dark:text-yellow-300 mb-1'>
+                  <h4 className='text-sm font-semibold text-amber-300 mb-1'>
                     本地存储模式
                   </h4>
-                  <p className='text-sm text-yellow-700 dark:text-yellow-400'>
+                  <p className='text-sm text-amber-200/90'>
                     未检测到云端数据库（Redis/Upstash），当前配置将仅保存在您的浏览器缓存中。
-                    <span className='font-medium'>
+                    <span className='font-medium text-amber-100'>
                       清除浏览器数据后配置将丢失。
                     </span>
                     如需持久化存储，请配置 Redis 或 Upstash 数据库。
@@ -365,21 +378,22 @@ function AdminPageClient() {
 
           {/* 有效视频源数量偏低警告横幅 */}
           {isLowValidSources && (
-            <div className='mb-6 p-4 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800'>
+            <div className='mb-6 p-4 bg-red-500/10 rounded-2xl border border-red-500/30'>
               <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
                 <div className='flex items-start gap-3'>
-                  <AlertTriangle className='w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5' />
+                  <AlertTriangle className='w-5 h-5 text-red-400 shrink-0 mt-0.5' />
                   <div>
-                    <h4 className='text-sm font-semibold text-red-800 dark:text-red-300 mb-0.5'>
+                    <h4 className='text-sm font-semibold text-red-300 mb-0.5'>
                       有效视频源数量偏低（当前 {activeVideoSourceCount} / 阈值{' '}
                       {minValidVideoSources}）
                     </h4>
-                    <p className='text-sm text-red-700 dark:text-red-400'>
+                    <p className='text-sm text-red-200/90'>
                       当前可用视频源少于设定阈值，可能影响搜索与播放体验。请检查心跳状态或补充新的视频源。
                     </p>
                   </div>
                 </div>
                 <button
+                  type='button'
                   onClick={() =>
                     setExpandedTabs((prev) => ({ ...prev, videoSource: true }))
                   }
@@ -393,11 +407,12 @@ function AdminPageClient() {
 
           {/* 标题 + 重置配置按钮 */}
           <div className='flex items-center gap-2 mb-8'>
-            <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100'>
+            <h1 className='text-2xl font-bold text-[var(--ink-primary)]'>
               管理员设置
             </h1>
             {config && role === 'owner' && (
               <button
+                type='button'
                 onClick={handleResetConfig}
                 className={`px-3 py-1 text-xs rounded-md transition-colors ${buttonStyles.dangerSmall}`}
               >
@@ -411,10 +426,7 @@ function AdminPageClient() {
             <CollapsibleTab
               title='配置文件'
               icon={
-                <FileText
-                  size={20}
-                  className='text-gray-600 dark:text-gray-400'
-                />
+                <FileText size={20} className='text-[var(--ink-secondary)]' />
               }
               isExpanded={expandedTabs.configFile}
               onToggle={() => toggleTab('configFile')}
@@ -432,10 +444,7 @@ function AdminPageClient() {
           <CollapsibleTab
             title='站点配置'
             icon={
-              <Settings
-                size={20}
-                className='text-gray-600 dark:text-gray-400'
-              />
+              <Settings size={20} className='text-[var(--ink-secondary)]' />
             }
             isExpanded={expandedTabs.siteConfig}
             onToggle={() => toggleTab('siteConfig')}
@@ -450,9 +459,7 @@ function AdminPageClient() {
             {/* 用户配置标签 */}
             <CollapsibleTab
               title='用户配置'
-              icon={
-                <Users size={20} className='text-gray-600 dark:text-gray-400' />
-              }
+              icon={<Users size={20} className='text-[var(--ink-secondary)]' />}
               isExpanded={expandedTabs.userConfig}
               onToggle={() => toggleTab('userConfig')}
             >
@@ -467,9 +474,7 @@ function AdminPageClient() {
             {/* 视频源配置标签 */}
             <CollapsibleTab
               title='视频源配置'
-              icon={
-                <Video size={20} className='text-gray-600 dark:text-gray-400' />
-              }
+              icon={<Video size={20} className='text-[var(--ink-secondary)]' />}
               isExpanded={expandedTabs.videoSource}
               onToggle={() => toggleTab('videoSource')}
             >
@@ -485,10 +490,7 @@ function AdminPageClient() {
             <CollapsibleTab
               title='分类配置'
               icon={
-                <FolderOpen
-                  size={20}
-                  className='text-gray-600 dark:text-gray-400'
-                />
+                <FolderOpen size={20} className='text-[var(--ink-secondary)]' />
               }
               isExpanded={expandedTabs.categoryConfig}
               onToggle={() => toggleTab('categoryConfig')}
@@ -504,10 +506,7 @@ function AdminPageClient() {
               <CollapsibleTab
                 title='数据迁移'
                 icon={
-                  <Database
-                    size={20}
-                    className='text-gray-600 dark:text-gray-400'
-                  />
+                  <Database size={20} className='text-[var(--ink-secondary)]' />
                 }
                 isExpanded={expandedTabs.dataMigration}
                 onToggle={() => toggleTab('dataMigration')}
@@ -534,27 +533,33 @@ function AdminPageClient() {
       {showResetConfigModal &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={() => setShowResetConfigModal(false)}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full'
+              role='dialog'
+              aria-modal='true'
+              aria-label='确认重置配置'
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-2xl w-full'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
-                  <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
                     确认重置配置
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={() => setShowResetConfigModal(false)}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
-                      className='w-6 h-6'
+                      className='w-5 h-5'
                       fill='none'
                       stroke='currentColor'
                       viewBox='0 0 24 24'
+                      aria-hidden='true'
                     >
                       <path
                         strokeLinecap='round'
@@ -567,13 +572,14 @@ function AdminPageClient() {
                 </div>
 
                 <div className='mb-6'>
-                  <div className='bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4 mb-4'>
+                  <div className='bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 mb-4'>
                     <div className='flex items-center space-x-2 mb-2'>
                       <svg
-                        className='w-5 h-5 text-yellow-600 dark:text-yellow-400'
+                        className='w-5 h-5 text-amber-400'
                         fill='none'
                         stroke='currentColor'
                         viewBox='0 0 24 24'
+                        aria-hidden='true'
                       >
                         <path
                           strokeLinecap='round'
@@ -582,11 +588,11 @@ function AdminPageClient() {
                           d='M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
                         />
                       </svg>
-                      <span className='text-sm font-medium text-yellow-800 dark:text-yellow-300'>
-                        ⚠️ 危险操作警告
+                      <span className='text-sm font-medium text-amber-300'>
+                        危险操作警告
                       </span>
                     </div>
-                    <p className='text-sm text-yellow-700 dark:text-yellow-400'>
+                    <p className='text-sm text-amber-200/90'>
                       此操作将重置用户封禁和管理员设置、自定义视频源，站点配置将重置为默认值，是否继续？
                     </p>
                   </div>
@@ -595,12 +601,14 @@ function AdminPageClient() {
                 {/* 操作按钮 */}
                 <div className='flex justify-end space-x-3'>
                   <button
+                    type='button'
                     onClick={() => setShowResetConfigModal(false)}
                     className={`px-6 py-2.5 text-sm font-medium ${buttonStyles.secondary}`}
                   >
                     取消
                   </button>
                   <button
+                    type='button'
                     onClick={handleConfirmResetConfig}
                     disabled={isLoading('resetConfig')}
                     className={`px-6 py-2.5 text-sm font-medium ${

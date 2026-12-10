@@ -23,7 +23,7 @@
   --color-border-strong: rgb(255 255 255 / 0.16);
   --color-ink-primary: #f4f6fa;
   --color-ink-secondary: #a1a8b8;
-  --color-ink-muted: #6b7280;
+  --color-ink-muted: #8b94a7;
   --color-action: #f4f6fa;
   --color-action-ink: #0b0c0f;
   --color-accent: #7dd3fc;
@@ -76,7 +76,7 @@
   --border-strong: rgb(255 255 255 / 0.16);
   --ink-primary: #f4f6fa;
   --ink-secondary: #a1a8b8;
-  --ink-muted: #6b7280;
+  --ink-muted: #8b94a7;
   --action: #f4f6fa;
   --action-ink: #0b0c0f;
   --accent: #7dd3fc;
@@ -352,7 +352,7 @@ dialog.deco-modal[open] {
   flex-direction: column;
 }
 
-dialog.deco-modal[data-variant='center'] {
+:where(dialog.deco-modal[data-variant='center']) {
   margin: auto;
   width: min(32rem, calc(100vw - 2rem));
   border-radius: 1.25rem;
@@ -415,7 +415,9 @@ dialog.deco-modal[data-variant='sheet'][open] {
 @media (prefers-reduced-motion: reduce) {
   dialog.deco-modal[open],
   .enter-animate,
-  .image-placeholder-shimmer {
+  .image-placeholder-shimmer,
+  .animate-ping,
+  .animate-bounce {
     animation: none;
   }
 }

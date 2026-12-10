@@ -31,7 +31,7 @@ const DecoTVFooterCard = ({ onOpenAnnouncement }: DecoTVFooterCardProps) => {
               <button
                 type='button'
                 onClick={onOpenAnnouncement}
-                className='text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
+                className='inline-flex min-h-[32px] items-center px-1 py-1.5 text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
               >
                 公告
               </button>

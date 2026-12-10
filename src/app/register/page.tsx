@@ -1,80 +1,12 @@
 'use client';
 
-import { AlertCircle, CheckCircle, RefreshCw } from 'lucide-react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 
-import { CURRENT_VERSION } from '@/lib/version';
-import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
-
 import { useSite } from '@/components/SiteProvider';
-
-// 版本显示组件
-function VersionDisplay() {
-  const [updateStatus, setUpdateStatus] = useState<{
-    status: UpdateStatus;
-    currentTimestamp?: string;
-    remoteTimestamp?: string;
-  } | null>(null);
-  const [isChecking, setIsChecking] = useState(true);
-
-  useEffect(() => {
-    const checkUpdate = async () => {
-      try {
-        const status = await checkForUpdates();
-        setUpdateStatus(status);
-      } catch {
-        // do nothing
-      } finally {
-        setIsChecking(false);
-      }
-    };
-
-    checkUpdate();
-  }, []);
-
-  return (
-    <button
-      onClick={() =>
-        window.open(
-          (process.env.NEXT_PUBLIC_REPO_URL as string) ||
-            (process.env.NEXT_PUBLIC_UPDATE_REPO
-              ? `https://github.com/${process.env.NEXT_PUBLIC_UPDATE_REPO}`
-              : '#'),
-          '_blank',
-        )
-      }
-      className='absolute bottom-4 left-1/2 transform -translate-x-1/2 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 transition-colors cursor-pointer'
-    >
-      <span className='font-mono'>v{CURRENT_VERSION}</span>
-      {!isChecking && updateStatus?.status !== UpdateStatus.FETCH_FAILED && (
-        <div
-          className={`flex items-center gap-1.5 ${
-            updateStatus?.status === UpdateStatus.HAS_UPDATE
-              ? 'text-yellow-600 dark:text-yellow-400'
-              : updateStatus?.status === UpdateStatus.NO_UPDATE
-                ? 'text-purple-500 dark:text-purple-400'
-                : ''
-          }`}
-        >
-          {updateStatus?.status === UpdateStatus.HAS_UPDATE && (
-            <>
-              <AlertCircle className='w-3.5 h-3.5' />
-              <span className='font-semibold text-xs'>有新版本</span>
-            </>
-          )}
-          {updateStatus?.status === UpdateStatus.NO_UPDATE && (
-            <>
-              <CheckCircle className='w-3.5 h-3.5' />
-              <span className='font-semibold text-xs'>当前为最新版本</span>
-            </>
-          )}
-        </div>
-      )}
-    </button>
-  );
-}
+import { VersionDisplay } from '@/components/VersionDisplay';
 
 function RegisterPageClient() {
   const router = useRouter();
@@ -231,222 +163,245 @@ function RegisterPageClient() {
   // 如果未启用注册
   if (!registrationEnabled) {
     return (
-      <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'>
-        <div className='relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl text-center'>
-          <AlertCircle className='w-14 h-14 mx-auto mb-4 text-amber-400' />
-          <h2 className='text-xl font-semibold mb-3 text-[var(--ink-primary)]'>
-            注册功能未开启
-          </h2>
-          <p className='text-sm text-[var(--ink-secondary)] mb-6'>
-            管理员未启用用户注册功能，请联系管理员或使用已有账号登录。
-          </p>
-          <Link
-            href='/login'
-            className='btn-action inline-flex items-center justify-center px-6 py-2.5 text-sm'
-          >
-            返回登录
-          </Link>
+      <main className='bg-ambient relative min-h-dvh flex flex-col items-center justify-between gap-6 px-4 py-6'>
+        <div className='relative z-10 flex w-full flex-1 items-center justify-center'>
+          <div className='w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl text-center'>
+            <AlertCircle
+              className='w-14 h-14 mx-auto mb-4 text-amber-400'
+              aria-hidden='true'
+            />
+            <h1 className='text-xl font-semibold mb-3 text-[var(--ink-primary)]'>
+              注册功能未开启
+            </h1>
+            <p className='text-sm text-[var(--ink-secondary)] mb-6'>
+              管理员未启用用户注册功能，请联系管理员或使用已有账号登录。
+            </p>
+            <Link
+              href='/login'
+              className='btn-action inline-flex items-center justify-center px-6 py-2.5 text-sm'
+            >
+              返回登录
+            </Link>
+          </div>
         </div>
-        <VersionDisplay />
-      </div>
+        <footer className='relative z-10'>
+          <VersionDisplay />
+        </footer>
+      </main>
     );
   }
 
   // 如果存储模式不支持
   if (storageType === 'localstorage') {
     return (
-      <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'>
-        <div className='relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl text-center'>
-          <AlertCircle className='w-14 h-14 mx-auto mb-4 text-red-400' />
-          <h2 className='text-xl font-semibold mb-3 text-[var(--ink-primary)]'>
-            不支持用户注册
-          </h2>
-          <p className='text-sm text-[var(--ink-secondary)] mb-6'>
-            当前存储模式为 LocalStorage，不支持多用户注册。
-            <br />
-            请联系管理员配置 Redis/Upstash/Kvrocks 存储。
-          </p>
-          <Link
-            href='/login'
-            className='btn-action inline-flex items-center justify-center px-6 py-2.5 text-sm'
-          >
-            返回登录
-          </Link>
+      <main className='bg-ambient relative min-h-dvh flex flex-col items-center justify-between gap-6 px-4 py-6'>
+        <div className='relative z-10 flex w-full flex-1 items-center justify-center'>
+          <div className='w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl text-center'>
+            <AlertCircle
+              className='w-14 h-14 mx-auto mb-4 text-red-400'
+              aria-hidden='true'
+            />
+            <h1 className='text-xl font-semibold mb-3 text-[var(--ink-primary)]'>
+              不支持用户注册
+            </h1>
+            <p className='text-sm text-[var(--ink-secondary)] mb-6'>
+              当前存储模式为 LocalStorage，不支持多用户注册。
+              <br />
+              请联系管理员配置 Redis/Upstash/Kvrocks 存储。
+            </p>
+            <Link
+              href='/login'
+              className='btn-action inline-flex items-center justify-center px-6 py-2.5 text-sm'
+            >
+              返回登录
+            </Link>
+          </div>
         </div>
-        <VersionDisplay />
-      </div>
+        <footer className='relative z-10'>
+          <VersionDisplay />
+        </footer>
+      </main>
     );
   }
 
   return (
-    <div className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'>
-      <div className='relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl'>
-        <div className='text-center mb-6'>
-          <h1 className='tracking-tight text-3xl font-semibold mb-1.5 text-[var(--ink-primary)]'>
-            {siteName}
-          </h1>
-          <p className='text-sm text-[var(--ink-secondary)]'>创建新账号</p>
-        </div>
-
-        <form onSubmit={handleSubmit} className='space-y-4'>
-          {/* 用户名 */}
-          <div>
-            <label htmlFor='username' className='sr-only'>
-              用户名
-            </label>
-            <input
-              id='username'
-              type='text'
-              autoComplete='username'
-              className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
-                getUsernameError()
-                  ? 'border-red-500/70'
-                  : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
-              }`}
-              placeholder='用户名 (3-20字符)'
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-            />
-            {getUsernameError() && (
-              <p className='mt-1 text-xs text-red-400 pl-1'>
-                {getUsernameError()}
-              </p>
-            )}
+    <main className='bg-ambient relative min-h-dvh flex flex-col items-center justify-between gap-6 px-4 py-6'>
+      <div className='relative z-10 flex w-full flex-1 items-center justify-center'>
+        <div className='w-full max-w-md rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl'>
+          <div className='text-center mb-6'>
+            <h1 className='tracking-tight text-3xl font-semibold mb-1.5 text-[var(--ink-primary)]'>
+              {siteName}
+            </h1>
+            <p className='text-sm text-[var(--ink-secondary)]'>创建新账号</p>
           </div>
 
-          {/* 密码 */}
-          <div>
-            <label htmlFor='password' className='sr-only'>
-              密码
-            </label>
-            <input
-              id='password'
-              type='password'
-              autoComplete='new-password'
-              className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
-                getPasswordError()
-                  ? 'border-red-500/70'
-                  : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
-              }`}
-              placeholder='密码 (至少6位)'
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-            {getPasswordError() && (
-              <p className='mt-1 text-xs text-red-400 pl-1'>
-                {getPasswordError()}
-              </p>
-            )}
-          </div>
-
-          {/* 确认密码 */}
-          <div>
-            <label htmlFor='confirmPassword' className='sr-only'>
-              确认密码
-            </label>
-            <input
-              id='confirmPassword'
-              type='password'
-              autoComplete='new-password'
-              className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
-                getConfirmPasswordError()
-                  ? 'border-red-500/70'
-                  : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
-              }`}
-              placeholder='确认密码'
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-            />
-            {getConfirmPasswordError() && (
-              <p className='mt-1 text-xs text-red-400 pl-1'>
-                {getConfirmPasswordError()}
-              </p>
-            )}
-          </div>
-
-          {/* 验证码 */}
-          <div>
-            <label htmlFor='captcha' className='sr-only'>
-              验证码
-            </label>
-            <div className='flex items-stretch gap-2'>
+          <form onSubmit={handleSubmit} className='space-y-4'>
+            {/* 用户名 */}
+            <div>
+              <label htmlFor='username' className='sr-only'>
+                用户名
+              </label>
               <input
-                id='captcha'
+                id='username'
                 type='text'
-                autoComplete='off'
-                className='block w-full min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] px-4 py-3 text-sm sm:text-base uppercase text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
-                placeholder='验证码'
-                value={captcha}
-                onChange={(e) => setCaptcha(e.target.value.toUpperCase())}
-                maxLength={4}
+                autoComplete='username'
+                className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
+                  getUsernameError()
+                    ? 'border-red-500/70'
+                    : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+                }`}
+                placeholder='用户名 (3-20字符)'
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
               />
-              {/* 验证码图片 */}
-              <div className='relative shrink-0'>
-                {captchaLoading ? (
-                  <div className='w-25 sm:w-30 h-full min-h-11.5 rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] flex items-center justify-center'>
-                    <RefreshCw className='w-5 h-5 animate-spin text-[var(--ink-muted)]' />
-                  </div>
-                ) : (
-                  <div
-                    className='w-25 sm:w-30 h-full min-h-11.5 rounded-xl border border-[var(--border-subtle)] overflow-hidden cursor-pointer hover:opacity-85 transition-opacity bg-white/[0.08] flex items-center justify-center'
-                    onClick={loadCaptcha}
-                    dangerouslySetInnerHTML={{ __html: captchaSvg }}
-                  />
-                )}
+              {getUsernameError() && (
+                <p className='mt-1 text-xs text-red-400 pl-1'>
+                  {getUsernameError()}
+                </p>
+              )}
+            </div>
+
+            {/* 密码 */}
+            <div>
+              <label htmlFor='password' className='sr-only'>
+                密码
+              </label>
+              <input
+                id='password'
+                type='password'
+                autoComplete='new-password'
+                className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
+                  getPasswordError()
+                    ? 'border-red-500/70'
+                    : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+                }`}
+                placeholder='密码 (至少6位)'
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              {getPasswordError() && (
+                <p className='mt-1 text-xs text-red-400 pl-1'>
+                  {getPasswordError()}
+                </p>
+              )}
+            </div>
+
+            {/* 确认密码 */}
+            <div>
+              <label htmlFor='confirmPassword' className='sr-only'>
+                确认密码
+              </label>
+              <input
+                id='confirmPassword'
+                type='password'
+                autoComplete='new-password'
+                className={`block w-full rounded-xl border bg-white/[0.05] px-4 py-3 text-sm sm:text-base text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors ${
+                  getConfirmPasswordError()
+                    ? 'border-red-500/70'
+                    : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+                }`}
+                placeholder='确认密码'
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+              />
+              {getConfirmPasswordError() && (
+                <p className='mt-1 text-xs text-red-400 pl-1'>
+                  {getConfirmPasswordError()}
+                </p>
+              )}
+            </div>
+
+            {/* 验证码 */}
+            <div>
+              <label htmlFor='captcha' className='sr-only'>
+                验证码
+              </label>
+              <div className='flex items-stretch gap-2'>
+                <input
+                  id='captcha'
+                  type='text'
+                  autoComplete='off'
+                  className='block w-full min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] px-4 py-3 text-sm sm:text-base uppercase text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)]'
+                  placeholder='验证码'
+                  value={captcha}
+                  onChange={(e) => setCaptcha(e.target.value.toUpperCase())}
+                  maxLength={4}
+                />
+                {/* 验证码图片 */}
+                <div className='relative shrink-0'>
+                  {captchaLoading ? (
+                    <div className='w-25 sm:w-30 h-full min-h-11.5 rounded-xl border border-[var(--border-subtle)] bg-white/[0.05] flex items-center justify-center'>
+                      <RefreshCw className='w-5 h-5 animate-spin text-[var(--ink-muted)]' />
+                    </div>
+                  ) : (
+                    <button
+                      type='button'
+                      aria-label='刷新验证码'
+                      title='点击刷新验证码'
+                      className='w-25 sm:w-30 h-full min-h-11.5 rounded-xl border border-[var(--border-subtle)] overflow-hidden cursor-pointer hover:opacity-85 transition-opacity bg-white/[0.08] flex items-center justify-center'
+                      onClick={loadCaptcha}
+                      dangerouslySetInnerHTML={{ __html: captchaSvg }}
+                    />
+                  )}
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* 错误提示 */}
-          {error && (
-            <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3'>
-              <p className='text-sm text-red-300 text-center'>{error}</p>
-            </div>
-          )}
+            {/* 错误提示 */}
+            {error && (
+              <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3'>
+                <p className='text-sm text-red-300 text-center'>{error}</p>
+              </div>
+            )}
 
-          {/* 成功提示 */}
-          {success && (
-            <div className='rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3'>
-              <p className='text-sm text-emerald-300 text-center'>{success}</p>
-            </div>
-          )}
+            {/* 成功提示 */}
+            {success && (
+              <div className='rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3'>
+                <p className='text-sm text-emerald-300 text-center'>
+                  {success}
+                </p>
+              </div>
+            )}
 
-          {/* 注册按钮 */}
-          <button
-            type='submit'
-            disabled={
-              !username ||
-              !password ||
-              !confirmPassword ||
-              !captcha ||
-              loading ||
-              !!getUsernameError() ||
-              !!getPasswordError() ||
-              !!getConfirmPasswordError()
-            }
-            className='btn-action inline-flex w-full justify-center py-3 text-sm sm:text-base disabled:cursor-not-allowed disabled:opacity-40'
-          >
-            {loading ? '注册中...' : '立即注册'}
-          </button>
-
-          {/* 登录链接 */}
-          <div className='text-center pt-1'>
-            <Link
-              href='/login'
-              className='text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
+            {/* 注册按钮 */}
+            <button
+              type='submit'
+              disabled={
+                !username ||
+                !password ||
+                !confirmPassword ||
+                !captcha ||
+                loading ||
+                !!getUsernameError() ||
+                !!getPasswordError() ||
+                !!getConfirmPasswordError()
+              }
+              className='btn-action inline-flex w-full justify-center py-3 text-sm sm:text-base disabled:cursor-not-allowed disabled:opacity-40'
             >
-              已有账号？
-              <span className='underline decoration-1 underline-offset-4'>
-                立即登录
-              </span>
-            </Link>
-          </div>
-        </form>
+              {loading ? '注册中...' : '立即注册'}
+            </button>
+
+            {/* 登录链接 */}
+            <div className='text-center pt-1'>
+              <Link
+                href='/login'
+                className='text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]'
+              >
+                已有账号？
+                <span className='underline decoration-1 underline-offset-4'>
+                  立即登录
+                </span>
+              </Link>
+            </div>
+          </form>
+        </div>
       </div>
 
       {/* 版本信息显示 */}
-      <VersionDisplay />
-    </div>
+      <footer className='relative z-10'>
+        <VersionDisplay />
+      </footer>
+    </main>
   );
 }
 

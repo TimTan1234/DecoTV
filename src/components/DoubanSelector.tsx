@@ -82,21 +82,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
   const sourceCategoryContainerRef = useRef<HTMLDivElement>(null);
   const sourceCategoryButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  // 为不同的选择器创建独立的refs和状态
-  const primaryContainerRef = useRef<HTMLDivElement>(null);
-  const primaryButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [primaryIndicatorStyle, setPrimaryIndicatorStyle] = useState<{
-    left: number;
-    width: number;
-  }>({ left: 0, width: 0 });
-
-  const secondaryContainerRef = useRef<HTMLDivElement>(null);
-  const secondaryButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [secondaryIndicatorStyle, setSecondaryIndicatorStyle] = useState<{
-    left: number;
-    width: number;
-  }>({ left: 0, width: 0 });
-
   // 电影的一级选择器选项
   const moviePrimaryOptions: SelectorOption[] = [
     { label: '全部', value: '全部' },
@@ -157,282 +142,24 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
     onMultiLevelChange?.(values);
   };
 
-  // 更新指示器位置的通用函数
-  const updateIndicatorPosition = useCallback(
-    (
-      activeIndex: number,
-      containerRef: React.RefObject<HTMLDivElement | null>,
-      buttonRefs: React.MutableRefObject<(HTMLButtonElement | null)[]>,
-      setIndicatorStyle: React.Dispatch<
-        React.SetStateAction<{ left: number; width: number }>
-      >,
-    ) => {
-      if (
-        activeIndex >= 0 &&
-        buttonRefs.current[activeIndex] &&
-        containerRef.current
-      ) {
-        const timeoutId = setTimeout(() => {
-          const button = buttonRefs.current[activeIndex];
-          const container = containerRef.current;
-          if (button && container) {
-            const buttonRect = button.getBoundingClientRect();
-            const containerRect = container.getBoundingClientRect();
-
-            if (buttonRect.width > 0) {
-              setIndicatorStyle({
-                left: buttonRect.left - containerRect.left,
-                width: buttonRect.width,
-              });
-            }
-          }
-        }, 0);
-        return () => clearTimeout(timeoutId);
-      }
-    },
-    [],
-  );
-
-  // 重新计算所有指示器位置的函数
-  const recalculateAllIndicators = useCallback(() => {
-    // 主选择器
-    if (type === 'movie') {
-      const activeIndex = moviePrimaryOptions.findIndex(
-        (opt) =>
-          opt.value === (primarySelection || moviePrimaryOptions[0].value),
-      );
-      updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-    } else if (type === 'tv') {
-      const activeIndex = tvPrimaryOptions.findIndex(
-        (opt) => opt.value === (primarySelection || tvPrimaryOptions[1].value),
-      );
-      updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-    } else if (type === 'anime') {
-      const activeIndex = animePrimaryOptions.findIndex(
-        (opt) =>
-          opt.value === (primarySelection || animePrimaryOptions[0].value),
-      );
-      updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-    } else if (type === 'show') {
-      const activeIndex = showPrimaryOptions.findIndex(
-        (opt) =>
-          opt.value === (primarySelection || showPrimaryOptions[1].value),
-      );
-      updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-    }
-
-    // 副选择器
-    let secondaryActiveIndex = -1;
-    if (type === 'movie') {
-      secondaryActiveIndex = movieSecondaryOptions.findIndex(
-        (opt) =>
-          opt.value === (secondarySelection || movieSecondaryOptions[0].value),
-      );
-    } else if (type === 'tv') {
-      secondaryActiveIndex = tvSecondaryOptions.findIndex(
-        (opt) =>
-          opt.value === (secondarySelection || tvSecondaryOptions[0].value),
-      );
-    } else if (type === 'show') {
-      secondaryActiveIndex = showSecondaryOptions.findIndex(
-        (opt) =>
-          opt.value === (secondarySelection || showSecondaryOptions[0].value),
-      );
-    }
-
-    if (secondaryActiveIndex >= 0) {
-      updateIndicatorPosition(
-        secondaryActiveIndex,
-        secondaryContainerRef,
-        secondaryButtonRefs,
-        setSecondaryIndicatorStyle,
-      );
-    }
-  }, [
-    type,
-    primarySelection,
-    secondarySelection,
-    updateIndicatorPosition,
-    moviePrimaryOptions,
-    tvPrimaryOptions,
-    animePrimaryOptions,
-    showPrimaryOptions,
-    movieSecondaryOptions,
-    tvSecondaryOptions,
-    showSecondaryOptions,
-  ]);
-
-  // 监听窗口 resize 事件，防抖更新指示器位置
-  useEffect(() => {
-    let resizeTimeout: NodeJS.Timeout;
-
-    const handleResize = () => {
-      // 防抖：窗口大小变化后 100ms 再更新
-      clearTimeout(resizeTimeout);
-      resizeTimeout = setTimeout(() => {
-        recalculateAllIndicators();
-      }, 100);
-    };
-
-    window.addEventListener('resize', handleResize);
-
-    return () => {
-      window.removeEventListener('resize', handleResize);
-      clearTimeout(resizeTimeout);
-    };
-  }, [recalculateAllIndicators]);
-
-  // 组件挂载时立即计算初始位置
-  useEffect(() => {
-    recalculateAllIndicators();
-  }, [type, recalculateAllIndicators]);
-
-  // 监听主选择器变化
-  useEffect(() => {
-    if (type === 'movie') {
-      const activeIndex = moviePrimaryOptions.findIndex(
-        (opt) => opt.value === primarySelection,
-      );
-      const cleanup = updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-      return cleanup;
-    } else if (type === 'tv') {
-      const activeIndex = tvPrimaryOptions.findIndex(
-        (opt) => opt.value === primarySelection,
-      );
-      const cleanup = updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-      return cleanup;
-    } else if (type === 'anime') {
-      const activeIndex = animePrimaryOptions.findIndex(
-        (opt) => opt.value === primarySelection,
-      );
-      const cleanup = updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-      return cleanup;
-    } else if (type === 'show') {
-      const activeIndex = showPrimaryOptions.findIndex(
-        (opt) => opt.value === primarySelection,
-      );
-      const cleanup = updateIndicatorPosition(
-        activeIndex,
-        primaryContainerRef,
-        primaryButtonRefs,
-        setPrimaryIndicatorStyle,
-      );
-      return cleanup;
-    }
-  }, [primarySelection, updateIndicatorPosition]);
-
-  // 监听副选择器变化
-  useEffect(() => {
-    let activeIndex = -1;
-    let options: SelectorOption[] = [];
-
-    if (type === 'movie') {
-      activeIndex = movieSecondaryOptions.findIndex(
-        (opt) => opt.value === secondarySelection,
-      );
-      options = movieSecondaryOptions;
-    } else if (type === 'tv') {
-      activeIndex = tvSecondaryOptions.findIndex(
-        (opt) => opt.value === secondarySelection,
-      );
-      options = tvSecondaryOptions;
-    } else if (type === 'show') {
-      activeIndex = showSecondaryOptions.findIndex(
-        (opt) => opt.value === secondarySelection,
-      );
-      options = showSecondaryOptions;
-    }
-
-    if (options.length > 0) {
-      const cleanup = updateIndicatorPosition(
-        activeIndex,
-        secondaryContainerRef,
-        secondaryButtonRefs,
-        setSecondaryIndicatorStyle,
-      );
-      return cleanup;
-    }
-  }, [secondarySelection, updateIndicatorPosition]);
-
   // 渲染胶囊式选择器
   const renderCapsuleSelector = (
     options: SelectorOption[],
     activeValue: string | undefined,
     onChange: (value: string) => void,
-    isPrimary = false,
   ) => {
-    const containerRef = isPrimary
-      ? primaryContainerRef
-      : secondaryContainerRef;
-    const buttonRefs = isPrimary ? primaryButtonRefs : secondaryButtonRefs;
-    const indicatorStyle = isPrimary
-      ? primaryIndicatorStyle
-      : secondaryIndicatorStyle;
-
     return (
-      <div
-        ref={containerRef}
-        className='relative inline-flex rounded-full border border-[var(--border-subtle)] bg-white/[0.04] p-0.5 sm:p-1 backdrop-blur-sm'
-      >
-        {/* 滑动的白色药丸背景指示器 */}
-        {indicatorStyle.width > 0 && (
-          <div
-            className='absolute top-0.5 bottom-0.5 sm:top-1 sm:bottom-1 rounded-full bg-[var(--action)] shadow-sm transition-all duration-300 ease-out'
-            style={{
-              left: `${indicatorStyle.left}px`,
-              width: `${indicatorStyle.width}px`,
-            }}
-          />
-        )}
-
-        {options.map((option, index) => {
+      <div className='relative inline-flex rounded-full border border-[var(--border-subtle)] bg-white/[0.04] p-0.5 sm:p-1 backdrop-blur-sm'>
+        {options.map((option) => {
           const isActive = activeValue === option.value;
           return (
             <button
               key={option.value}
               type='button'
-              ref={(el) => {
-                buttonRefs.current[index] = el;
-              }}
               onClick={() => onChange(option.value)}
-              className={`relative z-10 px-2.5 py-1 sm:px-4 sm:py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors whitespace-nowrap ${
+              className={`relative z-10 min-h-[34px] px-3 py-1.5 sm:px-4 text-xs sm:text-sm font-medium rounded-full transition-colors whitespace-nowrap ${
                 isActive
-                  ? 'text-[var(--action-ink)] font-semibold cursor-default'
+                  ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold cursor-default'
                   : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)] cursor-pointer'
               }`}
             >
@@ -614,7 +341,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
               type='button'
               onClick={() => setIsSourceModalOpen(true)}
               className={cn(
-                'shrink-0 px-3 py-1.5 sm:px-3.5 rounded-full text-xs sm:text-sm font-medium',
+                'shrink-0 min-h-[34px] px-3 py-1.5 sm:px-3.5 rounded-full text-xs sm:text-sm font-medium',
                 'transition-colors border border-[var(--border-subtle)] bg-white/[0.06]',
                 'text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-white/[0.1]',
                 'flex items-center gap-1.5',
@@ -679,7 +406,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                       }}
                       onClick={() => onSourceChange?.(option.value)}
                       className={cn(
-                        'shrink-0 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors whitespace-nowrap',
+                        'shrink-0 min-h-[34px] px-3 py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors whitespace-nowrap',
                         isActive
                           ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
                           : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]',
@@ -791,7 +518,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                     sourceCategoryButtonRefs.current[index] = el;
                   }}
                   onClick={() => onSourceCategoryChange?.(category)}
-                  className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors ${
+                  className={`min-h-[34px] px-3 py-1.5 text-xs sm:text-sm font-medium rounded-full transition-colors ${
                     isActive
                       ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
                       : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
@@ -813,7 +540,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
   return (
     <>
       {/* 数据源模态框 - 使用 Portal 渲染 */}
-      {renderSourceModal()}
+      {!hideSourceSelector && renderSourceModal()}
 
       <div className='space-y-4 sm:space-y-6'>
         {/* 数据源选择器 - 始终在最上方 */}
@@ -837,7 +564,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                   moviePrimaryOptions,
                   primarySelection || moviePrimaryOptions[0].value,
                   onPrimaryChange,
-                  true,
                 )}
               </div>
             </div>
@@ -853,7 +579,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                     movieSecondaryOptions,
                     secondarySelection || movieSecondaryOptions[0].value,
                     onSecondaryChange,
-                    false,
                   )}
                 </div>
               </div>
@@ -888,7 +613,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                   tvPrimaryOptions,
                   primarySelection || tvPrimaryOptions[1].value,
                   onPrimaryChange,
-                  true,
                 )}
               </div>
             </div>
@@ -904,7 +628,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                     tvSecondaryOptions,
                     secondarySelection || tvSecondaryOptions[0].value,
                     onSecondaryChange,
-                    false,
                   )}
                 </div>
               </div>
@@ -938,7 +661,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                   animePrimaryOptions,
                   primarySelection || animePrimaryOptions[0].value,
                   onPrimaryChange,
-                  true,
                 )}
               </div>
             </div>
@@ -995,7 +717,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                   showPrimaryOptions,
                   primarySelection || showPrimaryOptions[1].value,
                   onPrimaryChange,
-                  true,
                 )}
               </div>
             </div>
@@ -1012,7 +733,6 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
                     showSecondaryOptions,
                     secondarySelection || showSecondaryOptions[0].value,
                     onSecondaryChange,
-                    false,
                   )}
                 </div>
               </div>

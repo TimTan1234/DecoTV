@@ -2,7 +2,7 @@
 
 'use client';
 
-import { AlertCircle, AlertTriangle, CheckCircle } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -44,69 +44,96 @@ export const AlertModal = ({
     }
   }, [isOpen, timer, onClose]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: { key: string }) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   // 未挂载或未打开时不渲染
   if (!mounted || !isOpen) return null;
 
   const getIcon = () => {
     switch (type) {
       case 'success':
-        return <CheckCircle className='w-8 h-8 text-green-500' />;
+        return <CheckCircle className='w-8 h-8 text-emerald-400' />;
       case 'error':
-        return <AlertCircle className='w-8 h-8 text-red-500' />;
+        return <AlertCircle className='w-8 h-8 text-red-400' />;
       case 'warning':
-        return <AlertTriangle className='w-8 h-8 text-yellow-500' />;
+        return <AlertTriangle className='w-8 h-8 text-amber-400' />;
       default:
         return null;
     }
   };
 
-  const getBgColor = () => {
+  const getBorderColor = () => {
     switch (type) {
       case 'success':
-        return 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800';
+        return 'border-emerald-500/30';
       case 'error':
-        return 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800';
+        return 'border-red-500/30';
       case 'warning':
-        return 'bg-yellow-50 dark:bg-yellow-900/20 border-yellow-200 dark:border-yellow-800';
+        return 'border-amber-500/30';
       default:
-        return 'bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800';
+        return 'border-[var(--border-strong)]';
     }
   };
 
   return createPortal(
     <div
-      className={`fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 transition-opacity duration-200 ${
+      className={`fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4 transition-opacity duration-200 ${
         isVisible ? 'opacity-100' : 'opacity-0'
       }`}
       onClick={onClose}
     >
       <div
-        className={`bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-sm w-full border ${getBgColor()} transition-all duration-200 ${
+        role='dialog'
+        aria-modal='true'
+        aria-label={title || '提示'}
+        className={`relative bg-[var(--bg-elevated)] backdrop-blur-xl rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-sm w-full border ${getBorderColor()} transition-all duration-200 ${
           isVisible ? 'scale-100' : 'scale-95'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
+        <button
+          type='button'
+          onClick={onClose}
+          aria-label='关闭'
+          className='absolute top-3 right-3 rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
+        >
+          <X className='w-4 h-4' />
+        </button>
+
         <div className='p-6 text-center'>
           <div className='flex justify-center mb-4'>{getIcon()}</div>
 
-          <h3 className='text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2'>
+          <h3 className='text-lg font-semibold text-[var(--ink-primary)] mb-2'>
             {title}
           </h3>
 
           {message && (
-            <p className='text-gray-600 dark:text-gray-400 mb-4'>{message}</p>
+            <p className='text-sm text-[var(--ink-secondary)] mb-4'>
+              {message}
+            </p>
           )}
 
           {showConfirm ? (
             onConfirm ? (
               <div className='flex items-center justify-center gap-3'>
                 <button
+                  type='button'
                   onClick={onClose}
                   className={`px-4 py-2 text-sm font-medium ${buttonStyles.secondary}`}
                 >
                   {cancelText}
                 </button>
                 <button
+                  type='button'
                   onClick={() => {
                     onConfirm();
                     onClose();
@@ -118,6 +145,7 @@ export const AlertModal = ({
               </div>
             ) : (
               <button
+                type='button'
                 onClick={onClose}
                 className={`px-4 py-2 text-sm font-medium ${buttonStyles.primary}`}
               >

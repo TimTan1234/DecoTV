@@ -5,6 +5,7 @@
 // NOTE: 这些重型库通过页面级代码分割自动懒加载（play 页面独立 chunk）
 import Hls from 'hls.js';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -1310,70 +1311,48 @@ function PlayPageClient() {
   if (loading) {
     return (
       <PageLayout activePath='/play'>
-        <div className='flex items-center justify-center min-h-screen bg-transparent'>
-          <div className='text-center max-w-md mx-auto px-6'>
-            {/* 动画影院图标 */}
-            <div className='relative mb-8'>
-              <div className='relative mx-auto w-24 h-24 bg-linear-to-r from-green-500 to-emerald-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
-                <div className='text-white text-4xl'>
-                  {loadingStage === 'searching' && '🔍'}
-                  {loadingStage === 'preferring' && '⚡'}
-                  {loadingStage === 'fetching' && '🎬'}
-                  {loadingStage === 'ready' && '✨'}
-                </div>
-                {/* 旋转光环 */}
-                <div className='absolute -inset-2 bg-linear-to-r from-green-500 to-emerald-600 rounded-2xl opacity-20 animate-spin'></div>
-              </div>
-
-              {/* 浮动粒子效果 */}
-              <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                <div className='absolute top-2 left-2 w-2 h-2 bg-green-400 rounded-full animate-bounce'></div>
-                <div
-                  className='absolute top-4 right-4 w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '0.5s' }}
-                ></div>
-                <div
-                  className='absolute bottom-3 left-6 w-1 h-1 bg-lime-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '1s' }}
-                ></div>
-              </div>
+        <div className='flex min-h-[calc(100dvh-10rem)] md:min-h-[calc(100dvh-6rem)] items-center justify-center bg-transparent px-4'>
+          <div className='w-full max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-8 text-center backdrop-blur-md'>
+            <div className='mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-white/[0.04]'>
+              <LoaderCircle
+                className='h-5 w-5 animate-spin text-[var(--ink-primary)]'
+                aria-hidden='true'
+              />
             </div>
 
             {/* 进度指示器 */}
-            <div className='mb-6 w-80 mx-auto'>
-              <div className='flex justify-center space-x-2 mb-4'>
-                <div
-                  className={`w-3 h-3 rounded-full transition-all duration-500 ${
-                    loadingStage === 'searching' || loadingStage === 'fetching'
-                      ? 'bg-green-500 scale-125'
-                      : loadingStage === 'preferring' ||
-                          loadingStage === 'ready'
-                        ? 'bg-green-500'
-                        : 'bg-gray-300'
-                  }`}
-                ></div>
-                <div
-                  className={`w-3 h-3 rounded-full transition-all duration-500 ${
-                    loadingStage === 'preferring'
-                      ? 'bg-green-500 scale-125'
-                      : loadingStage === 'ready'
-                        ? 'bg-green-500'
-                        : 'bg-gray-300'
-                  }`}
-                ></div>
-                <div
-                  className={`w-3 h-3 rounded-full transition-all duration-500 ${
+            <div className='mx-auto mb-5 w-full max-w-64'>
+              <div className='mb-3 flex justify-center gap-2'>
+                <span
+                  className={`h-2 w-2 rounded-full transition-colors duration-300 ${
+                    loadingStage === 'searching' ||
+                    loadingStage === 'fetching' ||
+                    loadingStage === 'preferring' ||
                     loadingStage === 'ready'
-                      ? 'bg-green-500 scale-125'
-                      : 'bg-gray-300'
+                      ? 'bg-[var(--accent)]'
+                      : 'bg-white/15'
                   }`}
-                ></div>
+                />
+                <span
+                  className={`h-2 w-2 rounded-full transition-colors duration-300 ${
+                    loadingStage === 'preferring' || loadingStage === 'ready'
+                      ? 'bg-[var(--accent)]'
+                      : 'bg-white/15'
+                  }`}
+                />
+                <span
+                  className={`h-2 w-2 rounded-full transition-colors duration-300 ${
+                    loadingStage === 'ready'
+                      ? 'bg-[var(--accent)]'
+                      : 'bg-white/15'
+                  }`}
+                />
               </div>
 
               {/* 进度条 */}
-              <div className='w-full bg-[var(--accent-soft)] rounded-full h-1.5 overflow-hidden'>
+              <div className='h-1.5 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]'>
                 <div
-                  className='h-full bg-[var(--accent)] rounded-full transition-all duration-700 ease-out'
+                  className='h-full rounded-full bg-[var(--accent)] transition-all duration-500 ease-out'
                   style={{
                     width:
                       loadingStage === 'searching' ||
@@ -1388,11 +1367,9 @@ function PlayPageClient() {
             </div>
 
             {/* 加载消息 */}
-            <div className='space-y-2'>
-              <p className='text-base font-medium text-[var(--ink-primary)]'>
-                {loadingMessage}
-              </p>
-            </div>
+            <p className='text-sm font-medium text-[var(--ink-primary)]'>
+              {loadingMessage}
+            </p>
           </div>
         </div>
       </PageLayout>
@@ -1402,45 +1379,30 @@ function PlayPageClient() {
   if (error) {
     return (
       <PageLayout activePath='/play'>
-        <div className='flex items-center justify-center min-h-screen bg-transparent'>
-          <div className='text-center max-w-md mx-auto px-6'>
-            {/* 错误图标 */}
-            <div className='relative mb-8'>
-              <div className='relative mx-auto w-24 h-24 bg-linear-to-r from-red-500 to-orange-500 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
-                <div className='text-white text-4xl'>😵</div>
-                {/* 脉冲效果 */}
-                <div className='absolute -inset-2 bg-linear-to-r from-red-500 to-orange-500 rounded-2xl opacity-20 animate-pulse'></div>
-              </div>
-
-              {/* 浮动错误粒子 */}
-              <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                <div className='absolute top-2 left-2 w-2 h-2 bg-red-400 rounded-full animate-bounce'></div>
-                <div
-                  className='absolute top-4 right-4 w-1.5 h-1.5 bg-orange-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '0.5s' }}
-                ></div>
-                <div
-                  className='absolute bottom-3 left-6 w-1 h-1 bg-yellow-400 rounded-full animate-bounce'
-                  style={{ animationDelay: '1s' }}
-                ></div>
-              </div>
+        <div className='flex min-h-[calc(100dvh-10rem)] md:min-h-[calc(100dvh-6rem)] items-center justify-center bg-transparent px-4'>
+          <div className='w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-8 text-center backdrop-blur-md'>
+            <div className='mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-white/[0.04]'>
+              <AlertCircle
+                className='h-5 w-5 text-red-400'
+                aria-hidden='true'
+              />
             </div>
 
             {/* 错误信息 */}
-            <div className='space-y-4 mb-8'>
-              <h2 className='text-xl font-semibold text-[var(--ink-primary)]'>
-                哎呀，出现了一些问题
+            <div className='mb-6 space-y-3'>
+              <h2 className='text-lg font-semibold text-[var(--ink-primary)]'>
+                无法加载影片
               </h2>
-              <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-4'>
+              <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3.5'>
                 <p className='text-sm font-medium text-red-300'>{error}</p>
               </div>
-              <p className='text-sm text-[var(--ink-muted)]'>
+              <p className='text-xs sm:text-sm text-[var(--ink-muted)]'>
                 请检查网络连接或尝试刷新页面
               </p>
             </div>
 
             {/* 操作按钮 */}
-            <div className='space-y-3'>
+            <div className='space-y-2.5'>
               <button
                 type='button'
                 onClick={() =>
@@ -1448,7 +1410,7 @@ function PlayPageClient() {
                     ? router.push(`/search?q=${encodeURIComponent(videoTitle)}`)
                     : router.back()
                 }
-                className='btn-action w-full py-3 text-sm'
+                className='btn-action w-full py-2.5 text-sm'
               >
                 {videoTitle ? '返回搜索' : '返回上页'}
               </button>
@@ -1456,7 +1418,7 @@ function PlayPageClient() {
               <button
                 type='button'
                 onClick={() => window.location.reload()}
-                className='w-full rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-6 py-3 text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                className='w-full rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-6 py-2.5 text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
               >
                 重新尝试
               </button>
@@ -1512,16 +1474,12 @@ function PlayPageClient() {
       <div className='mx-auto flex w-full max-w-7xl flex-col gap-3.5 md:gap-5 px-4 sm:px-6 lg:px-8 pt-0 md:pt-4 pb-12'>
         {/* 第一区域：播放器与选集/换源面板（切换宽屏时仅改外层布局 class，不重建播放器） */}
         <div
-          className={`sticky top-[calc(3rem+env(safe-area-inset-top))] z-30 md:static md:z-auto grid gap-4 transition-all duration-300 ease-in-out ${
+          className={`sticky top-[calc(3rem+env(safe-area-inset-top))] z-30 -mx-4 sm:-mx-6 pt-2 bg-[var(--bg-canvas)] md:static md:z-auto md:mx-0 md:pt-0 md:bg-transparent grid gap-4 transition-all duration-300 ease-in-out ${
             isTheaterMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-4'
           }`}
         >
           {/* 播放器（保持 React 树位置不变；移动端全宽贴边最大化画面） */}
-          <div
-            className={`-mx-4 sm:-mx-6 md:mx-0 ${
-              isTheaterMode ? 'col-span-1' : 'md:col-span-3'
-            }`}
-          >
+          <div className={`${isTheaterMode ? 'col-span-1' : 'md:col-span-3'}`}>
             <div
               className='relative w-full max-h-[80dvh] rounded-none md:rounded-2xl border-y md:border border-[var(--border-subtle)] bg-black shadow-[0_20px_56px_rgba(0,0,0,0.55)]'
               style={{ aspectRatio: String(videoAspectRatio) }}
@@ -2417,7 +2375,7 @@ export default function PlayPage() {
   return (
     <Suspense
       fallback={
-        <div className='flex min-h-screen items-center justify-center text-sm text-[var(--ink-secondary)]'>
+        <div className='flex min-h-dvh items-center justify-center text-sm text-[var(--ink-secondary)]'>
           加载中...
         </div>
       }

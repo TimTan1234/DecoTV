@@ -127,7 +127,7 @@ export default function VirtualizedVideoGrid<T>({
       <div className='flex min-h-15 w-full items-center justify-center py-4'>
         {isLoadingMore ? (
           <span
-            className='inline-block h-5 w-5 animate-spin rounded-full border-2 border-slate-500/50 border-t-emerald-300'
+            className='inline-block h-5 w-5 animate-spin rounded-full border-2 border-white/15 border-t-[var(--accent)]'
             aria-hidden='true'
           />
         ) : null}
@@ -166,7 +166,7 @@ export default function VirtualizedVideoGrid<T>({
 
   if (!dataIsArray) {
     return (
-      <div className='py-8 text-center text-sm text-slate-500 dark:text-slate-400'>
+      <div className='py-8 text-center text-sm text-[var(--ink-secondary)]'>
         加载失败，请重试
       </div>
     );

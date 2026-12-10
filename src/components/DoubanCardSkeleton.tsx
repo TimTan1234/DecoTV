@@ -8,10 +8,8 @@ const DoubanCardSkeleton = () => {
         <ImagePlaceholder aspectRatio='aspect-[2/3]' />
 
         {/* 信息层骨架 */}
-        <div className='absolute top-[calc(100%+0.5rem)] left-0 right-0'>
-          <div className='flex flex-col items-center justify-center'>
-            <div className='h-4 w-24 sm:w-32 bg-gray-200 rounded animate-pulse mb-2'></div>
-          </div>
+        <div className='flex flex-col items-center justify-center'>
+          <div className='mt-2 h-4 w-3/4 rounded bg-white/[0.08] animate-pulse' />
         </div>
       </div>
     </div>

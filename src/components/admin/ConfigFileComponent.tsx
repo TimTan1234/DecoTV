@@ -242,21 +242,19 @@ const ConfigFileComponent = ({
 
   if (!config) {
     return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
+      <div className='text-center text-[var(--ink-secondary)]'>加载中...</div>
     );
   }
 
   return (
     <div className='space-y-4'>
       {/* 配置订阅区域 */}
-      <div className='bg-white dark:bg-gray-800 rounded-lg p-6 border border-gray-200 dark:border-gray-700 shadow-sm'>
+      <div className='bg-[var(--bg-elevated)] rounded-xl p-6 border border-[var(--border-subtle)]'>
         <div className='flex items-center justify-between mb-6'>
-          <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
+          <h3 className='text-xl font-semibold text-[var(--ink-primary)]'>
             配置订阅
           </h3>
-          <div className='text-sm text-gray-500 dark:text-gray-400 px-3 py-1.5 rounded-full'>
+          <div className='text-sm text-[var(--ink-secondary)] px-3 py-1.5 rounded-full'>
             最后更新:{' '}
             {lastCheckTime
               ? new Date(lastCheckTime).toLocaleString('zh-CN')
@@ -267,7 +265,7 @@ const ConfigFileComponent = ({
         <div className='space-y-6'>
           {/* 订阅URL输入 */}
           <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-3'>
+            <label className='block text-sm font-medium text-[var(--ink-primary)] mb-3'>
               订阅URL
             </label>
             <input
@@ -276,9 +274,9 @@ const ConfigFileComponent = ({
               onChange={(e) => setSubscriptionUrl(e.target.value)}
               placeholder='https://example.com/config.json'
               disabled={false}
-              className='w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent transition-all duration-200 shadow-sm hover:border-gray-400 dark:hover:border-gray-500'
+              className='w-full px-4 py-3 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-strong)] transition-colors hover:border-[var(--border-strong)]'
             />
-            <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
+            <p className='mt-2 text-xs text-[var(--ink-secondary)]'>
               输入配置文件的订阅地址，要求 JSON 格式，且使用 Base58 编码
             </p>
           </div>
@@ -286,6 +284,7 @@ const ConfigFileComponent = ({
           {/* 拉取配置按钮 */}
           <div className='pt-2'>
             <button
+              type='button'
               onClick={handleFetchConfig}
               disabled={isLoading('fetchConfig') || !subscriptionUrl.trim()}
               className={`w-full px-6 py-3 rounded-lg font-medium transition-all duration-200 ${
@@ -308,18 +307,21 @@ const ConfigFileComponent = ({
           {/* 自动更新开关 */}
           <div className='flex items-center justify-between'>
             <div>
-              <label className='text-sm font-medium text-gray-700 dark:text-gray-300'>
+              <label className='text-sm font-medium text-[var(--ink-primary)]'>
                 自动更新
               </label>
-              <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
+              <p className='text-xs text-[var(--ink-secondary)] mt-1'>
                 启用后系统将定期自动拉取最新配置
               </p>
             </div>
             <button
               type='button'
+              role='switch'
+              aria-checked={autoUpdate}
+              aria-label='自动更新'
               onClick={() => setAutoUpdate(!autoUpdate)}
               disabled={false}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
                 autoUpdate ? buttonStyles.toggleOn : buttonStyles.toggleOff
               }`}
             >
@@ -346,7 +348,7 @@ const ConfigFileComponent = ({
             rows={20}
             placeholder='请输入配置文件内容（JSON 格式）...'
             disabled={false}
-            className='w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-mono text-sm leading-relaxed resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-400 dark:hover:border-gray-500'
+            className='w-full px-4 py-3 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] font-mono text-sm leading-relaxed resize-none focus:border-[var(--border-strong)] transition-colors hover:border-[var(--border-strong)]'
             style={{
               fontFamily:
                 'ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace',
@@ -357,10 +359,11 @@ const ConfigFileComponent = ({
         </div>
 
         <div className='flex items-center justify-between'>
-          <div className='text-xs text-gray-500 dark:text-gray-400'>
+          <div className='text-xs text-[var(--ink-secondary)]'>
             支持 JSON 格式，用于配置视频源和自定义分类
           </div>
           <button
+            type='button'
             onClick={handleSave}
             disabled={isLoading('saveConfig')}
             className={`px-4 py-2 rounded-lg transition-colors ${

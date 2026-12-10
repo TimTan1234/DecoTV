@@ -115,6 +115,21 @@ const VideoSourceConfig = ({
 
   // 有效性检测相关状态
   const [showValidationModal, setShowValidationModal] = useState(false);
+
+  // Escape 键关闭弹窗
+  useEffect(() => {
+    if (!showValidationModal && !confirmModal.isOpen) return;
+    const handleKeyDown = (e: { key: string }) => {
+      if (e.key !== 'Escape') return;
+      if (confirmModal.isOpen) {
+        confirmModal.onCancel();
+      } else if (showValidationModal) {
+        setShowValidationModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showValidationModal, confirmModal]);
   const [searchKeyword, setSearchKeyword] = useState('');
   const [isValidating, setIsValidating] = useState(false);
   const [validationResults, setValidationResults] = useState<
@@ -1197,32 +1212,28 @@ const VideoSourceConfig = ({
       case 'validating':
         return {
           text: '检测中',
-          className:
-            'bg-blue-100 dark:bg-blue-900/20 text-blue-800 dark:text-blue-300',
+          className: 'bg-[var(--accent-soft)] text-[var(--accent)]',
           icon: '⟳',
           message: result.message,
         };
       case 'valid':
         return {
           text: '有效',
-          className:
-            'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300',
+          className: 'bg-emerald-500/15 text-emerald-300',
           icon: '✓',
           message: result.message,
         };
       case 'no_results':
         return {
           text: '无法搜索',
-          className:
-            'bg-yellow-100 dark:bg-yellow-900/20 text-yellow-800 dark:text-yellow-300',
+          className: 'bg-amber-500/15 text-amber-300',
           icon: '⚠',
           message: result.message,
         };
       case 'invalid':
         return {
           text: '无效',
-          className:
-            'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300',
+          className: 'bg-red-500/15 text-red-300',
           icon: '✗',
           message: result.message,
         };
@@ -1245,10 +1256,10 @@ const VideoSourceConfig = ({
       <tr
         ref={setNodeRef}
         style={style}
-        className='hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors select-none'
+        className='hover:bg-white/[0.04] transition-colors select-none'
       >
         <td
-          className='px-2 py-4 cursor-grab text-gray-400'
+          className='px-2 py-4 cursor-grab text-[var(--ink-secondary)]'
           style={{ touchAction: 'none' }}
           {...attributes}
           {...listeners}
@@ -1260,10 +1271,10 @@ const VideoSourceConfig = ({
             type='checkbox'
             checked={selectedSources.has(source.key)}
             onChange={(e) => handleSelectSource(source.key, e.target.checked)}
-            className='w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600'
+            className='w-4 h-4 accent-[var(--accent)] bg-[var(--bg-canvas)] border-[var(--border-strong)] rounded'
           />
         </td>
-        <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100'>
+        <td className='px-6 py-4 whitespace-nowrap text-sm text-[var(--ink-primary)]'>
           <div className='flex items-center space-x-2'>
             <span>{source.name}</span>
             {source.from === 'config' && (
@@ -1284,17 +1295,17 @@ const VideoSourceConfig = ({
             )}
           </div>
         </td>
-        <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100'>
+        <td className='px-6 py-4 whitespace-nowrap text-sm text-[var(--ink-primary)]'>
           {source.key}
         </td>
         <td
-          className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-48 truncate'
+          className='px-6 py-4 whitespace-nowrap text-sm text-[var(--ink-primary)] max-w-48 truncate'
           title={source.api}
         >
           {source.api}
         </td>
         <td
-          className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-32 truncate'
+          className='px-6 py-4 whitespace-nowrap text-sm text-[var(--ink-primary)] max-w-32 truncate'
           title={source.detail || '-'}
         >
           {source.detail || '-'}
@@ -1303,10 +1314,10 @@ const VideoSourceConfig = ({
           <span
             className={`px-2 py-1 text-xs rounded-full ${
               !source.disabled
-                ? 'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
+                ? 'bg-emerald-500/15 text-emerald-300'
                 : source.disabledByHeartbeat
-                  ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300'
-                  : 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
+                  ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-300'
+                  : 'bg-red-500/15 text-red-300'
             }`}
             title={
               source.disabled && source.disabledByHeartbeat
@@ -1325,11 +1336,11 @@ const VideoSourceConfig = ({
                 : '已禁用'}
           </span>
           {source.lastHeartbeatSpeedMbps !== undefined && (
-            <div className='mt-1 text-[10px] text-gray-500 dark:text-gray-400'>
+            <div className='mt-1 text-[10px] text-[var(--ink-secondary)]'>
               {source.lastHeartbeatSpeedMbps} Mbps
               {source.lastPeakSpeedMbps !== undefined && (
                 <span
-                  className='ml-1 text-amber-600 dark:text-amber-400'
+                  className='ml-1 text-amber-400'
                   title={`高峰时段测速${source.lastPeakAt ? `（${new Date(source.lastPeakAt).toLocaleString()}）` : ''}`}
                 >
                   高峰 {source.lastPeakSpeedMbps} Mbps
@@ -1340,38 +1351,50 @@ const VideoSourceConfig = ({
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
           <button
+            type='button'
+            role='switch'
+            aria-checked={Boolean(source.is_adult)}
+            aria-label={`${source.name || source.key} 成人资源标记`}
             onClick={() => handleToggleAdult(source.key)}
             disabled={isLoading(`toggleAdult_${source.key}`)}
-            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none ${
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
               source.is_adult
                 ? 'bg-linear-to-r from-red-500 to-pink-500'
-                : 'bg-gray-300 dark:bg-gray-600'
+                : buttonStyles.toggleOff
             } ${
               isLoading(`toggleAdult_${source.key}`)
                 ? 'opacity-50 cursor-not-allowed'
-                : 'cursor-pointer hover:opacity-80'
+                : 'cursor-pointer hover:opacity-90'
             }`}
             title={source.is_adult ? '成人资源' : '普通资源'}
           >
             <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                source.is_adult ? 'translate-x-5' : 'translate-x-0.5'
+              className={`inline-block h-4 w-4 transform rounded-full ${
+                buttonStyles.toggleThumb
+              } transition-transform ${
+                source.is_adult
+                  ? buttonStyles.toggleThumbOn
+                  : buttonStyles.toggleThumbOff
               }`}
             />
           </button>
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
           <button
+            type='button'
+            role='switch'
+            aria-checked={!source.disable_ad_filter}
+            aria-label={`${source.name || source.key} 广告过滤`}
             onClick={() => handleToggleAdFilter(source.key)}
             disabled={isLoading(`toggleAdFilter_${source.key}`)}
-            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none ${
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
               !source.disable_ad_filter
                 ? buttonStyles.toggleOn
                 : buttonStyles.toggleOff
             } ${
               isLoading(`toggleAdFilter_${source.key}`)
                 ? 'opacity-50 cursor-not-allowed'
-                : 'cursor-pointer hover:opacity-80'
+                : 'cursor-pointer hover:opacity-90'
             }`}
             title={
               source.disable_ad_filter
@@ -1380,22 +1403,30 @@ const VideoSourceConfig = ({
             }
           >
             <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                !source.disable_ad_filter ? 'translate-x-5' : 'translate-x-0.5'
+              className={`inline-block h-4 w-4 transform rounded-full ${
+                buttonStyles.toggleThumb
+              } transition-transform ${
+                !source.disable_ad_filter
+                  ? buttonStyles.toggleThumbOn
+                  : buttonStyles.toggleThumbOff
               }`}
             />
           </button>
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
           <button
+            type='button'
+            role='switch'
+            aria-checked={Boolean(source.pinned)}
+            aria-label={`${source.name || source.key} 锁定视频源`}
             onClick={() => handleTogglePin(source.key)}
             disabled={isLoading(`togglePin_${source.key}`)}
-            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none ${
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
               source.pinned ? buttonStyles.toggleOn : buttonStyles.toggleOff
             } ${
               isLoading(`togglePin_${source.key}`)
                 ? 'opacity-50 cursor-not-allowed'
-                : 'cursor-pointer hover:opacity-80'
+                : 'cursor-pointer hover:opacity-90'
             }`}
             title={
               source.pinned
@@ -1404,8 +1435,12 @@ const VideoSourceConfig = ({
             }
           >
             <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                source.pinned ? 'translate-x-5' : 'translate-x-0.5'
+              className={`inline-block h-4 w-4 transform rounded-full ${
+                buttonStyles.toggleThumb
+              } transition-transform ${
+                source.pinned
+                  ? buttonStyles.toggleThumbOn
+                  : buttonStyles.toggleThumbOff
               }`}
             />
           </button>
@@ -1417,7 +1452,7 @@ const VideoSourceConfig = ({
               if (source.lastHeartbeatStatus === 'valid') {
                 return (
                   <span
-                    className='px-2 py-1 text-xs rounded-full bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
+                    className='px-2 py-1 text-xs rounded-full bg-emerald-500/15 text-emerald-300'
                     title={source.lastHeartbeatMessage || '最近一次心跳正常'}
                   >
                     💓 心跳正常
@@ -1427,7 +1462,7 @@ const VideoSourceConfig = ({
               if (source.lastHeartbeatStatus === 'invalid') {
                 return (
                   <span
-                    className='px-2 py-1 text-xs rounded-full bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
+                    className='px-2 py-1 text-xs rounded-full bg-red-500/15 text-red-300'
                     title={source.lastHeartbeatMessage || '最近一次心跳失效'}
                   >
                     💔 心跳失效
@@ -1435,7 +1470,7 @@ const VideoSourceConfig = ({
                 );
               }
               return (
-                <span className='px-2 py-1 text-xs rounded-full bg-gray-100 dark:bg-gray-900/20 text-gray-600 dark:text-gray-400'>
+                <span className='px-2 py-1 text-xs rounded-full bg-white/[0.08] text-[var(--ink-secondary)]'>
                   未检测
                 </span>
               );
@@ -1652,9 +1687,7 @@ const VideoSourceConfig = ({
 
   if (!config) {
     return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
+      <div className='text-center text-[var(--ink-secondary)]'>加载中...</div>
     );
   }
 
@@ -1662,11 +1695,11 @@ const VideoSourceConfig = ({
     <div className='space-y-6'>
       {/* 说明提示区域 */}
       {sources.some((s) => s.from === 'config') && (
-        <div className='bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4'>
+        <div className='bg-[var(--accent-soft)] border border-[var(--accent)]/25 rounded-lg p-4'>
           <div className='flex items-start space-x-3'>
             <div className='shrink-0 mt-0.5'>
               <svg
-                className='w-5 h-5 text-blue-600 dark:text-blue-400'
+                className='w-5 h-5 text-[var(--accent)]'
                 fill='currentColor'
                 viewBox='0 0 20 20'
               >
@@ -1681,7 +1714,7 @@ const VideoSourceConfig = ({
               <h4 className='text-sm font-medium text-blue-900 dark:text-blue-200 mb-1'>
                 💡 关于系统预设源
               </h4>
-              <p className='text-xs text-blue-800 dark:text-blue-300'>
+              <p className='text-xs text-[var(--accent)]'>
                 标记为「预设」的视频源来自「配置文件」标签页，无法直接删除。如需删除，请在「配置文件」中修改或清空
                 JSON 配置后保存。
               </p>
@@ -1691,14 +1724,14 @@ const VideoSourceConfig = ({
       )}
 
       {/* 视频源心跳测活面板 */}
-      <div className='p-4 bg-gray-50 dark:bg-gray-900/60 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3'>
+      <div className='p-4 bg-[var(--bg-elevated)]/60 rounded-lg border border-[var(--border-subtle)] space-y-3'>
         <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3'>
           <div className='flex items-center gap-2'>
             <Activity className='w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0' />
-            <h4 className='text-sm font-medium text-gray-900 dark:text-gray-100'>
+            <h4 className='text-sm font-medium text-[var(--ink-primary)]'>
               视频源自动心跳测活
             </h4>
-            <span className='text-xs text-gray-500 dark:text-gray-400'>
+            <span className='text-xs text-[var(--ink-secondary)]'>
               （检测 ?ac=videolist&amp;pg=1，失效自动禁用，恢复自动启用）
             </span>
           </div>
@@ -1739,7 +1772,7 @@ const VideoSourceConfig = ({
           </div>
         </div>
 
-        <div className='flex flex-wrap items-center gap-4 text-xs text-gray-700 dark:text-gray-300'>
+        <div className='flex flex-wrap items-center gap-4 text-xs text-[var(--ink-primary)]'>
           <label className='inline-flex items-center gap-2 cursor-pointer'>
             <input
               type='checkbox'
@@ -1750,7 +1783,7 @@ const VideoSourceConfig = ({
                   enabled: e.target.checked,
                 }))
               }
-              className='rounded border-gray-300 text-blue-600 focus:ring-blue-500'
+              className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
             />
             <span>启用自动心跳</span>
           </label>
@@ -1768,7 +1801,7 @@ const VideoSourceConfig = ({
                   intervalMinutes: Number(e.target.value) || 60,
                 }))
               }
-              className='w-20 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='w-20 px-2 py-1 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
             />
           </label>
 
@@ -1785,7 +1818,7 @@ const VideoSourceConfig = ({
                   minValidSources: Number(e.target.value) || 3,
                 }))
               }
-              className='w-16 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='w-16 px-2 py-1 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
             />
           </label>
 
@@ -1803,7 +1836,7 @@ const VideoSourceConfig = ({
         </div>
 
         {heartbeatConfig.lastRunAt && heartbeatConfig.lastSummary && (
-          <div className='text-xs text-gray-500 dark:text-gray-400 flex flex-wrap gap-x-4 gap-y-1'>
+          <div className='text-xs text-[var(--ink-secondary)] flex flex-wrap gap-x-4 gap-y-1'>
             <span>
               上次心跳：{new Date(heartbeatConfig.lastRunAt).toLocaleString()}
             </span>
@@ -1825,7 +1858,7 @@ const VideoSourceConfig = ({
       </div>
 
       {/* 候选源池面板 */}
-      <div className='p-4 bg-gray-50 dark:bg-gray-900/60 rounded-lg border border-gray-200 dark:border-gray-700 space-y-3'>
+      <div className='p-4 bg-[var(--bg-elevated)]/60 rounded-lg border border-[var(--border-subtle)] space-y-3'>
         <button
           type='button'
           onClick={() => setPoolPanelOpen((open) => !open)}
@@ -1833,18 +1866,24 @@ const VideoSourceConfig = ({
         >
           <div className='flex flex-wrap items-center gap-2'>
             <Database className='w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0' />
-            <h4 className='text-sm font-medium text-gray-900 dark:text-gray-100'>
+            <h4 className='text-sm font-medium text-[var(--ink-primary)]'>
               候选源池
             </h4>
-            <span className='text-xs text-gray-500 dark:text-gray-400'>
+            <span className='text-xs text-[var(--ink-secondary)]'>
               （候选 {poolCandidates.length}{' '}
               个，不参与搜索；有效源不足时自动补源，定期换掉较慢的源）
             </span>
           </div>
           {poolPanelOpen ? (
-            <ChevronUp size={18} className='text-gray-500 shrink-0' />
+            <ChevronUp
+              size={18}
+              className='text-[var(--ink-secondary)] shrink-0'
+            />
           ) : (
-            <ChevronDown size={18} className='text-gray-500 shrink-0' />
+            <ChevronDown
+              size={18}
+              className='text-[var(--ink-secondary)] shrink-0'
+            />
           )}
         </button>
 
@@ -1856,7 +1895,7 @@ const VideoSourceConfig = ({
               </div>
             )}
 
-            <div className='flex flex-wrap items-center gap-4 text-xs text-gray-700 dark:text-gray-300'>
+            <div className='flex flex-wrap items-center gap-4 text-xs text-[var(--ink-primary)]'>
               <label className='inline-flex items-center gap-2 cursor-pointer'>
                 <input
                   type='checkbox'
@@ -1867,7 +1906,7 @@ const VideoSourceConfig = ({
                       enabled: e.target.checked,
                     }))
                   }
-                  className='rounded border-gray-300 text-blue-600 focus:ring-blue-500'
+                  className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
                 />
                 <span>启用候选源池</span>
               </label>
@@ -1885,7 +1924,7 @@ const VideoSourceConfig = ({
                       targetActive: Number(e.target.value) || 1,
                     }))
                   }
-                  className='w-16 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                  className='w-16 px-2 py-1 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
                 />
               </label>
 
@@ -1902,7 +1941,7 @@ const VideoSourceConfig = ({
                       syncIntervalHours: Number(e.target.value) || 24,
                     }))
                   }
-                  className='w-20 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                  className='w-20 px-2 py-1 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
                 />
               </label>
 
@@ -1942,13 +1981,13 @@ const VideoSourceConfig = ({
             </div>
 
             <div className='space-y-1.5'>
-              <div className='text-xs font-medium text-gray-700 dark:text-gray-300'>
+              <div className='text-xs font-medium text-[var(--ink-primary)]'>
                 订阅列表（修改后点「保存源池设置」生效）
               </div>
               {poolConfig.subscriptions.map((sub, index) => (
                 <div
                   key={`${sub.url}-${index}`}
-                  className='flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300'
+                  className='flex items-center gap-2 text-xs text-[var(--ink-primary)]'
                 >
                   <input
                     type='checkbox'
@@ -1961,11 +2000,11 @@ const VideoSourceConfig = ({
                         ),
                       }))
                     }
-                    className='rounded border-gray-300 text-blue-600 focus:ring-blue-500'
+                    className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
                   />
                   <span className='font-medium shrink-0'>{sub.name}</span>
                   <span
-                    className='truncate text-gray-500 dark:text-gray-400'
+                    className='truncate text-[var(--ink-secondary)]'
                     title={sub.url}
                   >
                     {sub.url}
@@ -1979,7 +2018,7 @@ const VideoSourceConfig = ({
                         ),
                       }))
                     }
-                    className='shrink-0 text-red-600 dark:text-red-400 hover:underline'
+                    className='shrink-0 text-red-400 hover:underline'
                   >
                     删除
                   </button>
@@ -1996,7 +2035,7 @@ const VideoSourceConfig = ({
                       name: e.target.value,
                     }))
                   }
-                  className='w-32 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                  className='w-32 px-2 py-1 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
                 />
                 <input
                   type='text'
@@ -2008,7 +2047,7 @@ const VideoSourceConfig = ({
                       url: e.target.value,
                     }))
                   }
-                  className='flex-1 min-w-48 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                  className='flex-1 min-w-48 px-2 py-1 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
                 />
                 <button
                   onClick={handleAddSubscription}
@@ -2020,7 +2059,7 @@ const VideoSourceConfig = ({
             </div>
 
             {poolConfig.lastRunAt && poolConfig.lastSummary && (
-              <div className='text-xs text-gray-500 dark:text-gray-400 space-y-1'>
+              <div className='text-xs text-[var(--ink-secondary)] space-y-1'>
                 <div className='flex flex-wrap gap-x-4 gap-y-1'>
                   <span>
                     上次运行：{new Date(poolConfig.lastRunAt).toLocaleString()}
@@ -2048,7 +2087,7 @@ const VideoSourceConfig = ({
                   </span>
                 </div>
                 {poolConfig.lastSummary.syncErrors.length > 0 && (
-                  <div className='text-red-600 dark:text-red-400'>
+                  <div className='text-red-400'>
                     订阅同步失败：{poolConfig.lastSummary.syncErrors.join('；')}
                   </div>
                 )}
@@ -2071,9 +2110,9 @@ const VideoSourceConfig = ({
               </div>
             )}
 
-            <div className='border border-gray-200 dark:border-gray-700 rounded-lg max-h-80 overflow-y-auto overflow-x-auto relative'>
-              <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
-                <thead className='bg-gray-50 dark:bg-gray-900 sticky top-0 z-10'>
+            <div className='border border-[var(--border-subtle)] rounded-lg max-h-80 overflow-y-auto overflow-x-auto relative'>
+              <table className='min-w-full divide-y divide-[var(--border-subtle)]'>
+                <thead className='bg-[var(--bg-elevated)] sticky top-0 z-10'>
                   <tr>
                     {[
                       '名称',
@@ -2086,7 +2125,7 @@ const VideoSourceConfig = ({
                     ].map((label) => (
                       <th
                         key={label}
-                        className={`px-4 py-2 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${
+                        className={`px-4 py-2 text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider ${
                           label === '操作' ? 'text-right' : 'text-left'
                         }`}
                       >
@@ -2095,12 +2134,12 @@ const VideoSourceConfig = ({
                     ))}
                   </tr>
                 </thead>
-                <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
+                <tbody className='divide-y divide-[var(--border-subtle)]'>
                   {poolCandidates.length === 0 && (
                     <tr>
                       <td
                         colSpan={7}
-                        className='px-4 py-6 text-center text-xs text-gray-500 dark:text-gray-400'
+                        className='px-4 py-6 text-center text-xs text-[var(--ink-secondary)]'
                       >
                         候选池为空，点「立即同步并换优」拉取订阅
                       </td>
@@ -2109,12 +2148,12 @@ const VideoSourceConfig = ({
                   {poolCandidates.map((candidate) => (
                     <tr key={candidate.key}>
                       <td
-                        className='px-4 py-2 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-48 truncate'
+                        className='px-4 py-2 whitespace-nowrap text-sm text-[var(--ink-primary)] max-w-48 truncate'
                         title={candidate.api}
                       >
                         {candidate.name}
                       </td>
-                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-600 dark:text-gray-400'>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-[var(--ink-secondary)]'>
                         {candidate.origin === 'demoted'
                           ? '换下的正式源'
                           : candidate.origin}
@@ -2123,10 +2162,10 @@ const VideoSourceConfig = ({
                         <span
                           className={`px-2 py-1 rounded-full ${
                             candidate.lastHeartbeatStatus === 'valid'
-                              ? 'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
+                              ? 'bg-emerald-500/15 text-emerald-300'
                               : candidate.lastHeartbeatStatus === 'invalid'
-                                ? 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
-                                : 'bg-gray-100 dark:bg-gray-900/20 text-gray-600 dark:text-gray-400'
+                                ? 'bg-red-500/15 text-red-300'
+                                : 'bg-white/[0.08] text-[var(--ink-secondary)]'
                           }`}
                           title={candidate.lastHeartbeatMessage}
                         >
@@ -2137,25 +2176,25 @@ const VideoSourceConfig = ({
                               : '未检测'}
                         </span>
                       </td>
-                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300'>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-[var(--ink-primary)]'>
                         {candidate.lastHeartbeatSpeedMbps !== undefined
                           ? `${candidate.lastHeartbeatSpeedMbps} Mbps`
                           : '-'}
                         {candidate.lastPeakSpeedMbps !== undefined && (
                           <span
-                            className='ml-1 text-amber-600 dark:text-amber-400'
+                            className='ml-1 text-amber-400'
                             title={`高峰时段测速${candidate.lastPeakAt ? `（${new Date(candidate.lastPeakAt).toLocaleString()}）` : ''}`}
                           >
                             高峰 {candidate.lastPeakSpeedMbps} Mbps
                           </span>
                         )}
                       </td>
-                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300'>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-[var(--ink-primary)]'>
                         {candidate.lastHeartbeatLatencyMs !== undefined
                           ? `${candidate.lastHeartbeatLatencyMs} ms`
                           : '-'}
                       </td>
-                      <td className='px-4 py-2 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300'>
+                      <td className='px-4 py-2 whitespace-nowrap text-xs text-[var(--ink-primary)]'>
                         {candidate.consecutiveValid || 0}
                       </td>
                       <td className='px-4 py-2 whitespace-nowrap text-right text-xs space-x-2'>
@@ -2197,7 +2236,7 @@ const VideoSourceConfig = ({
 
       {/* 添加视频源表单 */}
       <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4'>
-        <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
+        <h4 className='text-sm font-medium text-[var(--ink-primary)]'>
           视频源列表
         </h4>
         <div className='flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-2'>
@@ -2205,7 +2244,7 @@ const VideoSourceConfig = ({
           {selectedSources.size > 0 && (
             <>
               <div className='flex flex-wrap items-center gap-3 order-2 sm:order-1'>
-                <span className='text-sm text-gray-600 dark:text-gray-400'>
+                <span className='text-sm text-[var(--ink-secondary)]'>
                   <span className='sm:hidden'>已选 {selectedSources.size}</span>
                   <span className='hidden sm:inline'>
                     已选择 {selectedSources.size} 个视频源
@@ -2255,7 +2294,7 @@ const VideoSourceConfig = ({
                   disabled={isLoading('batchSource_mark_adult')}
                   className={`px-3 py-1 text-sm rounded-lg transition-colors flex items-center space-x-1 ${
                     isLoading('batchSource_mark_adult')
-                      ? 'bg-gray-400 cursor-not-allowed'
+                      ? 'bg-white/[0.1] text-[var(--ink-secondary)] opacity-50 cursor-not-allowed'
                       : 'bg-linear-to-r from-red-500 to-pink-500 hover:from-red-600 hover:to-pink-600 text-white'
                   }`}
                   title='将选中的视频源标记为成人资源'
@@ -2280,7 +2319,7 @@ const VideoSourceConfig = ({
                     : '取消标记'}
                 </button>
               </div>
-              <div className='hidden sm:block w-px h-6 bg-gray-300 dark:bg-gray-600 order-2'></div>
+              <div className='hidden sm:block w-px h-6 bg-[var(--border-subtle)] order-2'></div>
             </>
           )}
           <div className='flex items-center gap-2 order-1 sm:order-2'>
@@ -2369,7 +2408,7 @@ const VideoSourceConfig = ({
       </div>
 
       {showAddForm && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
+        <div className='p-4 bg-[var(--bg-elevated)] rounded-lg border border-[var(--border-subtle)] space-y-4'>
           <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
             <input
               type='text'
@@ -2386,7 +2425,7 @@ const VideoSourceConfig = ({
                     prev.is_adult,
                 }));
               }}
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
             />
             <input
               type='text'
@@ -2395,7 +2434,7 @@ const VideoSourceConfig = ({
               onChange={(e) =>
                 setNewSource((prev) => ({ ...prev, key: e.target.value }))
               }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
             />
             <input
               type='text'
@@ -2404,7 +2443,7 @@ const VideoSourceConfig = ({
               onChange={(e) =>
                 setNewSource((prev) => ({ ...prev, api: e.target.value }))
               }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
             />
             <input
               type='text'
@@ -2413,36 +2452,43 @@ const VideoSourceConfig = ({
               onChange={(e) =>
                 setNewSource((prev) => ({ ...prev, detail: e.target.value }))
               }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
             />
           </div>
 
           {/* 成人资源标记 */}
-          <div className='flex items-center justify-between p-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700'>
+          <div className='flex items-center justify-between p-3 bg-[var(--bg-canvas)] rounded-lg border border-[var(--border-subtle)]'>
             <div className='flex items-center space-x-2'>
-              <span className='text-sm font-medium text-gray-700 dark:text-gray-300'>
+              <span className='text-sm font-medium text-[var(--ink-primary)]'>
                 标记为成人资源
               </span>
               {newSource.is_adult && (
-                <span className='px-2 py-0.5 text-xs font-medium rounded-full bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300'>
-                  🔞 成人
+                <span className='px-2 py-0.5 text-xs font-medium rounded-full bg-red-500/15 text-red-300'>
+                  成人
                 </span>
               )}
             </div>
             <button
               type='button'
+              role='switch'
+              aria-checked={Boolean(newSource.is_adult)}
+              aria-label='标记为成人资源'
               onClick={() =>
                 setNewSource((prev) => ({ ...prev, is_adult: !prev.is_adult }))
               }
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
                 newSource.is_adult
                   ? 'bg-linear-to-r from-red-500 to-pink-500'
-                  : 'bg-gray-300 dark:bg-gray-600'
+                  : buttonStyles.toggleOff
               }`}
             >
               <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  newSource.is_adult ? 'translate-x-6' : 'translate-x-1'
+                className={`inline-block h-4 w-4 transform rounded-full ${
+                  buttonStyles.toggleThumb
+                } transition-transform ${
+                  newSource.is_adult
+                    ? buttonStyles.toggleThumbOn
+                    : buttonStyles.toggleThumbOff
                 }`}
               />
             </button>
@@ -2474,7 +2520,7 @@ const VideoSourceConfig = ({
 
       {/* 视频源表格 */}
       <div
-        className='border border-gray-200 dark:border-gray-700 rounded-lg max-h-112 overflow-y-auto overflow-x-auto relative'
+        className='border border-[var(--border-subtle)] rounded-lg max-h-112 overflow-y-auto overflow-x-auto relative'
         data-table='source-list'
       >
         <DndContext
@@ -2484,8 +2530,8 @@ const VideoSourceConfig = ({
           autoScroll={false}
           modifiers={[restrictToVerticalAxis, restrictToParentElement]}
         >
-          <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
-            <thead className='bg-gray-50 dark:bg-gray-900 sticky top-0 z-10'>
+          <table className='min-w-full divide-y divide-[var(--border-subtle)]'>
+            <thead className='bg-[var(--bg-elevated)] sticky top-0 z-10'>
               <tr>
                 <th className='w-8' />
                 <th className='w-12 px-2 py-3 text-center'>
@@ -2493,43 +2539,43 @@ const VideoSourceConfig = ({
                     type='checkbox'
                     checked={selectAll}
                     onChange={(e) => handleSelectAll(e.target.checked)}
-                    className='w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600'
+                    className='w-4 h-4 accent-[var(--accent)] bg-[var(--bg-canvas)] border-[var(--border-strong)] rounded'
                   />
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   名称
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   Key
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   API 地址
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   Detail 地址
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   状态
                 </th>
-                <th className='px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-center text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   成人资源
                 </th>
                 <th
-                  className='px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-center text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                   title='关闭后该源将跳过 m3u8 广告过滤代理，直连上游'
                 >
                   广告过滤
                 </th>
                 <th
-                  className='px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
+                  className='px-6 py-3 text-center text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'
                   title='锁定后，候选源池换优时永不换下该源'
                 >
                   锁定
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   有效性
                 </th>
-                <th className='px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-right text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   操作
                 </th>
               </tr>
@@ -2538,7 +2584,7 @@ const VideoSourceConfig = ({
               items={sources.map((s) => s.key)}
               strategy={verticalListSortingStrategy}
             >
-              <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
+              <tbody className='divide-y divide-[var(--border-subtle)]'>
                 {sources.map((source) => (
                   <DraggableRow key={source.key} source={source} />
                 ))}
@@ -2569,17 +2615,43 @@ const VideoSourceConfig = ({
       {showValidationModal &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm flex items-center justify-center z-50 p-4'
             onClick={() => setShowValidationModal(false)}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-md mx-4'
+              role='dialog'
+              aria-modal='true'
+              aria-label='视频源有效性检测'
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] p-6 w-full max-w-md'
               onClick={(e) => e.stopPropagation()}
             >
-              <h3 className='text-lg font-medium text-gray-900 dark:text-gray-100 mb-4'>
-                视频源有效性检测
-              </h3>
-              <p className='text-sm text-gray-600 dark:text-gray-400 mb-4'>
+              <div className='flex items-center justify-between mb-4'>
+                <h3 className='text-lg font-semibold text-[var(--ink-primary)]'>
+                  视频源有效性检测
+                </h3>
+                <button
+                  type='button'
+                  aria-label='关闭'
+                  onClick={() => setShowValidationModal(false)}
+                  className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
+                >
+                  <svg
+                    className='w-5 h-5'
+                    fill='none'
+                    stroke='currentColor'
+                    viewBox='0 0 24 24'
+                    aria-hidden='true'
+                  >
+                    <path
+                      strokeLinecap='round'
+                      strokeLinejoin='round'
+                      strokeWidth={2}
+                      d='M6 18L18 6M6 6l12 12'
+                    />
+                  </svg>
+                </button>
+              </div>
+              <p className='text-sm text-[var(--ink-secondary)] mb-4'>
                 请输入检测用的搜索关键词
               </p>
               <div className='space-y-4'>
@@ -2588,19 +2660,21 @@ const VideoSourceConfig = ({
                   placeholder='请输入搜索关键词'
                   value={searchKeyword}
                   onChange={(e) => setSearchKeyword(e.target.value)}
-                  className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                  className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
                   onKeyPress={(e) =>
                     e.key === 'Enter' && handleValidateSources()
                   }
                 />
                 <div className='flex justify-end space-x-3'>
                   <button
+                    type='button'
                     onClick={() => setShowValidationModal(false)}
-                    className='px-4 py-2 text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 transition-colors'
+                    className={`px-4 py-2 ${buttonStyles.secondary}`}
                   >
                     取消
                   </button>
                   <button
+                    type='button'
                     onClick={handleValidateSources}
                     disabled={!searchKeyword.trim()}
                     className={`px-4 py-2 ${
@@ -2650,27 +2724,33 @@ const VideoSourceConfig = ({
       {confirmModal.isOpen &&
         createPortal(
           <div
-            className='fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4'
+            className='fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4'
             onClick={confirmModal.onCancel}
           >
             <div
-              className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full'
+              role='dialog'
+              aria-modal='true'
+              aria-label={confirmModal.title || '确认操作'}
+              className='bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.6)] max-w-md w-full'
               onClick={(e) => e.stopPropagation()}
             >
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-4'>
-                  <h3 className='text-lg font-semibold text-gray-900 dark:text-gray-100'>
+                  <h3 className='text-lg font-semibold text-[var(--ink-primary)]'>
                     {confirmModal.title}
                   </h3>
                   <button
+                    type='button'
+                    aria-label='关闭'
                     onClick={confirmModal.onCancel}
-                    className='text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors'
+                    className='rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)] transition-colors'
                   >
                     <svg
                       className='w-5 h-5'
                       fill='none'
                       stroke='currentColor'
                       viewBox='0 0 24 24'
+                      aria-hidden='true'
                     >
                       <path
                         strokeLinecap='round'
@@ -2683,7 +2763,7 @@ const VideoSourceConfig = ({
                 </div>
 
                 <div className='mb-6'>
-                  <p className='text-sm text-gray-600 dark:text-gray-400 whitespace-pre-line'>
+                  <p className='text-sm text-[var(--ink-secondary)] whitespace-pre-line'>
                     {confirmModal.message}
                   </p>
                 </div>
@@ -2691,12 +2771,14 @@ const VideoSourceConfig = ({
                 {/* 操作按钮 */}
                 <div className='flex justify-end space-x-3'>
                   <button
+                    type='button'
                     onClick={confirmModal.onCancel}
                     className={`px-4 py-2 text-sm font-medium ${buttonStyles.secondary}`}
                   >
                     取消
                   </button>
                   <button
+                    type='button'
                     onClick={confirmModal.onConfirm}
                     disabled={
                       isLoading('batchSource_batch_enable') ||

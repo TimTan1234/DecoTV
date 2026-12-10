@@ -221,7 +221,7 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
                 type='button'
                 onClick={() => handleCategoryClick(category.key)}
                 aria-expanded={isOpen}
-                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                   isFiltered
                     ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
                     : isOpen
@@ -262,14 +262,20 @@ const SearchResultFilter: React.FC<SearchResultFilterProps> = ({
               }
               onChange({ ...mergedValues, yearOrder: next });
             }}
-            className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
               mergedValues.yearOrder !== 'none'
                 ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
                 : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
             }`}
-            aria-label={`按年份${mergedValues.yearOrder === 'none' ? '排序' : mergedValues.yearOrder === 'desc' ? '降序' : '升序'}排序`}
+            aria-label={
+              mergedValues.yearOrder === 'none'
+                ? '按年份排序'
+                : mergedValues.yearOrder === 'desc'
+                  ? '按年份降序'
+                  : '按年份升序'
+            }
           >
-            <span>年份</span>
+            <span>年份排序</span>
             {mergedValues.yearOrder === 'none' ? (
               <ArrowUpDown className='h-3.5 w-3.5' aria-hidden='true' />
             ) : mergedValues.yearOrder === 'desc' ? (

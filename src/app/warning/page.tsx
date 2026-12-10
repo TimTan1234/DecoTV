@@ -7,7 +7,7 @@ export const metadata: Metadata = {
 
 export default function WarningPage() {
   return (
-    <div className='min-h-screen flex items-center justify-center p-4'>
+    <main className='bg-ambient min-h-dvh flex flex-col items-center justify-center px-4 py-6'>
       <div className='w-full max-w-2xl rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-8 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl'>
         {/* 警告图标 */}
         <div className='flex justify-center mb-5'>
@@ -87,10 +87,10 @@ export default function WarningPage() {
         </div>
 
         {/* 底部说明 */}
-        <div className='mt-6 sm:mt-8 border-t border-[var(--border-subtle)] pt-4 sm:pt-5 text-center text-xs sm:text-sm text-[var(--ink-muted)]'>
+        <div className='mt-6 sm:mt-8 border-t border-[var(--border-subtle)] pt-4 sm:pt-5 text-center text-xs sm:text-sm text-[var(--ink-secondary)]'>
           <p>为确保系统安全性和合规性，请及时完成安全配置</p>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

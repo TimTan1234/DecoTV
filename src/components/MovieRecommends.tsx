@@ -2,7 +2,7 @@
 
 import { ChevronLeft, ChevronRight, Film } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 
 import ExternalImage from '@/components/ExternalImage';
 
@@ -114,7 +114,8 @@ export const MovieRecommends = memo(function MovieRecommends({
   const router = useRouter();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(true);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const displayItems = recommends.slice(0, maxDisplay);
 
   // 检查滚动状态
   const checkScrollState = useCallback(() => {
@@ -123,9 +124,15 @@ export const MovieRecommends = memo(function MovieRecommends({
 
     setCanScrollLeft(container.scrollLeft > 0);
     setCanScrollRight(
-      container.scrollLeft < container.scrollWidth - container.clientWidth - 10,
+      container.scrollWidth > container.clientWidth &&
+        container.scrollLeft <
+          container.scrollWidth - container.clientWidth - 10,
     );
   }, []);
+
+  useEffect(() => {
+    checkScrollState();
+  }, [checkScrollState, displayItems.length, loading]);
 
   // 滚动处理
   const handleScroll = useCallback(
@@ -160,8 +167,6 @@ export const MovieRecommends = memo(function MovieRecommends({
   if (!loading && recommends.length === 0) {
     return null;
   }
-
-  const displayItems = recommends.slice(0, maxDisplay);
 
   return (
     <section className='relative rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md'>

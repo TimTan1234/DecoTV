@@ -124,10 +124,10 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
         </div>
       )}
 
-      {/* 右上角：毛玻璃评分角标 */}
+      {/* 右上角：评分角标 */}
       {config.showRating && rate && (
         <div
-          className='absolute top-2 right-2 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)] backdrop-blur-md'
+          className='absolute top-2 right-2 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/75 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)]'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
@@ -140,10 +140,10 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
         </div>
       )}
 
-      {/* 左下角：毛玻璃集数或年份角标 */}
+      {/* 左下角：集数或年份角标 */}
       {bottomLeftLabel && (
         <div
-          className='absolute bottom-2 left-2 rounded-full border border-white/15 bg-black/55 px-2 py-0.5 text-[10px] font-medium tabular-nums text-[var(--ink-primary)] backdrop-blur-md'
+          className='absolute bottom-2 left-2 rounded-full border border-white/15 bg-black/75 px-2 py-0.5 text-[10px] font-medium tabular-nums text-[var(--ink-primary)]'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
@@ -151,11 +151,11 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
         </div>
       )}
 
-      {/* 右下角：收藏 / 删除操作按钮（桌面悬停可见） */}
+      {/* 右下角：收藏 / 删除操作按钮（桌面悬停或聚焦可见） */}
       {(config.showHeart || config.showCheckCircle) && (
         <div
           data-button='true'
-          className='absolute bottom-2 right-2 flex gap-1.5 opacity-0 translate-y-1 transition-all duration-200 ease-out sm:group-hover:opacity-100 sm:group-hover:translate-y-0'
+          className='absolute bottom-2 right-2 flex gap-1.5 opacity-0 translate-y-1 transition-all duration-200 ease-out sm:group-hover:opacity-100 sm:group-hover:translate-y-0 focus-within:opacity-100 focus-within:translate-y-0'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
@@ -164,7 +164,7 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
               type='button'
               onClick={onDeleteRecord}
               aria-label='删除记录'
-              className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/90 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-red-400'
+              className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white/90 transition-colors hover:bg-black/90 hover:text-red-400 focus-visible:opacity-100'
               style={NO_SELECT_STYLE}
               onContextMenu={preventContextMenu}
             >
@@ -176,7 +176,7 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
               type='button'
               onClick={onToggleFavorite}
               aria-label={favorited ? '取消收藏' : '加入收藏'}
-              className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white/90 backdrop-blur-md transition-colors hover:bg-black/80'
+              className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white/90 transition-colors hover:bg-black/90 focus-visible:opacity-100'
               style={NO_SELECT_STYLE}
               onContextMenu={preventContextMenu}
             >
@@ -202,12 +202,12 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
           rel='noopener noreferrer'
           onClick={(e) => e.stopPropagation()}
           aria-label='查看详情页'
-          className='absolute top-2 left-2 opacity-0 transition-opacity duration-200 ease-out sm:group-hover:opacity-100'
+          className='absolute top-2 left-2 opacity-0 transition-opacity duration-200 ease-out sm:group-hover:opacity-100 focus-visible:opacity-100'
           style={NO_SELECT_STYLE}
           onContextMenu={preventContextMenu}
         >
           <span
-            className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/60 text-[var(--ink-primary)] backdrop-blur-md transition-colors hover:bg-black/80'
+            className='flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/75 text-[var(--ink-primary)] transition-colors hover:bg-black/90'
             style={NO_SELECT_STYLE}
             onContextMenu={preventContextMenu}
           >
@@ -225,7 +225,7 @@ export const VideoCardPoster: React.FC<VideoCardPosterProps> = ({
         >
           <div
             title={sourceSummary.title}
-            className='flex h-6 min-w-6 items-center justify-center rounded-full border border-white/15 bg-black/65 px-1.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)] backdrop-blur-md'
+            className='flex h-6 min-w-6 items-center justify-center rounded-full border border-white/15 bg-black/75 px-1.5 text-[11px] font-semibold tabular-nums text-[var(--ink-primary)]'
             style={NO_SELECT_STYLE}
           >
             {sourceSummary.count}

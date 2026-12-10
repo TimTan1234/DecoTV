@@ -462,7 +462,7 @@ export default function SkipConfigPanel({
     >
       <div className='flex max-h-[75dvh] flex-col'>
         {/* 总开关 */}
-        <div className='border-b border-[var(--border-subtle)] bg-white/[0.05]/[0.03] px-5 py-3.5'>
+        <div className='border-b border-[var(--border-subtle)] bg-white/[0.04] px-5 py-3.5'>
           <div className='flex items-center justify-between gap-3'>
             <div className='flex items-center gap-2.5'>
               <Settings
@@ -481,7 +481,7 @@ export default function SkipConfigPanel({
                 setTempConfig((prev) => ({ ...prev, enable: !prev.enable }))
               }
               className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                tempConfig.enable ? 'bg-[var(--action)]' : 'bg-white/[0.05]/15'
+                tempConfig.enable ? 'bg-[var(--action)]' : 'bg-white/15'
               }`}
             >
               <span
@@ -498,7 +498,7 @@ export default function SkipConfigPanel({
         {/* 内容区 */}
         <div className='flex-1 overflow-y-auto p-5'>
           {/* 预设组 */}
-          <div className='mb-6 rounded-xl border border-[var(--border-subtle)] bg-white/[0.05]/[0.03] p-4'>
+          <div className='mb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4'>
             <input
               ref={importInputRef}
               type='file'
@@ -522,17 +522,18 @@ export default function SkipConfigPanel({
             </div>
 
             {recommendedPreset && (
-              <div className='mb-3 px-3 py-2 rounded-lg bg-white/[0.05]/[0.05] border border-[var(--border-subtle)] flex flex-wrap items-center gap-2 text-xs'>
+              <div className='mb-3 px-3 py-2 rounded-lg bg-white/[0.04] border border-[var(--border-subtle)] flex flex-wrap items-center gap-2 text-xs'>
                 <span className='text-[var(--ink-secondary)]'>
                   为当前影片类型「{videoKind}」推荐：
                   <strong>{recommendedPreset.name}</strong>
                 </span>
                 <button
+                  type='button'
                   onClick={() => {
                     setSelectedPresetId(recommendedPreset.id);
                     void applyPreset(recommendedPreset);
                   }}
-                  className='px-2.5 py-1 rounded-md btn-action transition-colors'
+                  className='shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md btn-action transition-colors'
                 >
                   一键套用推荐
                 </button>
@@ -543,7 +544,7 @@ export default function SkipConfigPanel({
               <select
                 value={selectedPresetId}
                 onChange={(e) => setSelectedPresetId(e.target.value)}
-                className='flex-1 px-3 py-2.5 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                className='min-w-0 flex-1 px-3 py-2.5 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
               >
                 <option value=''>选择一个预设组</option>
                 {presets.map((preset) => (
@@ -555,11 +556,12 @@ export default function SkipConfigPanel({
                 ))}
               </select>
               <button
+                type='button'
                 onClick={() =>
                   selectedPreset && void applyPreset(selectedPreset)
                 }
                 disabled={!selectedPreset}
-                className='px-4 py-2.5 rounded-lg btn-action disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-sm font-medium'
+                className='shrink-0 whitespace-nowrap px-4 py-2.5 rounded-lg btn-action disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-sm font-medium'
               >
                 套用到当前
               </button>
@@ -573,12 +575,13 @@ export default function SkipConfigPanel({
                 <div className='flex flex-wrap gap-2'>
                   {presets.slice(0, 4).map((preset) => (
                     <button
+                      type='button'
                       key={`quick_${preset.id}`}
                       onClick={() => {
                         setSelectedPresetId(preset.id);
                         void applyPreset(preset);
                       }}
-                      className='px-3 py-1.5 rounded-full border border-[var(--border-subtle)] bg-white/[0.05]/[0.04] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] transition-colors text-xs'
+                      className='px-3 py-1.5 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] transition-colors text-xs'
                     >
                       {preset.pinned ? '置顶 · ' : ''}
                       {preset.name} · {formatTime(preset.intro_time)} / -
@@ -589,14 +592,14 @@ export default function SkipConfigPanel({
               </div>
             )}
 
-            <div className='flex flex-col md:flex-row gap-3 mb-3'>
+            <div className='flex flex-col md:flex-row md:flex-wrap gap-3 mb-3'>
               <input
                 type='text'
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
                 maxLength={20}
                 placeholder='新建预设名,例如:国产剧通用90s/120s'
-                className='flex-1 px-3 py-2.5 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                className='min-w-0 flex-1 px-3 py-2.5 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] hover:border-[var(--border-strong)]'
               />
               <select
                 value={presetCategory}
@@ -605,7 +608,7 @@ export default function SkipConfigPanel({
                     e.target.value as (typeof PRESET_CATEGORIES)[number],
                   )
                 }
-                className='w-full md:w-32 px-3 py-2.5 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                className='w-full md:w-28 shrink-0 px-3 py-2.5 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
               >
                 {PRESET_CATEGORIES.map((category) => (
                   <option key={category} value={category}>
@@ -614,8 +617,9 @@ export default function SkipConfigPanel({
                 ))}
               </select>
               <button
+                type='button'
                 onClick={handleCreatePreset}
-                className='px-4 py-2.5 rounded-lg btn-action transition-colors text-sm font-medium'
+                className='shrink-0 whitespace-nowrap px-4 py-2.5 rounded-lg btn-action transition-colors text-sm font-medium'
               >
                 以当前配置新建
               </button>
@@ -623,36 +627,41 @@ export default function SkipConfigPanel({
 
             <div className='flex flex-wrap items-center gap-2'>
               <button
+                type='button'
                 onClick={handleUpdateSelectedPreset}
                 disabled={!selectedPreset}
-                className='px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-white/[0.05]/[0.04] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
+                className='px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
               >
                 用当前配置覆盖已选预设
               </button>
               <button
+                type='button'
                 onClick={handleDeleteSelectedPreset}
                 disabled={!selectedPreset}
-                className='px-3 py-2 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
+                className='px-3 py-2 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
               >
                 删除已选预设
               </button>
               <button
+                type='button'
                 onClick={handleTogglePinSelectedPreset}
                 disabled={!selectedPreset}
-                className='px-3 py-2 rounded-lg border border-amber-300 text-amber-300 hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
+                className='px-3 py-2 rounded-lg border border-amber-400/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
               >
                 {selectedPreset?.pinned ? '取消置顶' : '置顶已选预设'}
               </button>
               <button
+                type='button'
                 onClick={handleExportPresets}
                 disabled={presets.length === 0}
-                className='px-3 py-2 rounded-lg border border-cyan-300 text-cyan-700 hover:bg-cyan-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
+                className='px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-white/[0.08] disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-medium'
               >
                 导出预设
               </button>
               <button
+                type='button'
                 onClick={() => importInputRef.current?.click()}
-                className='px-3 py-2 rounded-lg border border-cyan-300 text-cyan-700 hover:bg-cyan-100 transition-colors text-xs font-medium'
+                className='px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-white/[0.08] transition-colors text-xs font-medium'
               >
                 导入预设
               </button>
@@ -669,7 +678,7 @@ export default function SkipConfigPanel({
             </div>
 
             {isImportDialogOpen && (
-              <div className='mt-3 rounded-lg border border-[var(--border-subtle)] bg-white/[0.05]/90 p-3'>
+              <div className='mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3'>
                 {(() => {
                   const byName = (name: string) => name.trim().toLowerCase();
                   const overwriteCount = pendingImportedPresets.filter((item) =>
@@ -710,21 +719,21 @@ export default function SkipConfigPanel({
                         预览：将覆盖 {overwriteCount} 条，新增 {addCount} 条。
                       </div>
                       {conflictPreviewNames.length > 0 && (
-                        <div className='mb-3 rounded-md border border-amber-200 bg-amber-50/70 p-2 '>
-                          <div className='mb-1 text-xs text-amber-800 '>
+                        <div className='mb-3 rounded-md border border-amber-400/30 bg-amber-500/10 p-2'>
+                          <div className='mb-1 text-xs text-amber-300'>
                             冲突明细预览（前 10 条）：
                           </div>
                           <div className='flex flex-wrap gap-1.5'>
                             {conflictPreviewNames.map((name) => (
                               <span
                                 key={name}
-                                className='rounded-full border border-amber-300 bg-white/[0.05]/80 px-2 py-0.5 text-xs text-amber-900 '
+                                className='rounded-full border border-amber-400/30 bg-white/[0.06] px-2 py-0.5 text-xs text-amber-200'
                               >
                                 {name}
                               </span>
                             ))}
                             {hiddenConflictCount > 0 && (
-                              <span className='rounded-full border border-amber-300 bg-white/[0.05]/80 px-2 py-0.5 text-xs text-amber-900 '>
+                              <span className='rounded-full border border-amber-400/30 bg-white/[0.06] px-2 py-0.5 text-xs text-amber-200'>
                                 还有 {hiddenConflictCount} 条
                               </span>
                             )}
@@ -736,23 +745,26 @@ export default function SkipConfigPanel({
                 })()}
                 <div className='flex flex-wrap gap-2'>
                   <button
+                    type='button'
                     onClick={() => void handleConfirmImport('merge')}
-                    className='px-3 py-2 rounded-lg bg-cyan-600 text-white hover:bg-cyan-700 transition-colors text-xs font-medium'
+                    className='px-3 py-2 rounded-lg btn-action transition-colors text-xs font-medium'
                   >
                     合并导入
                   </button>
                   <button
+                    type='button'
                     onClick={() => void handleConfirmImport('overwrite')}
-                    className='px-3 py-2 rounded-lg bg-amber-600 text-white hover:bg-amber-700 transition-colors text-xs font-medium'
+                    className='px-3 py-2 rounded-lg border border-amber-400/30 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors text-xs font-medium'
                   >
                     覆盖现有
                   </button>
                   <button
+                    type='button'
                     onClick={() => {
                       setPendingImportedPresets([]);
                       setIsImportDialogOpen(false);
                     }}
-                    className='px-3 py-2 rounded-lg border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-white/[0.05] transition-colors text-xs font-medium'
+                    className='px-3 py-2 rounded-lg border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:bg-white/[0.08] transition-colors text-xs font-medium'
                   >
                     取消
                   </button>
@@ -768,43 +780,45 @@ export default function SkipConfigPanel({
             </label>
             <div className='flex gap-3'>
               <button
+                type='button'
                 onClick={() => setMode('seconds')}
-                className={`flex-1 py-3 px-4 rounded-xl font-medium transition-all ${
+                className={`flex-1 py-3 px-4 rounded-xl transition-colors ${
                   mode === 'seconds'
-                    ? 'bg-linear-to-r from-purple-600 to-pink-500 text-white shadow-lg scale-105'
-                    : 'border border-[var(--border-subtle)] bg-white/[0.05]/[0.04] text-[var(--ink-secondary)] hover:bg-white/[0.05]/[0.1]'
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : 'border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-secondary)] font-medium hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
                 }`}
               >
                 <div className='flex items-center justify-center space-x-2'>
                   <Clock className='w-4 h-4' />
                   <span>秒数模式</span>
                 </div>
-                <p className='text-xs mt-1 opacity-80'>例如: 90秒</p>
+                <p className='text-xs mt-1 opacity-75'>例如: 90秒</p>
               </button>
               <button
+                type='button'
                 onClick={() => setMode('timestamp')}
-                className={`flex-1 py-3 px-4 rounded-xl font-medium transition-all ${
+                className={`flex-1 py-3 px-4 rounded-xl transition-colors ${
                   mode === 'timestamp'
-                    ? 'bg-linear-to-r from-purple-600 to-pink-500 text-white shadow-lg scale-105'
-                    : 'border border-[var(--border-subtle)] bg-white/[0.05]/[0.04] text-[var(--ink-secondary)] hover:bg-white/[0.05]/[0.1]'
+                    ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
+                    : 'border border-[var(--border-subtle)] bg-white/[0.04] text-[var(--ink-secondary)] font-medium hover:border-[var(--border-strong)] hover:bg-white/[0.08] hover:text-[var(--ink-primary)]'
                 }`}
               >
                 <div className='flex items-center justify-center space-x-2'>
                   <FastForward className='w-4 h-4' />
                   <span>时间戳模式</span>
                 </div>
-                <p className='text-xs mt-1 opacity-80'>例如: 1:30</p>
+                <p className='text-xs mt-1 opacity-75'>例如: 1:30</p>
               </button>
             </div>
           </div>
 
           {/* 片头设置 */}
-          <div className='mb-6 rounded-xl border-2 border-blue-200 bg-linear-to-br from-blue-50 to-cyan-50 p-5 '>
-            <div className='flex items-center justify-between mb-4'>
-              <h3 className='text-lg font-semibold text-[var(--ink-primary)] flex items-center space-x-2'>
-                <div className='bg-blue-500 text-white p-2 rounded-lg'>
+          <div className='mb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5'>
+            <div className='flex items-center justify-between gap-3 mb-4'>
+              <h3 className='text-base sm:text-lg font-semibold text-[var(--ink-primary)] flex items-center space-x-2.5'>
+                <div className='border border-[var(--border-subtle)] bg-white/[0.06] text-[var(--ink-primary)] p-2 rounded-lg'>
                   <svg
-                    className='w-5 h-5'
+                    className='w-4 h-4'
                     fill='none'
                     stroke='currentColor'
                     viewBox='0 0 24 24'
@@ -820,8 +834,9 @@ export default function SkipConfigPanel({
                 <span>片头设置</span>
               </h3>
               <button
+                type='button'
                 onClick={handleSetIntroFromCurrentTime}
-                className='text-sm bg-blue-500 hover:bg-blue-600 text-white px-3 py-1.5 rounded-lg transition-colors flex items-center space-x-1'
+                className='shrink-0 whitespace-nowrap text-xs sm:text-sm border border-[var(--border-subtle)] bg-white/[0.06] hover:border-[var(--border-strong)] hover:bg-white/[0.12] text-[var(--ink-primary)] px-3 py-1.5 rounded-lg transition-colors flex items-center space-x-1.5'
               >
                 <Clock className='w-3.5 h-3.5' />
                 <span>使用当前时间</span>
@@ -845,10 +860,10 @@ export default function SkipConfigPanel({
                         intro_time: parseInt(e.target.value) || 0,
                       }))
                     }
-                    className='flex-1 px-4 py-3 border-2 border-blue-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent text-lg font-mono'
+                    className='flex-1 px-4 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums'
                     placeholder='例如: 90'
                   />
-                  <div className='min-w-20 font-medium text-[var(--ink-secondary)]'>
+                  <div className='min-w-20 font-medium tabular-nums text-[var(--ink-secondary)]'>
                     = {formatTime(tempConfig.intro_time)}
                   </div>
                 </div>
@@ -879,7 +894,7 @@ export default function SkipConfigPanel({
                         intro_time: hours * 3600 + minutes * 60 + seconds,
                       }));
                     }}
-                    className='w-20 px-3 py-3 border-2 border-blue-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent text-lg font-mono text-center'
+                    className='w-20 px-3 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums text-center'
                     placeholder='时'
                   />
                   <span className='text-xl font-bold text-[var(--ink-secondary)]'>
@@ -899,7 +914,7 @@ export default function SkipConfigPanel({
                         intro_time: hours * 3600 + minutes * 60 + seconds,
                       }));
                     }}
-                    className='w-20 px-3 py-3 border-2 border-blue-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent text-lg font-mono text-center'
+                    className='w-20 px-3 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums text-center'
                     placeholder='分'
                   />
                   <span className='text-xl font-bold text-[var(--ink-secondary)]'>
@@ -921,7 +936,7 @@ export default function SkipConfigPanel({
                         intro_time: hours * 3600 + minutes * 60 + seconds,
                       }));
                     }}
-                    className='w-20 px-3 py-3 border-2 border-blue-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-blue-500 focus:border-transparent text-lg font-mono text-center'
+                    className='w-20 px-3 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums text-center'
                     placeholder='秒'
                   />
                 </div>
@@ -933,12 +948,12 @@ export default function SkipConfigPanel({
           </div>
 
           {/* 片尾设置 */}
-          <div className='mb-6 rounded-xl border-2 border-orange-200 bg-linear-to-br from-orange-50 to-red-50 p-5 '>
-            <div className='flex items-center justify-between mb-4'>
-              <h3 className='text-lg font-semibold text-[var(--ink-primary)] flex items-center space-x-2'>
-                <div className='bg-orange-500 text-white p-2 rounded-lg'>
+          <div className='mb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5'>
+            <div className='flex items-center justify-between gap-3 mb-4'>
+              <h3 className='text-base sm:text-lg font-semibold text-[var(--ink-primary)] flex items-center space-x-2.5'>
+                <div className='border border-[var(--border-subtle)] bg-white/[0.06] text-[var(--ink-primary)] p-2 rounded-lg'>
                   <svg
-                    className='w-5 h-5'
+                    className='w-4 h-4'
                     fill='none'
                     stroke='currentColor'
                     viewBox='0 0 24 24'
@@ -954,8 +969,9 @@ export default function SkipConfigPanel({
                 <span>片尾设置</span>
               </h3>
               <button
+                type='button'
                 onClick={handleSetOutroFromCurrentTime}
-                className='text-sm bg-orange-500 hover:bg-orange-600 text-white px-3 py-1.5 rounded-lg transition-colors flex items-center space-x-1'
+                className='shrink-0 whitespace-nowrap text-xs sm:text-sm border border-[var(--border-subtle)] bg-white/[0.06] hover:border-[var(--border-strong)] hover:bg-white/[0.12] text-[var(--ink-primary)] px-3 py-1.5 rounded-lg transition-colors flex items-center space-x-1.5'
               >
                 <Clock className='w-3.5 h-3.5' />
                 <span>使用当前时间</span>
@@ -979,10 +995,10 @@ export default function SkipConfigPanel({
                         outro_time: -(parseInt(e.target.value) || 0),
                       }))
                     }
-                    className='flex-1 px-4 py-3 border-2 border-orange-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-orange-500 focus:border-transparent text-lg font-mono'
+                    className='flex-1 px-4 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums'
                     placeholder='例如: 180'
                   />
-                  <div className='min-w-20 font-medium text-[var(--ink-secondary)]'>
+                  <div className='min-w-20 font-medium tabular-nums text-[var(--ink-secondary)]'>
                     提前 {formatTime(Math.abs(tempConfig.outro_time))}
                   </div>
                 </div>
@@ -1023,7 +1039,7 @@ export default function SkipConfigPanel({
                         outro_time: newOutroTime - videoDuration,
                       }));
                     }}
-                    className='w-20 px-3 py-3 border-2 border-orange-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-orange-500 focus:border-transparent text-lg font-mono text-center'
+                    className='w-20 px-3 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums text-center'
                     placeholder='时'
                   />
                   <span className='text-xl font-bold text-[var(--ink-secondary)]'>
@@ -1054,7 +1070,7 @@ export default function SkipConfigPanel({
                         outro_time: newOutroTime - videoDuration,
                       }));
                     }}
-                    className='w-20 px-3 py-3 border-2 border-orange-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-orange-500 focus:border-transparent text-lg font-mono text-center'
+                    className='w-20 px-3 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums text-center'
                     placeholder='分'
                   />
                   <span className='text-xl font-bold text-[var(--ink-secondary)]'>
@@ -1084,7 +1100,7 @@ export default function SkipConfigPanel({
                         outro_time: newOutroTime - videoDuration,
                       }));
                     }}
-                    className='w-20 px-3 py-3 border-2 border-orange-300 rounded-xl bg-white/[0.05]/[0.05] text-[var(--ink-primary)] focus:ring-2 focus:ring-orange-500 focus:border-transparent text-lg font-mono text-center'
+                    className='w-20 px-3 py-3 border border-[var(--border-subtle)] rounded-xl bg-white/[0.05] text-[var(--ink-primary)] hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] focus:outline-none text-lg font-mono tabular-nums text-center'
                     placeholder='秒'
                   />
                 </div>
@@ -1101,10 +1117,10 @@ export default function SkipConfigPanel({
 
           {/* 预览信息 */}
           {tempConfig.enable && (
-            <div className='rounded-xl border-2 border-green-200 bg-linear-to-r from-green-50 to-emerald-50 p-4 '>
+            <div className='rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4'>
               <h4 className='font-semibold text-[var(--ink-primary)] mb-3 flex items-center space-x-2'>
                 <svg
-                  className='w-5 h-5 text-green-600'
+                  className='w-5 h-5 text-[var(--ink-primary)]'
                   fill='none'
                   stroke='currentColor'
                   viewBox='0 0 24 24'
@@ -1130,7 +1146,7 @@ export default function SkipConfigPanel({
                 )}
                 {tempConfig.outro_time < 0 && (
                   <p className='flex items-center space-x-2'>
-                    <span className='text-orange-600 '>片尾:</span>
+                    <span className='text-[var(--ink-primary)]'>片尾:</span>
                     <span>
                       播放到{' '}
                       <strong>
@@ -1153,11 +1169,11 @@ export default function SkipConfigPanel({
         </div>
 
         {/* 底部按钮 - 固定在底部 */}
-        <div className='flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-white/[0.05]/[0.03] px-5 py-3.5'>
+        <div className='flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-white/[0.04] px-5 py-3.5'>
           <button
             type='button'
             onClick={handleReset}
-            className='rounded-full border border-[var(--border-subtle)] bg-white/[0.05]/[0.04] px-4 py-2 text-xs sm:text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+            className='rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-4 py-2 text-xs sm:text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
           >
             重置设置
           </button>
@@ -1165,7 +1181,7 @@ export default function SkipConfigPanel({
             <button
               type='button'
               onClick={onClose}
-              className='rounded-full border border-[var(--border-subtle)] bg-white/[0.05]/[0.05] px-4 py-2 text-xs sm:text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+              className='rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-4 py-2 text-xs sm:text-sm font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
             >
               取消
             </button>

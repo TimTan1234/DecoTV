@@ -279,9 +279,7 @@ const SiteConfigComponent = ({
 
   if (!config) {
     return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
+      <div className='text-center text-[var(--ink-secondary)]'>加载中...</div>
     );
   }
 
@@ -289,7 +287,7 @@ const SiteConfigComponent = ({
     <div className='space-y-6'>
       {/* 站点名称 */}
       <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+        <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
           站点名称
         </label>
         <input
@@ -298,13 +296,13 @@ const SiteConfigComponent = ({
           onChange={(e) =>
             setSiteSettings((prev) => ({ ...prev, SiteName: e.target.value }))
           }
-          className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+          className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
         />
       </div>
 
       {/* 站点公告 */}
       <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+        <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
           站点公告
         </label>
         <textarea
@@ -316,14 +314,14 @@ const SiteConfigComponent = ({
             }))
           }
           rows={3}
-          className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+          className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
         />
       </div>
 
       {/* 豆瓣数据源设置 */}
       <div className='space-y-3'>
         <div>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
             豆瓣数据代理
           </label>
           <div className='relative' data-dropdown='douban-datasource'>
@@ -331,7 +329,7 @@ const SiteConfigComponent = ({
             <button
               type='button'
               onClick={() => setIsDoubanDropdownOpen(!isDoubanDropdownOpen)}
-              className='w-full px-3 py-2.5 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-sm hover:border-gray-400 dark:hover:border-gray-500 text-left'
+              className='w-full px-3 py-2.5 pr-10 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm transition-colors bg-[var(--bg-canvas)] text-[var(--ink-primary)] text-left'
             >
               {
                 doubanDataSourceOptions.find(
@@ -343,7 +341,7 @@ const SiteConfigComponent = ({
             {/* 下拉箭头 */}
             <div className='absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none'>
               <ChevronDown
-                className={`w-4 h-4 text-gray-400 dark:text-gray-500 transition-transform duration-200 ${
+                className={`w-4 h-4 text-[var(--ink-secondary)] transition-transform duration-200 ${
                   isDoubanDropdownOpen ? 'rotate-180' : ''
                 }`}
               />
@@ -351,7 +349,7 @@ const SiteConfigComponent = ({
 
             {/* 下拉选项列表 */}
             {isDoubanDropdownOpen && (
-              <div className='absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-lg max-h-60 overflow-auto'>
+              <div className='absolute z-50 w-full mt-1 bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-xl shadow-[0_16px_40px_rgba(0,0,0,0.5)] max-h-60 overflow-auto'>
                 {doubanDataSourceOptions.map((option) => (
                   <button
                     key={option.value}
@@ -360,22 +358,22 @@ const SiteConfigComponent = ({
                       handleDoubanDataSourceChange(option.value);
                       setIsDoubanDropdownOpen(false);
                     }}
-                    className={`w-full px-3 py-2.5 text-left text-sm transition-colors duration-150 flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-700 ${
+                    className={`w-full px-3 py-2.5 text-left text-sm transition-colors duration-150 flex items-center justify-between hover:bg-white/[0.08] ${
                       siteSettings.DoubanProxyType === option.value
-                        ? 'bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400'
-                        : 'text-gray-900 dark:text-gray-100'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'text-[var(--ink-primary)]'
                     }`}
                   >
                     <span className='truncate'>{option.label}</span>
                     {siteSettings.DoubanProxyType === option.value && (
-                      <Check className='w-4 h-4 text-green-600 dark:text-green-400 shrink-0 ml-2' />
+                      <Check className='w-4 h-4 text-[var(--accent)] shrink-0 ml-2' />
                     )}
                   </button>
                 ))}
               </div>
             )}
           </div>
-          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+          <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
             选择获取豆瓣数据的方式
           </p>
           <div className='mt-2 flex items-center gap-2'>
@@ -383,12 +381,12 @@ const SiteConfigComponent = ({
               type='button'
               onClick={() => handleTestDoubanProxy('data')}
               disabled={isLoading('testDoubanData')}
-              className='inline-flex items-center px-3 py-1.5 rounded-lg text-xs bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-60'
+              className={`inline-flex items-center text-xs disabled:opacity-60 ${buttonStyles.primary}`}
             >
               {isLoading('testDoubanData') ? '检测中...' : '检测数据代理'}
             </button>
             {doubanDataTestResult && (
-              <span className='text-xs text-gray-500 dark:text-gray-400'>
+              <span className='text-xs text-[var(--ink-secondary)]'>
                 {doubanDataTestResult}
               </span>
             )}
@@ -405,7 +403,7 @@ const SiteConfigComponent = ({
                     '_blank',
                   )
                 }
-                className='flex items-center justify-center gap-1.5 w-full px-3 text-xs text-gray-500 dark:text-gray-400 cursor-pointer'
+                className='flex items-center justify-center gap-1.5 w-full px-3 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer transition-colors'
               >
                 <span className='font-medium'>
                   {getThanksInfo(siteSettings.DoubanProxyType)!.text}
@@ -419,7 +417,7 @@ const SiteConfigComponent = ({
         {/* 豆瓣代理地址设置 - 仅在选择自定义代理时显示 */}
         {siteSettings.DoubanProxyType === 'custom' && (
           <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+            <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
               豆瓣代理地址
             </label>
             <input
@@ -432,9 +430,9 @@ const SiteConfigComponent = ({
                   DoubanProxy: e.target.value,
                 }))
               }
-              className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 shadow-sm hover:border-gray-400 dark:hover:border-gray-500'
+              className='w-full px-3 py-2.5 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm transition-colors bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
             />
-            <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+            <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
               自定义代理服务器地址
             </p>
           </div>
@@ -444,7 +442,7 @@ const SiteConfigComponent = ({
       {/* 豆瓣图片代理设置 */}
       <div className='space-y-3'>
         <div>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
             豆瓣图片代理
           </label>
           <div className='relative' data-dropdown='douban-image-proxy'>
@@ -456,7 +454,7 @@ const SiteConfigComponent = ({
                   !isDoubanImageProxyDropdownOpen,
                 )
               }
-              className='w-full px-3 py-2.5 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-sm hover:border-gray-400 dark:hover:border-gray-500 text-left'
+              className='w-full px-3 py-2.5 pr-10 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm transition-colors bg-[var(--bg-canvas)] text-[var(--ink-primary)] text-left'
             >
               {
                 doubanImageProxyTypeOptions.find(
@@ -469,7 +467,7 @@ const SiteConfigComponent = ({
             {/* 下拉箭头 */}
             <div className='absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none'>
               <ChevronDown
-                className={`w-4 h-4 text-gray-400 dark:text-gray-500 transition-transform duration-200 ${
+                className={`w-4 h-4 text-[var(--ink-secondary)] transition-transform duration-200 ${
                   isDoubanImageProxyDropdownOpen ? 'rotate-180' : ''
                 }`}
               />
@@ -477,7 +475,7 @@ const SiteConfigComponent = ({
 
             {/* 下拉选项列表 */}
             {isDoubanImageProxyDropdownOpen && (
-              <div className='absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-lg max-h-60 overflow-auto'>
+              <div className='absolute z-50 w-full mt-1 bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] rounded-xl shadow-[0_16px_40px_rgba(0,0,0,0.5)] max-h-60 overflow-auto'>
                 {doubanImageProxyTypeOptions.map((option) => (
                   <button
                     key={option.value}
@@ -486,22 +484,22 @@ const SiteConfigComponent = ({
                       handleDoubanImageProxyChange(option.value);
                       setIsDoubanImageProxyDropdownOpen(false);
                     }}
-                    className={`w-full px-3 py-2.5 text-left text-sm transition-colors duration-150 flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-700 ${
+                    className={`w-full px-3 py-2.5 text-left text-sm transition-colors duration-150 flex items-center justify-between hover:bg-white/[0.08] ${
                       siteSettings.DoubanImageProxyType === option.value
-                        ? 'bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400'
-                        : 'text-gray-900 dark:text-gray-100'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'text-[var(--ink-primary)]'
                     }`}
                   >
                     <span className='truncate'>{option.label}</span>
                     {siteSettings.DoubanImageProxyType === option.value && (
-                      <Check className='w-4 h-4 text-green-600 dark:text-green-400 shrink-0 ml-2' />
+                      <Check className='w-4 h-4 text-[var(--accent)] shrink-0 ml-2' />
                     )}
                   </button>
                 ))}
               </div>
             )}
           </div>
-          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+          <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
             选择获取豆瓣图片的方式
           </p>
           <div className='mt-2 flex items-center gap-2'>
@@ -509,12 +507,12 @@ const SiteConfigComponent = ({
               type='button'
               onClick={() => handleTestDoubanProxy('image')}
               disabled={isLoading('testDoubanImage')}
-              className='inline-flex items-center px-3 py-1.5 rounded-lg text-xs bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-60'
+              className={`inline-flex items-center text-xs disabled:opacity-60 ${buttonStyles.primary}`}
             >
               {isLoading('testDoubanImage') ? '检测中...' : '检测图片代理'}
             </button>
             {doubanImageTestResult && (
-              <span className='text-xs text-gray-500 dark:text-gray-400'>
+              <span className='text-xs text-[var(--ink-secondary)]'>
                 {doubanImageTestResult}
               </span>
             )}
@@ -531,7 +529,7 @@ const SiteConfigComponent = ({
                     '_blank',
                   )
                 }
-                className='flex items-center justify-center gap-1.5 w-full px-3 text-xs text-gray-500 dark:text-gray-400 cursor-pointer'
+                className='flex items-center justify-center gap-1.5 w-full px-3 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer transition-colors'
               >
                 <span className='font-medium'>
                   {getThanksInfo(siteSettings.DoubanImageProxyType)!.text}
@@ -545,7 +543,7 @@ const SiteConfigComponent = ({
         {/* 豆瓣代理地址设置 - 仅在选择自定义代理时显示 */}
         {siteSettings.DoubanImageProxyType === 'custom' && (
           <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+            <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
               豆瓣图片代理地址
             </label>
             <input
@@ -558,9 +556,9 @@ const SiteConfigComponent = ({
                   DoubanImageProxy: e.target.value,
                 }))
               }
-              className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 shadow-sm hover:border-gray-400 dark:hover:border-gray-500'
+              className='w-full px-3 py-2.5 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm transition-colors bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
             />
-            <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+            <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
               自定义图片代理服务器地址
             </p>
           </div>
@@ -568,9 +566,9 @@ const SiteConfigComponent = ({
       </div>
 
       {/* TMDB 代理设置 */}
-      <div className='space-y-3 p-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/40'>
+      <div className='space-y-3 p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]'>
         <div>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
             TMDB API Key
           </label>
           <input
@@ -583,12 +581,12 @@ const SiteConfigComponent = ({
                 TmdbApiKey: e.target.value,
               }))
             }
-            className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+            className='w-full px-3 py-2.5 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
           />
         </div>
 
         <div>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
             TMDB 代理模式
           </label>
           <select
@@ -602,7 +600,7 @@ const SiteConfigComponent = ({
                   | 'reverse',
               }))
             }
-            className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+            className='w-full px-3 py-2.5 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
           >
             <option value='direct'>直连</option>
             <option value='forward'>正向代理</option>
@@ -612,7 +610,7 @@ const SiteConfigComponent = ({
 
         {siteSettings.TmdbProxyType === 'forward' && (
           <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+            <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
               TMDB 正向代理地址
             </label>
             <input
@@ -625,14 +623,14 @@ const SiteConfigComponent = ({
                   TmdbProxy: e.target.value,
                 }))
               }
-              className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='w-full px-3 py-2.5 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
             />
           </div>
         )}
 
         {siteSettings.TmdbProxyType === 'reverse' && (
           <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+            <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
               TMDB 反向代理地址
             </label>
             <input
@@ -645,7 +643,7 @@ const SiteConfigComponent = ({
                   TmdbReverseProxy: e.target.value,
                 }))
               }
-              className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='w-full px-3 py-2.5 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
             />
           </div>
         )}
@@ -670,7 +668,7 @@ const SiteConfigComponent = ({
             })
           }
           disabled={isLoading('testTmdb')}
-          className='inline-flex items-center px-3 py-2 rounded-lg text-sm bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-60'
+          className={`inline-flex items-center px-3 py-2 text-sm disabled:opacity-60 ${buttonStyles.primary}`}
         >
           {isLoading('testTmdb') ? '测试中...' : '测试 TMDB 连通性'}
         </button>
@@ -678,7 +676,7 @@ const SiteConfigComponent = ({
 
       {/* 搜索接口可拉取最大页数 */}
       <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+        <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
           搜索接口可拉取最大页数
         </label>
         <input
@@ -691,13 +689,13 @@ const SiteConfigComponent = ({
               SearchDownstreamMaxPage: Number(e.target.value),
             }))
           }
-          className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+          className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
         />
       </div>
 
       {/* 站点接口缓存时间 */}
       <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+        <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
           站点接口缓存时间（秒）
         </label>
         <input
@@ -710,25 +708,28 @@ const SiteConfigComponent = ({
               SiteInterfaceCacheTime: Number(e.target.value),
             }))
           }
-          className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+          className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
         />
       </div>
 
       {/* 成人内容过滤 */}
       <div>
         <div className='flex items-center justify-between'>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
             启用成人内容过滤
           </label>
           <button
             type='button'
+            role='switch'
+            aria-checked={!siteSettings.DisableYellowFilter}
+            aria-label='启用成人内容过滤'
             onClick={() =>
               setSiteSettings((prev) => ({
                 ...prev,
                 DisableYellowFilter: !prev.DisableYellowFilter,
               }))
             }
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
               !siteSettings.DisableYellowFilter
                 ? buttonStyles.toggleOn
                 : buttonStyles.toggleOff
@@ -745,7 +746,7 @@ const SiteConfigComponent = ({
             />
           </button>
         </div>
-        <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+        <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
           开启后将过滤标记为成人资源的视频源和包含敏感关键词的内容。关闭后显示所有内容。
         </p>
       </div>
@@ -753,18 +754,21 @@ const SiteConfigComponent = ({
       {/* 流式搜索 */}
       <div>
         <div className='flex items-center justify-between'>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
             启用流式搜索
           </label>
           <button
             type='button'
+            role='switch'
+            aria-checked={siteSettings.FluidSearch}
+            aria-label='启用流式搜索'
             onClick={() =>
               setSiteSettings((prev) => ({
                 ...prev,
                 FluidSearch: !prev.FluidSearch,
               }))
             }
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
               siteSettings.FluidSearch
                 ? buttonStyles.toggleOn
                 : buttonStyles.toggleOff
@@ -781,17 +785,17 @@ const SiteConfigComponent = ({
             />
           </button>
         </div>
-        <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+        <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
           启用后搜索结果将实时流式返回，提升用户体验。
         </p>
       </div>
 
       {/* 搜索结果加载方式 */}
       <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+        <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
           搜索结果加载方式
         </label>
-        <div className='inline-flex rounded-lg border border-gray-300 bg-white p-1 dark:border-gray-600 dark:bg-gray-800'>
+        <div className='inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1'>
           {[
             { value: 'infinite' as const, label: '触底加载' },
             { value: 'pagination' as const, label: '分页显示' },
@@ -807,15 +811,15 @@ const SiteConfigComponent = ({
               }
               className={`rounded-md px-3 py-1.5 text-sm transition-colors ${
                 siteSettings.SearchResultLoadMode === option.value
-                  ? 'bg-green-600 text-white shadow-sm'
-                  : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700'
+                  ? 'bg-[var(--action)] text-[var(--action-ink)] font-medium'
+                  : 'text-[var(--ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--ink-primary)]'
               }`}
             >
               {option.label}
             </button>
           ))}
         </div>
-        <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+        <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
           触底加载会随着下滑继续追加结果；分页显示则通过上一页/下一页切换。
         </p>
       </div>
@@ -823,14 +827,17 @@ const SiteConfigComponent = ({
       {/* 广告过滤总开关（独立于其他 SiteConfig，立即保存） */}
       <div>
         <div className='flex items-center justify-between'>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
             启用 m3u8 广告过滤
           </label>
           <button
             type='button'
+            role='switch'
+            aria-checked={adFilterEnabled}
+            aria-label='启用 m3u8 广告过滤'
             onClick={handleToggleAdFilterGlobal}
             disabled={adFilterSaving}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
               adFilterEnabled ? buttonStyles.toggleOn : buttonStyles.toggleOff
             } ${adFilterSaving ? 'opacity-50 cursor-not-allowed' : ''}`}
           >
@@ -845,7 +852,7 @@ const SiteConfigComponent = ({
             />
           </button>
         </div>
-        <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+        <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
           自动识别并删除 CMS 资源站 m3u8 中由 #EXT-X-DISCONTINUITY
           拼接的广告分段。
           关掉后所有源直连上游，不再走过滤代理。可在视频源列表里对单个源单独豁免。
@@ -853,18 +860,18 @@ const SiteConfigComponent = ({
       </div>
 
       {/* 登录页面背景图设置 */}
-      <div className='space-y-4 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-gray-200 dark:border-gray-700'>
+      <div className='space-y-4 p-4 bg-[var(--bg-elevated)] rounded-xl border border-[var(--border-subtle)]'>
         <div className='flex items-center gap-2'>
-          <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-            🖼️ 登录页面背景设置
+          <h4 className='text-sm font-medium text-[var(--ink-primary)]'>
+            登录页面背景设置
           </h4>
         </div>
-        <p className='text-xs text-gray-500 dark:text-gray-400 -mt-2'>
+        <p className='text-xs text-[var(--ink-secondary)] -mt-2'>
           设置登录页面的背景图片。支持本地图片路径（如
           /background.png）或外部图片直链。留空则使用默认动态背景。
         </p>
         <div>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1'>
+          <label className='block text-sm font-medium text-[var(--ink-primary)] mb-1'>
             背景图片地址
           </label>
           <input
@@ -877,16 +884,16 @@ const SiteConfigComponent = ({
                 LoginBackground: e.target.value,
               }))
             }
-            className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400'
+            className='w-full px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg text-sm transition-colors bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
           />
         </div>
         {/* 背景图预览 */}
         {siteSettings.LoginBackground && (
           <div className='mt-3'>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+            <label className='block text-sm font-medium text-[var(--ink-primary)] mb-2'>
               背景预览
             </label>
-            <div className='relative w-full h-32 rounded-lg overflow-hidden border border-gray-300 dark:border-gray-600'>
+            <div className='relative w-full h-32 rounded-lg overflow-hidden border border-[var(--border-subtle)]'>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={siteSettings.LoginBackground}
@@ -909,6 +916,7 @@ const SiteConfigComponent = ({
       {/* 操作按钮 */}
       <div className='flex justify-end'>
         <button
+          type='button'
           onClick={handleSave}
           disabled={isLoading('saveSiteConfig')}
           className={`px-4 py-2 ${

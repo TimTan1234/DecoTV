@@ -22,7 +22,7 @@ const MAX_GRID_ITEMS = 540;
 const FILTER_PANEL_CLASS =
   'rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 backdrop-blur-md';
 const FILTER_BUTTON_BASE =
-  'rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors';
+  'min-h-[34px] rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors';
 const FILTER_BUTTON_ACTIVE =
   'bg-[var(--action)] text-[var(--action-ink)] font-semibold';
 const FILTER_BUTTON_IDLE =
@@ -208,7 +208,7 @@ function SourceBrowserPageClient() {
                 type='button'
                 onClick={() => setFiltersExpanded((prev) => !prev)}
                 aria-expanded={filtersExpanded}
-                className='inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                className='inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
               >
                 <span>{filtersExpanded ? '收起筛选' : '展开筛选'}</span>
                 <ChevronDown
@@ -287,7 +287,7 @@ function SourceBrowserPageClient() {
                           正在读取分类...
                         </div>
                       ) : sourceCategories.length === 0 ? (
-                        <div className='text-sm text-amber-300'>
+                        <div className='rounded-xl border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-sm text-amber-200'>
                           当前源未返回分类数据，请检查源接口。
                         </div>
                       ) : (
@@ -315,13 +315,19 @@ function SourceBrowserPageClient() {
 
           {/* 错误提示 */}
           {error ? (
-            <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-200'>
+            <div
+              role='alert'
+              className='rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-sm text-rose-200'
+            >
               {error}
             </div>
           ) : null}
 
           {categoryError ? (
-            <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-200'>
+            <div
+              role='alert'
+              className='rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-sm text-rose-200'
+            >
               {categoryError}
             </div>
           ) : null}

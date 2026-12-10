@@ -11,18 +11,20 @@ export default function NavbarGate({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const isAuthPage = pathname === '/login' || pathname === '/register';
+  const isWarningPage = pathname === '/warning';
+  const isAuthPage =
+    pathname === '/login' || pathname === '/register' || isWarningPage;
   const [authChecked, setAuthChecked] = useState(false);
   const [hasAuth, setHasAuth] = useState(false);
 
   useEffect(() => {
-    if (!isAuthPage) return;
+    if (!isAuthPage || isWarningPage) return;
     setHasAuth(Boolean(getAuthInfoFromBrowserCookie()));
     setAuthChecked(true);
-  }, [isAuthPage]);
+  }, [isAuthPage, isWarningPage]);
 
-  // 登录/注册页未登录时隐藏顶栏，避免闪烁
-  if (isAuthPage && (!authChecked || !hasAuth)) {
+  // 警告页始终隐藏顶栏；登录/注册页未登录时隐藏顶栏，避免闪烁
+  if (isWarningPage || (isAuthPage && (!authChecked || !hasAuth))) {
     return null;
   }
 

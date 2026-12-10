@@ -346,34 +346,25 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
     if (element) {
       const rect = element.getBoundingClientRect();
       const viewportWidth = window.innerWidth;
-      const isMobile = viewportWidth < 768; // md breakpoint
-
-      let x = rect.left;
-      let dropdownWidth = Math.max(rect.width, 300);
-      let useFixedWidth = false; // 标记是否使用固定宽度
-
-      // 移动端优化：防止下拉框被右侧视口截断
-      if (isMobile) {
-        const padding = 16; // 左右各留16px的边距
-        const maxWidth = viewportWidth - padding * 2;
-        dropdownWidth = Math.min(dropdownWidth, maxWidth);
-        useFixedWidth = true; // 移动端使用固定宽度
-
-        // 如果右侧超出视口，则调整x位置
-        if (x + dropdownWidth > viewportWidth - padding) {
-          x = viewportWidth - dropdownWidth - padding;
-        }
-
-        // 如果左侧超出视口，则贴左边
-        if (x < padding) {
-          x = padding;
-        }
-      }
+      const category = categories.find((cat) => cat.key === categoryKey);
+      const optionCols = Math.min(
+        5,
+        Math.max(1, category?.options.length ?? 5),
+      );
+      const estimatedWidth = Math.min(
+        600,
+        Math.max(rect.width, optionCols >= 5 ? 520 : optionCols * 105, 300),
+      );
+      const dropdownWidth = Math.min(estimatedWidth, viewportWidth - 16);
+      const x = Math.min(
+        Math.max(8, rect.left),
+        Math.max(8, viewportWidth - dropdownWidth - 8),
+      );
 
       setDropdownPosition({
         x,
         y: rect.bottom,
-        width: useFixedWidth ? dropdownWidth : rect.width, // PC端保持原有逻辑
+        width: rect.width,
       });
     }
   };
@@ -496,6 +487,7 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
       window.removeEventListener('resize', handleResize);
       document.removeEventListener('keydown', handleKeyDown);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCategory, isMobileSheet]);
 
   // 点击外部关闭下拉框（仅桌面端浮层）
@@ -521,8 +513,26 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
     (cat) => cat.key === activeCategory,
   );
 
+  const getGridColsClass = (optionCount: number) => {
+    const cols = Math.min(5, Math.max(1, optionCount));
+    switch (cols) {
+      case 1:
+        return 'grid-cols-1';
+      case 2:
+        return 'grid-cols-2';
+      case 3:
+        return 'grid-cols-3';
+      case 4:
+        return 'grid-cols-2 sm:grid-cols-4';
+      default:
+        return 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5';
+    }
+  };
+
   const renderOptionsGrid = (category: MultiLevelCategory) => (
-    <div className='grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-1.5 sm:gap-2'>
+    <div
+      className={`grid ${getGridColsClass(category.options.length)} gap-1.5 sm:gap-2`}
+    >
       {category.options.map((option) => (
         <button
           key={option.value}
@@ -559,7 +569,7 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
                 type='button'
                 onClick={() => handleCategoryClick(category.key)}
                 aria-expanded={isOpen}
-                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                   isFiltered
                     ? 'bg-[var(--action)] text-[var(--action-ink)] font-semibold'
                     : isOpen
@@ -603,7 +613,7 @@ const MultiLevelSelector: React.FC<MultiLevelSelectorProps> = ({
               left: `${dropdownPosition.x}px`,
               top: `${dropdownPosition.y + 6}px`,
               minWidth: `${Math.max(dropdownPosition.width, 300)}px`,
-              maxWidth: '600px',
+              maxWidth: 'min(600px, calc(100vw - 16px))',
             }}
           >
             {renderOptionsGrid(activeCategoryMeta)}

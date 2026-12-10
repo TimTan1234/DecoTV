@@ -179,31 +179,31 @@ const CategoryConfig = ({
       <tr
         ref={setNodeRef}
         style={style}
-        className='hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors select-none'
+        className='hover:bg-white/[0.04] transition-colors select-none'
       >
         <td
-          className='px-2 py-4 cursor-grab text-gray-400'
+          className='px-2 py-4 cursor-grab text-[var(--ink-secondary)]'
           style={{ touchAction: 'none' }}
           {...{ ...attributes, ...listeners }}
         >
           <GripVertical size={16} />
         </td>
-        <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100'>
+        <td className='px-6 py-4 whitespace-nowrap text-sm text-[var(--ink-primary)]'>
           {category.name || '-'}
         </td>
-        <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100'>
+        <td className='px-6 py-4 whitespace-nowrap text-sm text-[var(--ink-primary)]'>
           <span
             className={`px-2 py-1 text-xs rounded-full ${
               category.type === 'movie'
-                ? 'bg-blue-100 dark:bg-blue-900/20 text-blue-800 dark:text-blue-300'
-                : 'bg-purple-100 dark:bg-purple-900/20 text-purple-800 dark:text-purple-300'
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'bg-purple-500/15 text-purple-300'
             }`}
           >
             {category.type === 'movie' ? '电影' : '电视剧'}
           </span>
         </td>
         <td
-          className='px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100 max-w-48 truncate'
+          className='px-6 py-4 whitespace-nowrap text-sm text-[var(--ink-primary)] max-w-48 truncate'
           title={category.query}
         >
           {category.query}
@@ -212,8 +212,8 @@ const CategoryConfig = ({
           <span
             className={`px-2 py-1 text-xs rounded-full ${
               !category.disabled
-                ? 'bg-green-100 dark:bg-green-900/20 text-green-800 dark:text-green-300'
-                : 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'bg-red-500/15 text-red-300'
             }`}
           >
             {!category.disabled ? '启用中' : '已禁用'}
@@ -259,9 +259,7 @@ const CategoryConfig = ({
 
   if (!config) {
     return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
+      <div className='text-center text-[var(--ink-secondary)]'>加载中...</div>
     );
   }
 
@@ -269,10 +267,11 @@ const CategoryConfig = ({
     <div className='space-y-6'>
       {/* 添加分类表单 */}
       <div className='flex items-center justify-between'>
-        <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
+        <h4 className='text-sm font-medium text-[var(--ink-primary)]'>
           自定义分类列表
         </h4>
         <button
+          type='button'
           onClick={() => setShowAddForm(!showAddForm)}
           className={`px-3 py-1 text-sm rounded-lg transition-colors ${
             showAddForm ? buttonStyles.secondary : buttonStyles.success
@@ -283,7 +282,7 @@ const CategoryConfig = ({
       </div>
 
       {showAddForm && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
+        <div className='p-4 bg-[var(--bg-elevated)] rounded-xl border border-[var(--border-subtle)] space-y-4'>
           <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
             <input
               type='text'
@@ -292,7 +291,7 @@ const CategoryConfig = ({
               onChange={(e) =>
                 setNewCategory((prev) => ({ ...prev, name: e.target.value }))
               }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
             />
             <select
               value={newCategory.type}
@@ -302,7 +301,7 @@ const CategoryConfig = ({
                   type: e.target.value as 'movie' | 'tv',
                 }))
               }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
             >
               <option value='movie'>电影</option>
               <option value='tv'>电视剧</option>
@@ -314,11 +313,12 @@ const CategoryConfig = ({
               onChange={(e) =>
                 setNewCategory((prev) => ({ ...prev, query: e.target.value }))
               }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+              className='px-3 py-2 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-lg bg-[var(--bg-canvas)] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]'
             />
           </div>
           <div className='flex justify-end'>
             <button
+              type='button'
               onClick={handleAddCategory}
               disabled={
                 !newCategory.name ||
@@ -340,7 +340,7 @@ const CategoryConfig = ({
       )}
 
       {/* 分类表格 */}
-      <div className='border border-gray-200 dark:border-gray-700 rounded-lg max-h-112 overflow-y-auto overflow-x-auto relative'>
+      <div className='border border-[var(--border-subtle)] rounded-xl max-h-112 overflow-y-auto overflow-x-auto relative'>
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
@@ -348,23 +348,23 @@ const CategoryConfig = ({
           autoScroll={false}
           modifiers={[restrictToVerticalAxis, restrictToParentElement]}
         >
-          <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
-            <thead className='bg-gray-50 dark:bg-gray-900 sticky top-0 z-10'>
+          <table className='min-w-full divide-y divide-[var(--border-subtle)]'>
+            <thead className='bg-[var(--bg-elevated)] sticky top-0 z-10'>
               <tr>
                 <th className='w-8' />
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   分类名称
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   类型
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   搜索关键词
                 </th>
-                <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-left text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   状态
                 </th>
-                <th className='px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
+                <th className='px-6 py-3 text-right text-xs font-medium text-[var(--ink-secondary)] uppercase tracking-wider'>
                   操作
                 </th>
               </tr>
@@ -373,7 +373,7 @@ const CategoryConfig = ({
               items={categories.map((c) => `${c.query}:${c.type}`)}
               strategy={verticalListSortingStrategy}
             >
-              <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
+              <tbody className='divide-y divide-[var(--border-subtle)]'>
                 {categories.map((category) => (
                   <DraggableRow
                     key={`${category.query}:${category.type}`}
