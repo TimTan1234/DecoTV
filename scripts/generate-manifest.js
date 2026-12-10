@@ -23,8 +23,8 @@ const manifestTemplate = {
   scope: '/',
   display: 'standalone',
   orientation: 'any',
-  theme_color: '#000000',
-  background_color: '#000000',
+  theme_color: '#0b0c0f',
+  background_color: '#0b0c0f',
   icons: [
     {
       src: '/icons/icon-192x192.png',
