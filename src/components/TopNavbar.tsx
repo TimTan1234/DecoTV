@@ -28,6 +28,7 @@ import { INFUSE_PILL_SPRING } from '@/lib/motion';
 
 import FastLink from './FastLink';
 import SourceBrowserIcon from './icons/SourceBrowserIcon';
+import SearchSuggestions from './SearchSuggestions';
 import { useSite } from './SiteProvider';
 import { UserMenu } from './UserMenu';
 
@@ -107,6 +108,7 @@ function TopNavbar() {
   const [activeTabKey, setActiveTabKey] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
 
   // 客户端同步激活态与自定义分类（首帧渲染稳定结构，避免闪烁）
   useEffect(() => {
@@ -232,18 +234,33 @@ function TopNavbar() {
     [pathname],
   );
 
-  const handleSearchSubmit = useCallback(
-    (event: FormEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      const trimmed = searchQuery.trim();
+  const goSearch = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      setShowSuggestions(false);
       if (trimmed) {
+        setSearchQuery(trimmed);
         router.push(`/search?q=${encodeURIComponent(trimmed)}`);
       } else {
         router.push('/search');
       }
       searchInputRef.current?.blur();
     },
-    [router, searchQuery],
+    [router],
+  );
+
+  const handleSearchSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      goSearch(searchQuery);
+    },
+    [goSearch, searchQuery],
+  );
+
+  const closeSuggestions = useCallback(() => setShowSuggestions(false), []);
+  const submitTypedQuery = useCallback(
+    () => goSearch(searchQuery),
+    [goSearch, searchQuery],
   );
 
   const isMeActive = mounted && activeTabKey === 'me';
@@ -323,14 +340,19 @@ function TopNavbar() {
                     ref={searchInputRef}
                     type='search'
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setShowSuggestions(Boolean(e.target.value.trim()));
+                    }}
                     onMouseEnter={prefetchSearchRoute}
                     onFocus={() => {
                       setSearchFocused(true);
+                      setShowSuggestions(Boolean(searchQuery.trim()));
                       prefetchSearchRoute();
                     }}
                     onBlur={() => setSearchFocused(false)}
                     placeholder='搜索影片'
+                    autoComplete='off'
                     aria-label='搜索影片'
                     className='h-9 w-36 rounded-full border border-[var(--border-subtle)] bg-white/[0.04] pl-8 pr-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-all focus:w-52 focus:border-[var(--border-strong)] focus:bg-white/[0.08] focus:outline-none lg:w-44 lg:text-[13px] lg:focus:w-60'
                   />
@@ -342,6 +364,14 @@ function TopNavbar() {
                       /
                     </kbd>
                   )}
+                  <SearchSuggestions
+                    query={searchQuery}
+                    isVisible={showSuggestions}
+                    onSelect={goSearch}
+                    onClose={closeSuggestions}
+                    onEnterKey={submitTypedQuery}
+                    className='right-0 w-80'
+                  />
                 </form>
 
                 <FastLink
