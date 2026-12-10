@@ -143,6 +143,8 @@ interface EpisodeSelectorProps {
     added: number;
   };
   onSearchMoreSources?: () => void;
+  /** 初始显示的标签页，未指定时多集默认选集、单集默认换源 */
+  initialTab?: 'episodes' | 'sources';
 }
 
 /**
@@ -172,6 +174,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   onManualSpeedTest,
   moreSources = { state: 'idle', added: 0 },
   onSearchMoreSources,
+  initialTab,
 }) => {
   const router = useRouter();
   const pageCount = Math.ceil(totalEpisodes / episodesPerPage);
@@ -182,7 +185,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   // 主要的 tab 状态：'episodes' 或 'sources'
   // 当只有一集时默认展示 "换源"，并隐藏 "选集" 标签
   const [activeTab, setActiveTab] = useState<'episodes' | 'sources'>(
-    totalEpisodes > 1 ? 'episodes' : 'sources',
+    initialTab ?? (totalEpisodes > 1 ? 'episodes' : 'sources'),
   );
 
   // 当前分页索引（0 开始）

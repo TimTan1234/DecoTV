@@ -15,6 +15,11 @@
  */
 
 import { getAuthInfoFromBrowserCookie } from './auth';
+import {
+  dedupePlayRecords,
+  findDuplicatePlayRecordKeys,
+  normalizePlayRecordYear,
+} from './play-record-dedupe';
 import { SkipConfig, SkipPreset } from './types';
 
 // 全局错误触发函数
@@ -530,16 +535,23 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
     const cachedData = cacheManager.getCachedPlayRecords();
 
     if (cachedData) {
+      const { deduped: dedupedCached, removedKeys: cachedRemoved } =
+        dedupePlayRecords(cachedData);
+      if (cachedRemoved.length > 0) {
+        cacheManager.cachePlayRecords(dedupedCached);
+      }
+
       // 返回缓存数据，同时后台异步更新
       fetchFromApi<Record<string, PlayRecord>>(`/api/playrecords`)
         .then((freshData) => {
+          const { deduped: dedupedFresh } = dedupePlayRecords(freshData);
           // 只有数据真正不同时才更新缓存
-          if (JSON.stringify(cachedData) !== JSON.stringify(freshData)) {
-            cacheManager.cachePlayRecords(freshData);
+          if (JSON.stringify(dedupedCached) !== JSON.stringify(dedupedFresh)) {
+            cacheManager.cachePlayRecords(dedupedFresh);
             // 触发数据更新事件，供组件监听
             window.dispatchEvent(
               new CustomEvent('playRecordsUpdated', {
-                detail: freshData,
+                detail: dedupedFresh,
               }),
             );
           }
@@ -549,14 +561,15 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
           triggerGlobalError('后台同步播放记录失败');
         });
 
-      return cachedData;
+      return dedupedCached;
     } else {
       // 缓存为空，直接从 API 获取并缓存
       try {
         const freshData =
           await fetchFromApi<Record<string, PlayRecord>>(`/api/playrecords`);
-        cacheManager.cachePlayRecords(freshData);
-        return freshData;
+        const { deduped } = dedupePlayRecords(freshData);
+        cacheManager.cachePlayRecords(deduped);
+        return deduped;
       } catch (err) {
         console.error('获取播放记录失败:', err);
         triggerGlobalError('获取播放记录失败');
@@ -569,7 +582,9 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
   try {
     const raw = localStorage.getItem(PLAY_RECORDS_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as Record<string, PlayRecord>;
+    const parsed = JSON.parse(raw) as Record<string, PlayRecord>;
+    // 只在返回结果里去重，不改写本地存储
+    return dedupePlayRecords(parsed).deduped;
   } catch (err) {
     console.error('读取播放记录失败:', err);
     triggerGlobalError('读取播放记录失败');
@@ -590,9 +605,25 @@ export async function savePlayRecord(
 
   // 数据库存储模式：乐观更新策略（包括 redis 和 upstash）
   if (STORAGE_TYPE !== 'localstorage') {
-    // 立即更新缓存
+    // 立即更新缓存，并清理同一部作品在旧片源下的历史记录
     const cachedRecords = cacheManager.getCachedPlayRecords() || {};
-    cachedRecords[key] = record;
+    const duplicateKeys = findDuplicatePlayRecordKeys(
+      cachedRecords,
+      key,
+      record,
+    );
+    let nextRecord = record;
+    for (const dupKey of duplicateKeys) {
+      const oldYear = cachedRecords[dupKey]?.year;
+      if (
+        !normalizePlayRecordYear(nextRecord.year) &&
+        normalizePlayRecordYear(oldYear)
+      ) {
+        nextRecord = { ...nextRecord, year: oldYear };
+      }
+      delete cachedRecords[dupKey];
+    }
+    cachedRecords[key] = nextRecord;
     cacheManager.cachePlayRecords(cachedRecords);
 
     // 触发立即更新事件
@@ -602,14 +633,14 @@ export async function savePlayRecord(
       }),
     );
 
-    // 异步同步到数据库
+    // 异步同步到数据库（服务端 POST 接口同样会清理同名旧片源记录）
     try {
       await fetchWithAuth('/api/playrecords', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ key, record }),
+        body: JSON.stringify({ key, record: nextRecord }),
       });
     } catch (err) {
       await handleDatabaseOperationFailure('playRecords', err);
@@ -627,7 +658,19 @@ export async function savePlayRecord(
 
   try {
     const allRecords = await getAllPlayRecords();
-    allRecords[key] = record;
+    const duplicateKeys = findDuplicatePlayRecordKeys(allRecords, key, record);
+    let nextRecord = record;
+    for (const dupKey of duplicateKeys) {
+      const oldYear = allRecords[dupKey]?.year;
+      if (
+        !normalizePlayRecordYear(nextRecord.year) &&
+        normalizePlayRecordYear(oldYear)
+      ) {
+        nextRecord = { ...nextRecord, year: oldYear };
+      }
+      delete allRecords[dupKey];
+    }
+    allRecords[key] = nextRecord;
     localStorage.setItem(PLAY_RECORDS_KEY, JSON.stringify(allRecords));
     window.dispatchEvent(
       new CustomEvent('playRecordsUpdated', {
@@ -653,9 +696,16 @@ export async function deletePlayRecord(
 
   // 数据库存储模式：乐观更新策略（包括 redis 和 upstash）
   if (STORAGE_TYPE !== 'localstorage') {
-    // 立即更新缓存
+    // 立即更新缓存（连同可能残留的同一作品其他源记录一并清理）
     const cachedRecords = cacheManager.getCachedPlayRecords() || {};
+    const targetRecord = cachedRecords[key];
+    const siblingKeys = targetRecord
+      ? findDuplicatePlayRecordKeys(cachedRecords, key, targetRecord)
+      : [];
     delete cachedRecords[key];
+    siblingKeys.forEach((dupKey) => {
+      delete cachedRecords[dupKey];
+    });
     cacheManager.cachePlayRecords(cachedRecords);
 
     // 触发立即更新事件
@@ -686,7 +736,14 @@ export async function deletePlayRecord(
 
   try {
     const allRecords = await getAllPlayRecords();
+    const targetRecord = allRecords[key];
+    const siblingKeys = targetRecord
+      ? findDuplicatePlayRecordKeys(allRecords, key, targetRecord)
+      : [];
     delete allRecords[key];
+    siblingKeys.forEach((dupKey) => {
+      delete allRecords[dupKey];
+    });
     localStorage.setItem(PLAY_RECORDS_KEY, JSON.stringify(allRecords));
     window.dispatchEvent(
       new CustomEvent('playRecordsUpdated', {

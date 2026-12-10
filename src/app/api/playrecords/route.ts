@@ -5,6 +5,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
+import {
+  dedupePlayRecords,
+  findDuplicatePlayRecordKeys,
+  normalizePlayRecordYear,
+} from '@/lib/play-record-dedupe';
 import { PlayRecord } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -88,7 +93,11 @@ export async function GET(request: NextRequest) {
       Object.entries(records).filter(([key]) => isPublicPlayRecordKey(key)),
     );
 
-    return NextResponse.json(publicRecords, {
+    // 只在返回结果里按作品去重，不在读取时删除数据；
+    // 旧片源记录只在保存同一作品的新记录（POST）时清理。
+    const { deduped } = dedupePlayRecords(publicRecords);
+
+    return NextResponse.json(deduped, {
       status: 200,
       headers: corsHeaders(),
     });
@@ -136,8 +145,33 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const existingRecords = await db.getAllPlayRecords(auth.username);
+    const duplicateKeys = findDuplicatePlayRecordKeys(
+      existingRecords,
+      key,
+      record,
+    );
+    let nextYear = record.year;
+    if (duplicateKeys.length > 0) {
+      for (const dupKey of duplicateKeys) {
+        const oldYear = existingRecords[dupKey]?.year;
+        if (
+          !normalizePlayRecordYear(nextYear) &&
+          normalizePlayRecordYear(oldYear)
+        ) {
+          nextYear = oldYear;
+        }
+      }
+      await Promise.all(
+        duplicateKeys.map(async (dupKey) => {
+          await db.deletePlayRecordByKey(auth.username, dupKey);
+        }),
+      );
+    }
+
     await db.savePlayRecord(auth.username, source, id, {
       ...record,
+      year: nextYear,
       save_time: record.save_time ?? Date.now(),
     });
 
@@ -176,7 +210,20 @@ export async function DELETE(request: NextRequest) {
           );
         }
 
+        const allRecords = await db.getAllPlayRecords(auth.username);
+        const targetRecord = allRecords[key];
+        const siblingKeys = targetRecord
+          ? findDuplicatePlayRecordKeys(allRecords, key, targetRecord)
+          : [];
+
         await db.deletePlayRecord(auth.username, source, id);
+        if (siblingKeys.length > 0) {
+          await Promise.all(
+            siblingKeys.map(async (dupKey) => {
+              await db.deletePlayRecordByKey(auth.username, dupKey);
+            }),
+          );
+        }
       }
     } else {
       const all = await db.getAllPlayRecords(auth.username);
