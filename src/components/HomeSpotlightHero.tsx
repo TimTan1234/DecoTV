@@ -16,12 +16,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Favorite, PlayRecord } from '@/lib/db.client';
 import {
   deleteFavorite,
-  generateStorageKey,
   getAllFavorites,
   getAllPlayRecords,
   saveFavorite,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import {
+  findMatchingFavoriteKeys,
+  splitFavoriteKey,
+} from '@/lib/favorite-match';
 import {
   INFUSE_EASE,
   INFUSE_EXIT_TRANSITION,
@@ -204,12 +207,19 @@ export default function HomeSpotlightHero({
     async (item: SpotlightItem) => {
       const source = 'douban';
       const id = String(item.id);
-      const storageKey = generateStorageKey(source, id);
-      const isFav = Boolean(favoritesMap[storageKey]);
+      // 按作品匹配：播放页用播放源收藏的同名作品也算已收藏，取消时一起删掉
+      const matchedKeys = findMatchingFavoriteKeys(favoritesMap, {
+        source,
+        id,
+        title: item.title,
+        year: item.year,
+      });
 
       try {
-        if (isFav) {
-          await deleteFavorite(source, id);
+        if (matchedKeys.length > 0) {
+          await Promise.all(
+            matchedKeys.map((key) => deleteFavorite(...splitFavoriteKey(key))),
+          );
         } else {
           await saveFavorite(source, id, {
             title: item.title,
@@ -256,8 +266,13 @@ export default function HomeSpotlightHero({
   const currentSlide = slides[activeIndex] ?? slides[0];
   const currentId = String(currentSlide.id);
   const currentMeta = spotlightMap[currentId];
-  const currentFavKey = generateStorageKey('douban', currentId);
-  const isCurrentFavorited = Boolean(favoritesMap[currentFavKey]);
+  const isCurrentFavorited =
+    findMatchingFavoriteKeys(favoritesMap, {
+      source: 'douban',
+      id: currentId,
+      title: currentSlide.title,
+      year: currentSlide.year,
+    }).length > 0;
   const playHref =
     buildVideoTargetUrl({
       origin: 'vod',

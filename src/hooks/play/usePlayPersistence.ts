@@ -6,12 +6,16 @@ import {
   deleteFavorite,
   deletePlayRecord,
   generateStorageKey,
+  getAllFavorites,
   getAllPlayRecords,
-  isFavorited,
   saveFavorite,
   savePlayRecord,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import {
+  findMatchingFavoriteKeys,
+  splitFavoriteKey,
+} from '@/lib/favorite-match';
 import { type SearchResult } from '@/lib/types';
 
 import type { DecoPlayerHandle } from '@/components/player/types';
@@ -344,35 +348,43 @@ export function usePlayPersistence({
     };
   }, []);
 
-  // 每当 source 或 id 变化时检查收藏状态
+  // 收藏按作品判断：当前源的收藏、其他源或首页大图（豆瓣 ID）收藏的同名作品都算
+  const favoriteTitle = detail?.title || videoTitleRef.current;
+  const favoriteYear = detail?.year;
+
   useEffect(() => {
     if (!currentSource || !currentId) return;
-    (async () => {
-      try {
-        const fav = await isFavorited(currentSource, currentId);
-        setFavorited(fav);
-      } catch (err) {
+    const target = {
+      source: currentSource,
+      id: currentId,
+      title: favoriteTitle,
+      year: favoriteYear,
+    };
+    let active = true;
+
+    getAllFavorites()
+      .then((favorites) => {
+        if (active) {
+          setFavorited(findMatchingFavoriteKeys(favorites, target).length > 0);
+        }
+      })
+      .catch((err) => {
         // eslint-disable-next-line no-console
         console.error('检查收藏状态失败:', err);
-      }
-    })();
-  }, [currentSource, currentId]);
-
-  // 监听收藏数据更新事件
-  useEffect(() => {
-    if (!currentSource || !currentId) return;
+      });
 
     const unsubscribe = subscribeToDataUpdates(
       'favoritesUpdated',
-      (favorites: Record<string, unknown>) => {
-        const key = generateStorageKey(currentSource, currentId);
-        const isFav = !!favorites[key];
-        setFavorited(isFav);
+      (favorites: Record<string, { title?: string; year?: string }>) => {
+        setFavorited(findMatchingFavoriteKeys(favorites, target).length > 0);
       },
     );
 
-    return unsubscribe;
-  }, [currentSource, currentId]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [currentSource, currentId, favoriteTitle, favoriteYear]);
 
   // 切换收藏
   const handleToggleFavorite = async () => {
@@ -387,7 +399,16 @@ export function usePlayPersistence({
 
     try {
       if (favorited) {
-        await deleteFavorite(currentSourceRef.current, currentIdRef.current);
+        // 取消收藏时把同一部作品在各个源下的收藏都删掉，否则按钮会马上又变回已收藏
+        const keys = findMatchingFavoriteKeys(await getAllFavorites(), {
+          source: currentSourceRef.current,
+          id: currentIdRef.current,
+          title: videoTitleRef.current,
+          year: detailRef.current?.year,
+        });
+        await Promise.all(
+          keys.map((key) => deleteFavorite(...splitFavoriteKey(key))),
+        );
         setFavorited(false);
       } else {
         await saveFavorite(currentSourceRef.current, currentIdRef.current, {
