@@ -13,11 +13,12 @@ import { AnimatePresence, motion } from 'motion/react';
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { Favorite } from '@/lib/db.client';
+import type { Favorite, PlayRecord } from '@/lib/db.client';
 import {
   deleteFavorite,
   generateStorageKey,
   getAllFavorites,
+  getAllPlayRecords,
   saveFavorite,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
@@ -27,14 +28,11 @@ import {
   INFUSE_FADE_TRANSITION,
   INFUSE_SPRING,
 } from '@/lib/motion';
+import { pickSpotlightItems, type SpotlightItem } from '@/lib/spotlight-pick';
 import type { DoubanItem } from '@/lib/types';
 
 import ExternalImage from '@/components/ExternalImage';
 import { buildVideoTargetUrl } from '@/components/video-card/helpers';
-
-interface SpotlightItem extends DoubanItem {
-  mediaType: 'movie' | 'tv';
-}
 
 interface SpotlightMeta {
   backdrop: string;
@@ -49,37 +47,33 @@ interface HomeSpotlightHeroProps {
 
 const AUTOPLAY_INTERVAL_MS = 7000;
 
-function pickSpotlightItems(
-  movies: DoubanItem[],
-  tvShows: DoubanItem[],
-): SpotlightItem[] {
-  const m = movies.slice(0, 3).map((item) => ({
-    ...item,
-    mediaType: 'movie' as const,
-  }));
-  const t = tvShows.slice(0, 2).map((item) => ({
-    ...item,
-    mediaType: 'tv' as const,
-  }));
-
-  // 电影与剧集交替排列：M0, T0, M1, T1, M2
-  const result: SpotlightItem[] = [];
-  const maxLen = Math.max(m.length, t.length);
-  for (let i = 0; i < maxLen; i += 1) {
-    if (m[i]) result.push(m[i]);
-    if (t[i]) result.push(t[i]);
-  }
-  return result.slice(0, 5);
-}
-
 export default function HomeSpotlightHero({
   hotMovies,
   hotTvShows,
   loading,
 }: HomeSpotlightHeroProps) {
+  // 只在首次读到观看历史时用于排除，之后历史变化不重排，避免轮播中途换片
+  const [watched, setWatched] = useState<PlayRecord[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    getAllPlayRecords()
+      .then((records) => {
+        if (active) setWatched(Object.values(records));
+      })
+      .catch(() => {
+        if (active) setWatched([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const slides = useMemo(
-    () => pickSpotlightItems(hotMovies, hotTvShows),
-    [hotMovies, hotTvShows],
+    () =>
+      watched === null
+        ? []
+        : pickSpotlightItems(hotMovies, hotTvShows, watched),
+    [hotMovies, hotTvShows, watched],
   );
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -235,7 +229,7 @@ export default function HomeSpotlightHero({
   );
 
   // 首屏骨架（固定高度，防止 CLS）
-  if (loading && slides.length === 0) {
+  if ((loading || watched === null) && slides.length === 0) {
     return (
       <section
         aria-label='精选推荐'
