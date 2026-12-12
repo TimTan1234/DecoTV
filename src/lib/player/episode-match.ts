@@ -83,3 +83,19 @@ export function compatibleDuration(
   if (!previous || !Number.isFinite(previous)) return true;
   return Math.abs(previous - next) <= Math.max(90, previous * 0.2);
 }
+
+/**
+ * 换源后的续播位置。两个版本时长不同多半是片头或片尾长度不同，
+ * 无法确定差在哪一端：新版本更短时回退差值，更长时保持原位置，
+ * 保证不漏看，最多重看「时长差」这么多。
+ */
+export function mapResumePosition(
+  position: number,
+  fromDuration: number | undefined,
+  toDuration: number | undefined,
+): number {
+  if (!(position > 0) || !fromDuration || !toDuration) return position;
+  const diff = toDuration - fromDuration;
+  if (diff >= -3) return position;
+  return Math.max(0, position + diff);
+}

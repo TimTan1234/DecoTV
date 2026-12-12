@@ -34,6 +34,35 @@ export interface PlaybackProbeResult {
   resolvedUrl?: string;
   mediaType?: PlaybackProbeMediaType;
   failureKind?: PlaybackProbeFailureKind;
+  mediaFingerprint?: string;
+}
+
+/** 分片所在主机（代理地址取 url 参数里的上游地址） */
+function mediaHostOf(segmentUrl: string): string | undefined {
+  try {
+    const parsed = new URL(segmentUrl);
+    const upstream = parsed.searchParams.get('url');
+    if (upstream && /^https?:\/\//i.test(upstream)) {
+      return new URL(upstream).hostname.toLowerCase();
+    }
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/** 同一服务器上的同一视频：分片主机、总时长（秒）和分片数都相同 */
+export function buildMediaFingerprint(inspection: {
+  durationSeconds?: number;
+  firstSegmentUrl?: string;
+  segmentCount: number;
+}): string | undefined {
+  if (!inspection.durationSeconds || !inspection.firstSegmentUrl) {
+    return undefined;
+  }
+  const host = mediaHostOf(inspection.firstSegmentUrl);
+  if (!host) return undefined;
+  return `${host}|${Math.round(inspection.durationSeconds)}|${inspection.segmentCount}`;
 }
 
 export function selectEffectivePlaybackTarget(input: {
@@ -71,6 +100,7 @@ interface PlaylistInspection {
   bandwidthBps?: number;
   firstVariantUrl?: string;
   firstSegmentUrl?: string;
+  segmentCount: number;
   samples: string[];
 }
 
@@ -506,6 +536,7 @@ export function inspectHlsPlaylist(
     quality: qualityFromHeight(videoVariant ? bestHeight : maxHeight),
     firstVariantUrl: videoVariant || variants[0],
     firstSegmentUrl: segments[0],
+    segmentCount: segments.length,
   };
 }
 
@@ -822,6 +853,7 @@ async function probeHlsPlaybackUrl(
       return {
         ...segmentResult,
         durationSeconds: inspection.durationSeconds,
+        mediaFingerprint: buildMediaFingerprint(inspection),
         bandwidthBps,
         quality,
         pingTime: playlistInfo.elapsedMs || segmentResult.pingTime,

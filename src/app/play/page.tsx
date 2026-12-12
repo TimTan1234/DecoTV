@@ -22,14 +22,20 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import { getAllPlayRecords, type PlayRecord } from '@/lib/db.client';
 import { consumeDetailSourcesCache } from '@/lib/detail-sources-cache';
 import { findLatestMatchingPlayRecord } from '@/lib/play-record-dedupe';
-import { compatibleDuration, matchEpisode } from '@/lib/player/episode-match';
-import { findUnsupportedHlsVideoCodec } from '@/lib/player/hls-config';
+import {
+  compatibleDuration,
+  mapResumePosition,
+  matchEpisode,
+} from '@/lib/player/episode-match';
+import {
+  describeHlsError,
+  findUnsupportedHlsVideoCodec,
+} from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { matchesPlayTarget } from '@/lib/player/more-sources';
 import { sortByPlaybackHistory } from '@/lib/player/source-cooldown';
 import { SearchResult } from '@/lib/types';
 import { generateCacheKey, globalCache } from '@/lib/unified-cache';
-import { type VideoSourceFailureKind } from '@/lib/utils';
 import { useAudioTracks } from '@/hooks/play/useAudioTracks';
 import { usePlayKeyboardAndWakeLock } from '@/hooks/play/usePlayKeyboardAndWakeLock';
 import {
@@ -1115,7 +1121,9 @@ function PlayPageClient() {
     if (resumeTimeRef.current && resumeTimeRef.current > 0) {
       try {
         const duration = player.duration || 0;
-        let target = resumeTimeRef.current;
+        let target = pending
+          ? mapResumePosition(resumeTimeRef.current, pending.duration, duration)
+          : resumeTimeRef.current;
         if (duration && target >= duration - 2) {
           target = Math.max(0, duration - 5);
         }
@@ -1259,21 +1267,12 @@ function PlayPageClient() {
     console.error('HLS Error:', data);
     if (!data?.fatal) return;
 
-    const details = String(data?.details || '');
-    const failFast =
-      /manifest|levelLoadError|levelLoadTimeOut|keyLoadError/i.test(details);
-    const message = /manifest/i.test(details)
-      ? '播放清单不可访问或格式异常'
-      : /frag/i.test(details)
-        ? '媒体分片加载失败，源不稳定'
-        : /buffer|media|codec/i.test(details)
-          ? '浏览器解码失败，源可能不兼容'
-          : 'HLS 加载失败';
-    const hlsFailureKind: VideoSourceFailureKind = /buffer|media|codec/i.test(
-      details,
-    )
-      ? 'media'
-      : 'fragment';
+    const {
+      message,
+      kind: hlsFailureKind,
+      failFast,
+      slow,
+    } = describeHlsError(String(data?.details || ''));
 
     // 这里不能 destroy：实例由播放器持有，换源时还会复用，只停止加载即可
     switch (data.type) {
@@ -1286,7 +1285,17 @@ function PlayPageClient() {
         }
         hls.stopLoad();
         if (retryCurrentSourceDirectly(message)) return;
-        autoSwitchToNextVerifiedSourceRef.current(message, hlsFailureKind);
+        // 分片下载慢：没有备用源时恢复加载，继续缓冲而不是报错
+        if (
+          !autoSwitchToNextVerifiedSourceRef.current(
+            message,
+            hlsFailureKind,
+            slow,
+          ) &&
+          slow
+        ) {
+          hls.startLoad();
+        }
         break;
       case Hls.ErrorTypes.MEDIA_ERROR:
         if (hlsRecoveryRef.current.media < 1) {
@@ -1296,7 +1305,7 @@ function PlayPageClient() {
           return;
         }
         hls.stopLoad();
-        autoSwitchToNextVerifiedSourceRef.current(message, 'media');
+        autoSwitchToNextVerifiedSourceRef.current(message, hlsFailureKind);
         break;
       default:
         console.log('无法恢复的错误');

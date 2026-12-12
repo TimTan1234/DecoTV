@@ -196,45 +196,83 @@ export function createAdFilterLoader(
   };
 }
 
-function extractHlsVideoCodecs(levels: any[] | undefined): string[] {
-  if (!Array.isArray(levels)) return [];
-
+function extractLevelVideoCodecs(level: any): string[] {
   const codecs = new Set<string>();
-  for (const level of levels) {
-    const rawValues = [
-      level?.videoCodec,
-      level?.attrs?.CODECS,
-      level?.attrs?.codecs,
-    ];
-
-    for (const rawValue of rawValues) {
-      if (typeof rawValue !== 'string') continue;
-      for (const codec of rawValue.split(',')) {
-        const normalized = codec.trim().replace(/^"|"$/g, '');
-        if (/^(avc1|avc3|hev1|hvc1|av01|vp09|vp8)/i.test(normalized)) {
-          codecs.add(normalized);
-        }
+  const rawValues = [
+    level?.videoCodec,
+    level?.attrs?.CODECS,
+    level?.attrs?.codecs,
+  ];
+  for (const rawValue of rawValues) {
+    if (typeof rawValue !== 'string') continue;
+    for (const codec of rawValue.split(',')) {
+      const normalized = codec.trim().replace(/^"|"$/g, '');
+      if (/^(avc1|avc3|hev1|hvc1|av01|vp09|vp8)/i.test(normalized)) {
+        codecs.add(normalized);
       }
     }
   }
-
   return [...codecs];
 }
 
-/** 返回第一个当前浏览器无法解码的视频编码，全部支持时返回 null */
+/**
+ * 所有声明了视频编码的清晰度都无法解码时，返回第一个不支持的编码；
+ * 只要有一个清晰度能解码（hls.js 会自动跳过其余的），或没有声明编码，就返回 null。
+ */
 export function findUnsupportedHlsVideoCodec(levels: any[] | undefined) {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || !Array.isArray(levels)) return null;
 
   const mediaSource =
     window.MediaSource || (window as any).WebKitMediaSource || null;
   if (!mediaSource?.isTypeSupported) return null;
 
-  for (const codec of extractHlsVideoCodecs(levels)) {
-    const mime = `video/mp4; codecs="${codec}"`;
-    if (!mediaSource.isTypeSupported(mime)) {
-      return codec;
-    }
+  let firstUnsupported: string | null = null;
+  for (const level of levels) {
+    const codecs = extractLevelVideoCodecs(level);
+    if (codecs.length === 0) continue;
+    const unsupported = codecs.find(
+      (codec) => !mediaSource.isTypeSupported(`video/mp4; codecs="${codec}"`),
+    );
+    if (!unsupported) return null;
+    firstUnsupported ??= unsupported;
   }
 
-  return null;
+  return firstUnsupported;
+}
+
+export interface HlsErrorInfo {
+  message: string;
+  kind: 'timeout' | 'manifest' | 'fragment' | 'media';
+  /** 清单、密钥类错误：重试也没用，直接换源 */
+  failFast: boolean;
+  /** 分片下载慢：保留播放器继续缓冲比报错更好 */
+  slow: boolean;
+}
+
+/** 按 hls.js 的 ErrorDetails 区分网络缓慢、分片超时、编码错误和接口失效 */
+export function describeHlsError(details: string): HlsErrorInfo {
+  const info = (
+    message: string,
+    kind: HlsErrorInfo['kind'],
+    failFast = false,
+    slow = false,
+  ): HlsErrorInfo => ({ message, kind, failFast, slow });
+  if (/^frag\w*TimeOut$/i.test(details))
+    return info('网络较慢，媒体分片下载超时', 'timeout', false, true);
+  if (/^(manifest|level|key)\w*TimeOut$/i.test(details))
+    return info('播放接口响应超时，清单未能加载', 'timeout', true);
+  if (/IncompatibleCodecs|AddCodec/i.test(details))
+    return info('视频编码不兼容，浏览器无法解码', 'media');
+  if (/^(manifest|level)(Parsing|Empty)/i.test(details))
+    return info('播放清单格式异常，接口可能已失效', 'manifest', true);
+  if (/^(manifest|level)LoadError$/i.test(details))
+    return info('播放接口失效，清单无法访问', 'manifest', true);
+  if (/^key/i.test(details)) return info('解密密钥加载失败', 'manifest', true);
+  if (/^frag(Parsing|Decrypt)/i.test(details))
+    return info('媒体分片损坏，无法解析', 'media');
+  if (/^frag/i.test(details))
+    return info('媒体分片加载失败，源不稳定', 'fragment');
+  if (/buffer|media|codec/i.test(details))
+    return info('浏览器解码失败，源可能不兼容', 'media');
+  return info('HLS 加载失败', 'fragment');
 }

@@ -1,6 +1,9 @@
 import type { PlaybackProbeResult } from './playback-probe';
 
 type Job = { foreground: boolean; start: () => void };
+
+/** 测速请求最多排队这么久；客户端的等待时间要包含这一段。 */
+export const PROBE_QUEUE_WAIT_MS = 4000;
 type Session = { at: number; mbps: number | null; user: string };
 type Observation = { hd: number; sd: number; failed: number };
 
@@ -87,12 +90,14 @@ export class PlaybackRuntime {
   }
 
   // 空 key 的私有流也受并发约束，但不进入共享缓存和合并表。
+  // 排队和实际测速分开计时：排队等待超过 queueTimeout 时放弃，开始测速后仍有完整的 timeout。
   probe(
     key: string,
     foreground: boolean,
     timeout: number,
-    run: (remaining: number) => Promise<PlaybackProbeResult>,
+    run: (timeoutMs: number) => Promise<PlaybackProbeResult>,
     refresh = false,
+    queueTimeout = timeout,
   ): Promise<PlaybackProbeResult> {
     const start = Date.now();
     const cached = this.cache.get(key);
@@ -110,7 +115,12 @@ export class PlaybackRuntime {
       }
       return existing.promise;
     }
-    const { promise, job } = this.schedule(foreground, timeout, run);
+    const { promise, job } = this.schedule(
+      foreground,
+      timeout,
+      run,
+      queueTimeout,
+    );
     if (key) {
       this.pending.set(key, { promise, job });
       void promise.then(
@@ -134,9 +144,9 @@ export class PlaybackRuntime {
   private schedule<T>(
     foreground: boolean,
     timeout: number,
-    run: (remaining: number) => Promise<T>,
+    run: (timeoutMs: number) => Promise<T>,
+    queueTimeout = timeout,
   ) {
-    const start = Date.now();
     const job: Job = { foreground, start: () => undefined };
     const promise = new Promise<T>((resolve, reject) => {
       if (this.queue.length >= 96) {
@@ -148,11 +158,11 @@ export class PlaybackRuntime {
         if (index < 0) return;
         this.queue.splice(index, 1);
         reject(new Error('等待测速超时'));
-      }, timeout);
+      }, queueTimeout);
       job.start = () => {
         clearTimeout(timer);
         Promise.resolve()
-          .then(() => run(Math.max(1, timeout - (Date.now() - start))))
+          .then(() => run(timeout))
           .finally(() => {
             this.running--;
             if (!job.foreground) this.background--;

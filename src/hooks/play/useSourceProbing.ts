@@ -11,6 +11,7 @@ import {
   useState,
 } from 'react';
 
+import { PROBE_QUEUE_WAIT_MS } from '@/lib/playback-runtime';
 import {
   isClientDirectEnabled,
   isSamePlayerMedia,
@@ -48,6 +49,7 @@ import {
   comparePlaybackMetrics,
   hasMeasuredMediaThroughput,
   isPlayableFallbackResult,
+  isRetryableProbeResult,
   isVerifiedPlaybackResult,
   playbackPriority,
   rankBackupSources,
@@ -111,10 +113,17 @@ const SOURCE_PROBE_AUTO_CONCURRENCY = 3;
 const SOURCE_PROBE_MANUAL_CONCURRENCY = 2;
 const SOURCE_PROBE_TIMEOUT_MS = 5000;
 const SOURCE_PROBE_MANUAL_TIMEOUT_MS = 10000;
-const INITIAL_PREFER_PROBE_TIMEOUT_MS = 4000;
-const INITIAL_PREFER_MAX_WAIT_MS = 4500;
+// 首播优选：单个源的网络测速预算，以及首轮筛选最多等待多久。
+// 首轮结束时还没测完的源不取消，留在后台测完，结果用于后续换源。
+const INITIAL_PREFER_PROBE_TIMEOUT_MS = 6000;
+const INITIAL_PREFER_MAX_WAIT_MS = 6000;
+const INITIAL_PREFER_ACCEPTABLE_STARTUP_MS = 4000;
+// 服务端排队上限之外，再留一点地址解析的余量
+const PROBE_CLIENT_GRACE_MS = PROBE_QUEUE_WAIT_MS + 1000;
 const PLAYBACK_STARTUP_FAILOVER_MS = 12000;
-const PLAYBACK_VISUAL_WATCHDOG_DELAY_MS = 6500;
+// 首片仍在下载时最多再等这么多轮（每轮 PLAYBACK_STARTUP_FAILOVER_MS）
+const PLAYBACK_STARTUP_SLOW_EXTENSIONS = 3;
+const PLAYBACK_VISUAL_WATCHDOG_PROGRESS_SECONDS = 5;
 const PLAYBACK_VISUAL_WATCHDOG_INTERVAL_MS = 1500;
 
 export function getSourceProbeKey(source: Pick<SearchResult, 'source' | 'id'>) {
@@ -163,7 +172,7 @@ function normalizePlaybackErrorMessage(message: string | undefined): string {
   if (/manifest/i.test(raw)) return '播放清单不可访问或格式异常';
   if (/frag/i.test(raw)) return '媒体分片加载失败，源不稳定';
   if (/media/i.test(raw)) return '媒体格式不兼容或解码失败';
-  if (/resolver|resolve/i.test(raw)) return '播放地址解析失败';
+  if (/resolver|resolve/i.test(raw)) return '播放接口失效，地址解析失败';
   if (/invalid/i.test(raw)) return '播放地址无效';
   return raw;
 }
@@ -282,6 +291,16 @@ export function useSourceProbing({
   onSwitchSource,
 }: UseSourceProbingOptions) {
   const activity = usePlaybackActivity(playerRef, currentSource, videoUrl);
+  // 当前页面累计收到的分片字节，起播超时据此区分「慢」和「断」
+  const loadedBytesRef = useRef(0);
+  const activityAddBytes = activity.addBytes;
+  const addPlaybackBytes = useCallback(
+    (size: number) => {
+      loadedBytesRef.current += size;
+      activityAddBytes(size);
+    },
+    [activityAddBytes],
+  );
   // 「搜索更多源」（候选源扩大搜索）状态，每次进入页面只成功执行一次
   const [moreSources, setMoreSources] = useState<MoreSourcesState>({
     state: 'idle',
@@ -317,6 +336,11 @@ export function useSourceProbing({
     });
   const sourceProbeScopeRef = useRef('');
   const sourceProbeControllerRef = useRef<AbortController | null>(null);
+  // 首播优选留在后台的测速；换集或离开页面时取消
+  const preferProbeControllerRef = useRef<AbortController | null>(null);
+  const inflightProbesRef = useRef<Map<string, Promise<VideoSourceTestResult>>>(
+    new Map(),
+  );
   const sourceProbeRunIdRef = useRef(0);
   const playbackFailureKeysRef = useRef<Set<string>>(new Set());
   const shortStallPenaltyRef = useRef<Set<string>>(new Set());
@@ -330,7 +354,6 @@ export function useSourceProbing({
   const playbackVisualWatchdogTimerRef = useRef<ReturnType<
     typeof setInterval
   > | null>(null);
-  const playbackVisualWatchdogStartedAtRef = useRef(0);
   const directPlaybackRetryKeysRef = useRef<Set<string>>(new Set());
   const autoSwitchToNextVerifiedSourceRef = useRef<
     (
@@ -345,6 +368,8 @@ export function useSourceProbing({
   useEffect(() => {
     sourceVideoInfoMapRef.current = sourceVideoInfoMap;
   }, [sourceVideoInfoMap]);
+
+  useEffect(() => () => preferProbeControllerRef.current?.abort(), []);
 
   useEffect(() => {
     availableSourcesRef.current = availableSources;
@@ -596,123 +621,150 @@ export function useSourceProbing({
       } = options;
 
       const cached = sourceVideoInfoMapRef.current.get(sourceKey);
-      if (!force && cached && !cached.fromCache) return cached;
-
-      const probeController = new AbortController();
-      const abortFromParent = () => probeController.abort();
-      if (signal?.aborted) {
-        probeController.abort();
-      } else {
-        signal?.addEventListener('abort', abortFromParent, { once: true });
+      // 超时只说明当时没测完，下次自动测速要重新验证
+      if (
+        !force &&
+        cached &&
+        !cached.fromCache &&
+        !isRetryableProbeResult(cached)
+      ) {
+        return cached;
       }
-      const probeTimer = setTimeout(() => probeController.abort(), timeoutMs);
+      const inflight = inflightProbesRef.current.get(sourceKey);
+      if (!force && inflight) return inflight;
 
-      if (track) {
-        setSourceTestingKeys((prev) => {
-          const next = new Set(prev);
-          next.add(sourceKey);
-          return next;
-        });
-      }
-
-      const episodeUrl = options.episodeUrl ?? getSourceEpisodeUrl(source);
-      try {
-        if (!episodeUrl) {
-          const result = buildSourceProbeFailure('没有可用播放地址', 'empty');
-          mergeSourceProbeResult(source, result, { force, episodeUrl });
-          return result;
+      const run = async (): Promise<VideoSourceTestResult> => {
+        const probeController = new AbortController();
+        const abortFromParent = () => probeController.abort();
+        if (signal?.aborted) {
+          probeController.abort();
+        } else {
+          signal?.addEventListener('abort', abortFromParent, { once: true });
         }
-
-        const serverProbe = await probePlaybackSourceOnServer(
-          episodeUrl,
-          source.source,
-          timeoutMs,
-          probeController.signal,
-          options.position,
-          options.sample,
-          !track ? 'play' : force ? 'manual' : undefined,
+        // timeoutMs 是服务端的网络测速预算；客户端还要等服务端排队
+        const probeTimer = setTimeout(
+          () => probeController.abort(),
+          timeoutMs + PROBE_CLIENT_GRACE_MS,
         );
-        if (probeController.signal.aborted) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
 
-        const playbackUrl =
-          serverProbe.playbackUrl || serverProbe.resolvedUrl || '';
-        const mediaType = (serverProbe.mediaType ||
-          'unknown') as PlaybackMediaType;
-        if (playbackUrl && mediaType !== 'page') {
-          playbackUrlCacheRef.current.set(
-            `${source.source}|${episodeUrl}`,
-            playbackUrl,
-          );
-        }
-
-        if (!playbackUrl || mediaType === 'page') {
-          const result =
-            serverProbe.status === 'partial' && !serverProbe.hasError
-              ? ({
-                  ...serverProbe,
-                  resolvedUrl: playbackUrl || serverProbe.resolvedUrl,
-                  mediaType,
-                  failureKind: inferFailureKind(serverProbe) || 'resolver',
-                } as VideoSourceTestResult)
-              : buildSourceProbeFailure(
-                  serverProbe.message ||
-                    serverProbe.error ||
-                    '未解析到可播放媒体地址',
-                  'resolver',
-                  {
-                    resolvedUrl: playbackUrl || serverProbe.resolvedUrl,
-                    mediaType,
-                  },
-                );
-          mergeSourceProbeResult(source, result, { force, episodeUrl });
-          return result;
-        }
-
-        const declared = normalizeResolutionLevel(
-          source.resolution_level || source.resolution || source.quality_tag,
-        );
-        const result: VideoSourceTestResult = {
-          ...serverProbe,
-          quality:
-            !normalizeResolutionLevel(serverProbe.quality) && declared
-              ? formatResolutionLabel(declared)
-              : serverProbe.quality,
-          resolvedUrl: playbackUrl,
-          mediaType,
-          failureKind: inferFailureKind(serverProbe),
-        };
-        mergeSourceProbeResult(source, result, { force, episodeUrl });
-        return result;
-      } catch (error) {
-        if (isAbortError(error) || signal?.aborted) {
-          if (signal?.aborted) throw error;
-          const result = buildSourceProbePartial(
-            '预检超时，播放时继续验证',
-            'timeout',
-          );
-          mergeSourceProbeResult(source, result, { force, episodeUrl });
-          return result;
-        }
-
-        const result = buildSourceProbeFailure(
-          error instanceof Error ? error.message : '检测失败',
-          'unknown',
-        );
-        mergeSourceProbeResult(source, result, { force, episodeUrl });
-        return result;
-      } finally {
-        clearTimeout(probeTimer);
-        signal?.removeEventListener('abort', abortFromParent);
         if (track) {
           setSourceTestingKeys((prev) => {
             const next = new Set(prev);
-            next.delete(sourceKey);
+            next.add(sourceKey);
             return next;
           });
         }
-      }
+
+        const episodeUrl = options.episodeUrl ?? getSourceEpisodeUrl(source);
+        try {
+          if (!episodeUrl) {
+            const result = buildSourceProbeFailure('没有可用播放地址', 'empty');
+            mergeSourceProbeResult(source, result, { force, episodeUrl });
+            return result;
+          }
+
+          const serverProbe = await probePlaybackSourceOnServer(
+            episodeUrl,
+            source.source,
+            timeoutMs,
+            probeController.signal,
+            options.position,
+            options.sample,
+            !track ? 'play' : force ? 'manual' : undefined,
+          );
+          if (probeController.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+
+          const playbackUrl =
+            serverProbe.playbackUrl || serverProbe.resolvedUrl || '';
+          const mediaType = (serverProbe.mediaType ||
+            'unknown') as PlaybackMediaType;
+          if (playbackUrl && mediaType !== 'page') {
+            playbackUrlCacheRef.current.set(
+              `${source.source}|${episodeUrl}`,
+              playbackUrl,
+            );
+          }
+
+          if (!playbackUrl || mediaType === 'page') {
+            const result =
+              serverProbe.status === 'partial' && !serverProbe.hasError
+                ? ({
+                    ...serverProbe,
+                    resolvedUrl: playbackUrl || serverProbe.resolvedUrl,
+                    mediaType,
+                    failureKind: inferFailureKind(serverProbe) || 'resolver',
+                  } as VideoSourceTestResult)
+                : buildSourceProbeFailure(
+                    serverProbe.message ||
+                      serverProbe.error ||
+                      '未解析到可播放媒体地址',
+                    'resolver',
+                    {
+                      resolvedUrl: playbackUrl || serverProbe.resolvedUrl,
+                      mediaType,
+                    },
+                  );
+            mergeSourceProbeResult(source, result, { force, episodeUrl });
+            return result;
+          }
+
+          const declared = normalizeResolutionLevel(
+            source.resolution_level || source.resolution || source.quality_tag,
+          );
+          const result: VideoSourceTestResult = {
+            ...serverProbe,
+            quality:
+              !normalizeResolutionLevel(serverProbe.quality) && declared
+                ? formatResolutionLabel(declared)
+                : serverProbe.quality,
+            resolvedUrl: playbackUrl,
+            mediaType,
+            failureKind: inferFailureKind(serverProbe),
+          };
+          mergeSourceProbeResult(source, result, { force, episodeUrl });
+          return result;
+        } catch (error) {
+          if (isAbortError(error) || signal?.aborted) {
+            if (signal?.aborted) throw error;
+            const result = buildSourceProbePartial(
+              '预检超时，播放时继续验证',
+              'timeout',
+            );
+            mergeSourceProbeResult(source, result, { force, episodeUrl });
+            return result;
+          }
+
+          const result = buildSourceProbeFailure(
+            error instanceof Error ? error.message : '检测失败',
+            'unknown',
+          );
+          mergeSourceProbeResult(source, result, { force, episodeUrl });
+          return result;
+        } finally {
+          clearTimeout(probeTimer);
+          signal?.removeEventListener('abort', abortFromParent);
+          if (track) {
+            setSourceTestingKeys((prev) => {
+              const next = new Set(prev);
+              next.delete(sourceKey);
+              return next;
+            });
+          }
+        }
+      };
+
+      // 同一个源只跑一个测速，非强制的请求直接复用进行中的结果
+      const promise = run();
+      inflightProbesRef.current.set(sourceKey, promise);
+      const release = () => {
+        if (inflightProbesRef.current.get(sourceKey) === promise) {
+          inflightProbesRef.current.delete(sourceKey);
+        }
+      };
+      promise.then(release, release);
+      return promise;
     },
     [getSourceEpisodeUrl, mergeSourceProbeResult, probePlaybackSourceOnServer],
   );
@@ -921,28 +973,35 @@ export function useSourceProbing({
       ),
     );
 
-    const autoProbeTimeoutMs = INITIAL_PREFER_PROBE_TIMEOUT_MS;
-    const acceptableStartupMs = INITIAL_PREFER_PROBE_TIMEOUT_MS;
-
-    // 首个可播结果到达后，再给并发候选 600ms 比较时间。
+    // 首轮快速筛选：首个可播结果到达后再给并发候选 600ms 比较时间，
+    // 最多等 INITIAL_PREFER_MAX_WAIT_MS。到点后不再派发新的源，
+    // 已在测的慢源不取消，留在后台测完，结果写入测速表供换源使用。
     const concurrency = Math.min(3, sources.length);
+    preferProbeControllerRef.current?.abort();
     const controller = new AbortController();
+    preferProbeControllerRef.current = controller;
     const allResults: Array<{
       source: SearchResult;
       testResult: VideoSourceTestResult;
     }> = [];
     let nextSourceIndex = 0;
     let hasAcceptableResult = false;
+    let roundOver = false;
+    let endRound: () => void = () => undefined;
+    const roundEnded = new Promise<void>((resolve) => {
+      endRound = () => {
+        roundOver = true;
+        resolve();
+      };
+    });
     let comparisonTimer: ReturnType<typeof setTimeout> | undefined;
-    const deadlineTimer = setTimeout(() => {
-      controller.abort();
-    }, INITIAL_PREFER_MAX_WAIT_MS);
+    const deadlineTimer = setTimeout(endRound, INITIAL_PREFER_MAX_WAIT_MS);
 
     const incompatible = new Set<SearchResult>();
     const probeSource = async (source: SearchResult) => {
       const testResult = await probePlaybackSource(source, {
         force: true,
-        timeoutMs: autoProbeTimeoutMs,
+        timeoutMs: INITIAL_PREFER_PROBE_TIMEOUT_MS,
         signal: controller.signal,
         track: false,
         episodeUrl:
@@ -972,23 +1031,23 @@ export function useSourceProbing({
     };
 
     const runProbeWorker = async () => {
-      while (!hasAcceptableResult && !controller.signal.aborted) {
+      while (!hasAcceptableResult && !roundOver && !controller.signal.aborted) {
         const sourceIndex = nextSourceIndex++;
         if (sourceIndex >= sources.length) return;
 
         try {
           const result = await probeSource(sources[sourceIndex]);
-          if (controller.signal.aborted && hasAcceptableResult) return;
+          if (roundOver) return;
           allResults.push(result);
 
           if (
             isVerifiedPlaybackResult(result.testResult) &&
             playbackPriority(result.testResult) === 0 &&
             (result.testResult.startupTimeMs ?? Number.POSITIVE_INFINITY) <=
-              acceptableStartupMs
+              INITIAL_PREFER_ACCEPTABLE_STARTUP_MS
           ) {
             hasAcceptableResult = true;
-            comparisonTimer ??= setTimeout(() => controller.abort(), 600);
+            comparisonTimer ??= setTimeout(endRound, 600);
             return;
           }
         } catch (error) {
@@ -1000,9 +1059,11 @@ export function useSourceProbing({
       }
     };
 
-    await Promise.all(
-      Array.from({ length: concurrency }, () => runProbeWorker()),
-    );
+    await Promise.race([
+      Promise.all(Array.from({ length: concurrency }, () => runProbeWorker())),
+      roundEnded,
+    ]);
+    roundOver = true;
     clearTimeout(deadlineTimer);
     clearTimeout(comparisonTimer);
 
@@ -1067,6 +1128,7 @@ export function useSourceProbing({
         previousScope !== '' && scopeKey.startsWith(`${previousScope}|`);
       if (!isAppendOnly) {
         sourceProbeControllerRef.current?.abort();
+        preferProbeControllerRef.current?.abort();
         sourceVideoInfoMapRef.current = new Map();
         setSourceVideoInfoMap(new Map());
         setSourceTestingKeys(new Set());
@@ -1290,11 +1352,12 @@ export function useSourceProbing({
 
   const startPlaybackVisualWatchdog = () => {
     clearPlaybackVisualWatchdog();
-    playbackVisualWatchdogStartedAtRef.current = Date.now();
+    // 只累计真实推进的播放时间：缓冲、拖动、暂停期间没有画面不算编码问题。
+    let lastPosition = Number.NaN;
+    let advancedSeconds = 0;
 
     playbackVisualWatchdogTimerRef.current = setInterval(() => {
-      const player = playerRef.current;
-      const video = player?.video as HTMLVideoElement | undefined;
+      const video = playerRef.current?.video as HTMLVideoElement | undefined;
       if (!video || video.paused || video.ended) return;
 
       if (video.videoWidth > 0 && video.videoHeight > 0) {
@@ -1302,17 +1365,14 @@ export function useSourceProbing({
         return;
       }
 
-      const hasStarted =
-        Number(video.currentTime || player?.currentTime || 0) > 2 ||
-        Number(video.duration || player?.duration || 0) > 0;
-      if (!hasStarted) return;
-
-      if (
-        Date.now() - playbackVisualWatchdogStartedAtRef.current <
-        PLAYBACK_VISUAL_WATCHDOG_DELAY_MS
-      ) {
-        return;
+      const position = video.currentTime || 0;
+      const delta = position - lastPosition;
+      lastPosition = position;
+      if (video.seeking || video.readyState < 2) return;
+      if (delta > 0 && delta <= 3 * (video.playbackRate || 1)) {
+        advancedSeconds += delta;
       }
+      if (advancedSeconds < PLAYBACK_VISUAL_WATCHDOG_PROGRESS_SECONDS) return;
 
       clearPlaybackVisualWatchdog();
       autoSwitchToNextVerifiedSourceRef.current(
@@ -1382,22 +1442,51 @@ export function useSourceProbing({
       return;
     }
 
-    const arm = () => {
+    let slowExtensions = 0;
+    const loadedMark = () => {
+      const video = playerRef.current?.video;
+      const buffered = video?.buffered;
+      const bufferedEnd =
+        buffered && buffered.length ? buffered.end(buffered.length - 1) : 0;
+      return loadedBytesRef.current + bufferedEnd;
+    };
+    const arm = (resetExtensions = true) => {
       if (playbackStartupTimerRef.current) {
         clearTimeout(playbackStartupTimerRef.current);
       }
+      if (resetExtensions) slowExtensions = 0;
+      const markAtArm = loadedMark();
       playbackStartupTimerRef.current = setTimeout(() => {
         if (playbackCanPlayRef.current) return;
         const player = playerRef.current;
         // 解析清单即可得到时长，只有取得媒体数据才算起播成功。
         if (!player?.video || player.video.readyState >= 2) return;
 
-        const reason = '首片加载超时，未取得媒体分片';
+        // 还在收数据只是慢：保留播放器继续缓冲，不急着换源。
+        if (
+          loadedMark() > markAtArm &&
+          slowExtensions < PLAYBACK_STARTUP_SLOW_EXTENSIONS
+        ) {
+          slowExtensions++;
+          if (slowExtensions === 1) {
+            shortStallCallbacksRef.current.showToast(
+              '网络较慢，首片仍在加载，继续缓冲中',
+              'info',
+            );
+          }
+          arm(false);
+          return;
+        }
+
+        const reason =
+          loadedMark() > markAtArm
+            ? '网络过慢，首片长时间未加载完成'
+            : '首片加载超时，未收到媒体数据';
         if (retryCurrentSourceDirectlyRef.current(reason)) return;
-        autoSwitchToNextVerifiedSourceRef.current(reason);
+        autoSwitchToNextVerifiedSourceRef.current(reason, 'timeout', true);
       }, PLAYBACK_STARTUP_FAILOVER_MS);
     };
-    armPlaybackStartupTimerRef.current = arm;
+    armPlaybackStartupTimerRef.current = () => arm();
     arm();
 
     const isStalled = createStallDetector();
@@ -1581,9 +1670,16 @@ export function useSourceProbing({
                   Date.now() - lastShortStallSwitchRef.current < 90000
                 )
                   return;
+                const currentFingerprint = sourceVideoInfoMapRef.current.get(
+                  getSourceProbeKey({ source: currentSource, id: currentId }),
+                )?.mediaFingerprint;
                 const best = results
                   .filter(
                     ({ result }) =>
+                      !(
+                        currentFingerprint &&
+                        result.mediaFingerprint === currentFingerprint
+                      ) &&
                       isSustainableBackup(result, currentVideo.playbackRate) &&
                       compatibleDuration(
                         currentVideo.duration,
@@ -1706,6 +1802,10 @@ export function useSourceProbing({
           buildSourceProbeFailure(reason, failureKind, {
             resolvedUrl: videoUrl,
             mediaType: isLikelyHlsUrl(videoUrl) ? 'hls' : 'unknown',
+            // 保留指纹，换源时跳过同一服务器上的同一视频
+            mediaFingerprint: sourceVideoInfoMapRef.current.get(
+              getSourceProbeKey(currentDetail),
+            )?.mediaFingerprint,
           }),
           { force: true },
         );
@@ -1717,7 +1817,7 @@ export function useSourceProbing({
         if (stalled) {
           // 保留播放器继续缓冲，也允许后续致命错误重新选择备用源。
           playbackFailureKeysRef.current.delete(currentFailureKey);
-          showToast('播放卡顿，暂无同集可用备用源，正在继续缓冲', 'info');
+          showToast(`${reason}，暂无可用备用源，继续缓冲`, 'info');
           return false;
         }
         setError(reason || '当前播放源不可用，暂无已验证可播放的备用源');
@@ -1740,7 +1840,7 @@ export function useSourceProbing({
   });
 
   return {
-    addPlaybackBytes: activity.addBytes,
+    addPlaybackBytes,
     moreSources,
     betterSourceHint,
     setBetterSourceHint,

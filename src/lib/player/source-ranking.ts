@@ -62,6 +62,18 @@ export function isPlayableFallbackResult(
   );
 }
 
+/** 只是当时没测完（超时），值得重新验证或直接尝试播放 */
+export function isRetryableProbeResult(
+  result: VideoSourceTestResult | undefined,
+): boolean {
+  return Boolean(
+    result &&
+    !result.hasError &&
+    result.status === 'partial' &&
+    result.failureKind === 'timeout',
+  );
+}
+
 export function getPlaybackEvidenceTier(
   result: VideoSourceTestResult | undefined,
 ): number {
@@ -148,7 +160,11 @@ export function comparePlaybackMetrics(
   return comparePositiveLowerFirst(a.pingTime, b.pingTime);
 }
 
-/** 只用本集实测结果换源，避免同一分片在不同源名之间反复失败。 */
+/**
+ * 本集换源候选：优先实测可播的源，其次可连通的源；都没有时，
+ * 测速超时、尚未测完或只有缓存占位的源也拿来尝试播放，而不是直接报错。
+ * 和当前源（或彼此）媒体指纹相同的线路是同一服务器上的同一视频，只保留一个。
+ */
 export function rankBackupSources<
   T extends { source: string; id: string; episodes: string[] },
 >(
@@ -163,7 +179,8 @@ export function rankBackupSources<
   position?: number,
 ): T[] {
   const key = (item: T) => item.source + '-' + item.id;
-  const eligible = sources.filter((item) => {
+  const activeFingerprint = results.get(activeKey)?.mediaFingerprint;
+  const candidates = sources.filter((item) => {
     const index = matchEpisode(item, episodeIndex, current);
     const url = item.episodes?.[index]?.trim();
     const result = results.get(key(item));
@@ -173,14 +190,38 @@ export function rankBackupSources<
       key(item) !== activeKey &&
       !failed.has(key(item) + '-' + index) &&
       compatibleDuration(duration, result?.durationSeconds, position) &&
-      !result?.fromCache &&
-      isPlayableFallbackResult(result)
+      !(activeFingerprint && result?.mediaFingerprint === activeFingerprint)
     );
   });
-  const verified = eligible.filter((item) =>
-    isVerifiedPlaybackResult(results.get(key(item))),
+  const measured = (item: T) => {
+    const result = results.get(key(item));
+    return result && !result.fromCache ? result : undefined;
+  };
+  const verified = candidates.filter((item) =>
+    isVerifiedPlaybackResult(measured(item)),
   );
-  return (verified.length ? verified : eligible).sort((a, b) =>
-    comparePlaybackMetrics(results.get(key(a)), results.get(key(b))),
+  const playable = candidates.filter((item) =>
+    isPlayableFallbackResult(measured(item)),
   );
+  const retryable = candidates.filter((item) => {
+    const result = results.get(key(item));
+    return !result || result.fromCache || isRetryableProbeResult(result);
+  });
+  const tier = verified.length
+    ? verified
+    : playable.length
+      ? playable
+      : retryable;
+  const seen = new Set<string>();
+  return [...tier]
+    .sort((a, b) =>
+      comparePlaybackMetrics(results.get(key(a)), results.get(key(b))),
+    )
+    .filter((item) => {
+      const fingerprint = results.get(key(item))?.mediaFingerprint;
+      if (!fingerprint) return true;
+      if (seen.has(fingerprint)) return false;
+      seen.add(fingerprint);
+      return true;
+    });
 }

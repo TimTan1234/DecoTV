@@ -45,6 +45,8 @@ export interface VideoSourceTestResult {
   resolvedUrl?: string;
   mediaType?: PlaybackMediaType;
   failureKind?: VideoSourceFailureKind;
+  /** 媒体服务器 + 总时长 + 分片数，相同说明是同一服务器上的同一视频 */
+  mediaFingerprint?: string;
   /** 来自本地测速缓存的占位结果，实测结果回来后会被覆盖 */
   fromCache?: boolean;
 }

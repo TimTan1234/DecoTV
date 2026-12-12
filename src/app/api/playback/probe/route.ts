@@ -11,7 +11,7 @@ import {
   probePlaybackUrl,
   selectEffectivePlaybackTarget,
 } from '@/lib/playback-probe';
-import { playbackRuntime } from '@/lib/playback-runtime';
+import { playbackRuntime, PROBE_QUEUE_WAIT_MS } from '@/lib/playback-runtime';
 import { resolveExternalPlaybackUrl } from '@/lib/playback-url-resolver';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
@@ -253,20 +253,21 @@ export async function GET(request: NextRequest) {
       key,
       searchParams.get('priority') === 'play',
       timeoutMs,
-      (remaining) =>
+      (networkTimeoutMs) =>
         probePlaybackUrl(playbackUrl, {
           request,
-          timeoutMs: remaining,
+          timeoutMs: networkTimeoutMs,
           sample,
           position: seconds,
           referer: resolution.referer,
           mediaType: resolution.mediaType,
         }),
       searchParams.get('refresh') === '1',
+      PROBE_QUEUE_WAIT_MS,
     )
     .catch(() =>
       buildProbePartial({
-        message: '测速繁忙，等待播放验证',
+        message: '测速排队繁忙，未测网络，播放时继续验证',
         failureKind: 'timeout',
         mediaType: resolution.mediaType,
       }),
