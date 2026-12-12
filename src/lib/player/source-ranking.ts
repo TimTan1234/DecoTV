@@ -1,3 +1,4 @@
+import { compatibleDuration, matchEpisode } from './episode-match';
 import type { VideoSourceTestResult } from '../utils';
 import { normalizeResolutionLevel } from '../video-quality';
 
@@ -88,16 +89,37 @@ export function getResolutionSpeedTier(
 ): ResolutionSpeedTier {
   if (!result || !hasMeasuredMediaThroughput(result)) return 4;
   const level = normalizeResolutionLevel(result.quality);
-  const enough = (result.speedKBps || 0) >= getSufficientSpeedKBps(level);
+  const required =
+    result.bandwidthBps && result.bandwidthBps > 0
+      ? (result.bandwidthBps * 1.3) / 8192
+      : getSufficientSpeedKBps(level);
+  const enough = (result.speedKBps || 0) >= required;
   if (level >= 1080) return enough ? 1 : 3;
   if (level >= 720 && enough) return 2;
   return 4;
+}
+
+/** 在可播放结果中优先选择流畅高清；标清只作候补。 */
+export function playbackPriority(
+  result: VideoSourceTestResult | undefined,
+): number {
+  if (!result) return 4;
+  const height =
+    normalizeResolutionLevel(result.quality) || result.observedHeight || 0;
+  if (result.cooling) return 3;
+  if (height > 0 && height < 720) return 2;
+  if (height < (result.preferredMinHeight || 720)) return 1;
+  return getResolutionSpeedTier(result) <= 2 ? 0 : 1;
 }
 
 export function comparePlaybackMetrics(
   a: VideoSourceTestResult | undefined,
   b: VideoSourceTestResult | undefined,
 ): number {
+  if (isVerifiedPlaybackResult(a) && isVerifiedPlaybackResult(b)) {
+    const priority = playbackPriority(a) - playbackPriority(b);
+    if (priority) return priority;
+  }
   const tierDifference =
     getPlaybackEvidenceTier(a) - getPlaybackEvidenceTier(b);
   if (tierDifference !== 0) return tierDifference;
@@ -124,4 +146,41 @@ export function comparePlaybackMetrics(
   }
 
   return comparePositiveLowerFirst(a.pingTime, b.pingTime);
+}
+
+/** 只用本集实测结果换源，避免同一分片在不同源名之间反复失败。 */
+export function rankBackupSources<
+  T extends { source: string; id: string; episodes: string[] },
+>(
+  sources: T[],
+  results: Map<string, VideoSourceTestResult>,
+  episodeIndex: number,
+  activeKey: string,
+  activeUrl: string | undefined,
+  failed: Set<string>,
+  current?: T | null,
+  duration?: number,
+  position?: number,
+): T[] {
+  const key = (item: T) => item.source + '-' + item.id;
+  const eligible = sources.filter((item) => {
+    const index = matchEpisode(item, episodeIndex, current);
+    const url = item.episodes?.[index]?.trim();
+    const result = results.get(key(item));
+    return (
+      url &&
+      url !== activeUrl?.trim() &&
+      key(item) !== activeKey &&
+      !failed.has(key(item) + '-' + index) &&
+      compatibleDuration(duration, result?.durationSeconds, position) &&
+      !result?.fromCache &&
+      isPlayableFallbackResult(result)
+    );
+  });
+  const verified = eligible.filter((item) =>
+    isVerifiedPlaybackResult(results.get(key(item))),
+  );
+  return (verified.length ? verified : eligible).sort((a, b) =>
+    comparePlaybackMetrics(results.get(key(a)), results.get(key(b))),
+  );
 }

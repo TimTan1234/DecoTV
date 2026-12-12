@@ -9,7 +9,7 @@ import { formatVideoLoadSpeed, type VideoSourceTestResult } from '../utils';
 
 /**
  * 测速结果缓存（localStorage）：按「源 key + CDN 主机名」保存分辨率、速度、延迟和测量时间。
- * 下次进入播放页时，新鲜的缓存结果可以让首播优选直接起播，不用等测速。
+ * 下次进入播放页时，新鲜的缓存结果用于安排实测顺序，不代表当前集可播。
  */
 const PROBE_CACHE_KEY = 'deco_probe_cache';
 export const PROBE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -134,7 +134,7 @@ export function loadCachedSourceResults(
 ): Map<string, VideoSourceTestResult> {
   const results = new Map<string, VideoSourceTestResult>();
   for (const source of sources) {
-    const episodeUrl = source.episodes?.[episodeIndex] || source.episodes?.[0];
+    const episodeUrl = source.episodes?.[episodeIndex];
     if (!episodeUrl) continue;
     const cached = loadProbeResult(
       source.source,
@@ -148,7 +148,7 @@ export function loadCachedSourceResults(
 }
 
 /**
- * 首播优选的快速路径：缓存里有新鲜结果、且属于第 1 档（1080p 够快）或第 2 档（720p 够快）
+ * 首播优先探测的候选：缓存里有新鲜结果、且属于第 1 档（1080p 够快）或第 2 档（720p 够快）
  * 的源中最好的一个。没有就返回 undefined，走正常的测速等待。
  */
 export function pickCachedInitialSource(

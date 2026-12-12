@@ -3,6 +3,7 @@
 import { Check, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { deviceHistoryEnabled, setDeviceHistory } from '@/lib/db.client';
 import { useModalVariant } from '@/hooks/useModalVariant';
 
 import { Modal } from '@/components/ui/Modal';
@@ -66,6 +67,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     'cmliussss-cdn-tencent',
   );
   const [doubanImageProxyUrl, setDoubanImageProxyUrl] = useState('');
+  const [deviceOnly, setDeviceOnly] = useState(false);
   const [enableOptimization, setEnableOptimization] = useState(true);
   const [fluidSearch, setFluidSearch] = useState(true);
   const [playerBufferMode, setPlayerBufferMode] =
@@ -74,6 +76,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   useEffect(() => {
     const runtimeConfig = getRuntimeConfig();
 
+    setDeviceOnly(deviceHistoryEnabled());
     const savedAggregateSearch = localStorage.getItem('defaultAggregateSearch');
     if (savedAggregateSearch !== null) {
       try {
@@ -265,6 +268,17 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             description='搜索时默认按标题和年份聚合显示结果'
             checked={defaultAggregateSearch}
             onChange={handleAggregateToggle}
+          />
+          <ToggleRow
+            title='本机独立观看记录'
+            description='共用账号时可开启。观看记录只保存在此浏览器，关闭后恢复账号记录，两份记录互不覆盖。'
+            checked={deviceOnly}
+            onChange={(value) => {
+              setDeviceOnly(value);
+              void setDeviceHistory(value).catch(() =>
+                setDeviceOnly(deviceHistoryEnabled()),
+              );
+            }}
           />
           <ToggleRow
             title='优选和测速'

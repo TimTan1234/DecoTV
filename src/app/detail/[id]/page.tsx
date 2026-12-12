@@ -594,7 +594,10 @@ export default function DetailPage() {
       if (!detail?.title) return;
       const title = detail.title.trim();
       if (matchedSources.length > 0) {
-        saveDetailSourcesCache(title, matchedSources);
+        saveDetailSourcesCache(title, matchedSources, {
+          year: detail.year || '',
+          searchType: mediaType,
+        });
       }
 
       const qs = new URLSearchParams({
@@ -607,11 +610,20 @@ export default function DetailPage() {
       qs.set('stype', mediaType);
       if (typeof episodeIndex === 'number' && episodeIndex >= 0) {
         qs.set('index', String(episodeIndex));
+        const label = primarySource?.episodes_titles?.[episodeIndex]?.trim();
+        if (label) qs.set('episodeTitle', label);
       }
 
       router.push(`/play?${qs.toString()}`);
     },
-    [detail?.title, detail?.year, matchedSources, mediaType, router],
+    [
+      detail?.title,
+      detail?.year,
+      matchedSources,
+      mediaType,
+      router,
+      primarySource,
+    ],
   );
 
   // 压暗后的海报主色（保证白字对比度）

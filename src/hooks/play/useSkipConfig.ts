@@ -183,11 +183,13 @@ export function useSkipConfig({
   ) => {
     if (!prevSource || !prevId) return;
     try {
-      await deleteSkipConfig(prevSource, prevId);
-      await saveSkipConfig(newSource, newId, skipConfigRef.current);
+      const config = skipConfigRef.current;
+      if (!config.enable && !config.intro_time && !config.outro_time) return;
+      if (await getSkipConfig(newSource, newId)) return;
+      await saveSkipConfig(newSource, newId, config);
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.error('清除跳过片头片尾配置失败:', err);
+      console.error('复制跳过片头片尾配置失败:', err);
     }
   };
 

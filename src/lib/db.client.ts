@@ -35,6 +35,7 @@ function triggerGlobalError(message: string) {
 
 // ---- 类型 ----
 export interface PlayRecord {
+  episode_title?: string;
   title: string;
   source_name: string;
   year: string;
@@ -75,6 +76,36 @@ interface UserCacheStore {
 
 // ---- 常量 ----
 const PLAY_RECORDS_KEY = 'decotv_play_records';
+
+function historyOwner() {
+  return getAuthInfoFromBrowserCookie()?.username || '__local__';
+}
+export function deviceHistoryEnabled() {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      localStorage.getItem('deco_device_history:' + historyOwner()) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function historyKey() {
+  return deviceHistoryEnabled()
+    ? PLAY_RECORDS_KEY + ':device:' + historyOwner()
+    : PLAY_RECORDS_KEY;
+}
+
+export async function setDeviceHistory(enabled: boolean) {
+  localStorage.setItem(
+    'deco_device_history:' + historyOwner(),
+    enabled ? '1' : '0',
+  );
+  const detail = await getAllPlayRecords();
+  if (deviceHistoryEnabled() === enabled)
+    window.dispatchEvent(new CustomEvent('playRecordsUpdated', { detail }));
+}
 const FAVORITES_KEY = 'decotv_favorites';
 const SEARCH_HISTORY_KEY = 'decotv_search_history';
 const SKIP_PRESETS_KEY = 'decotv_skip_presets';
@@ -435,6 +466,7 @@ async function handleDatabaseOperationFailure(
 
     switch (dataType) {
       case 'playRecords':
+        if (deviceHistoryEnabled()) return;
         freshData =
           await fetchFromApi<Record<string, PlayRecord>>(`/api/playrecords`);
         cacheManager.cachePlayRecords(freshData);
@@ -530,7 +562,7 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
   }
 
   // 数据库存储模式：使用混合缓存策略（包括 redis 和 upstash）
-  if (STORAGE_TYPE !== 'localstorage') {
+  if (STORAGE_TYPE !== 'localstorage' && !deviceHistoryEnabled()) {
     // 优先从缓存获取数据
     const cachedData = cacheManager.getCachedPlayRecords();
 
@@ -544,6 +576,7 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
       // 返回缓存数据，同时后台异步更新
       fetchFromApi<Record<string, PlayRecord>>(`/api/playrecords`)
         .then((freshData) => {
+          if (deviceHistoryEnabled()) return;
           const { deduped: dedupedFresh } = dedupePlayRecords(freshData);
           // 只有数据真正不同时才更新缓存
           if (JSON.stringify(dedupedCached) !== JSON.stringify(dedupedFresh)) {
@@ -580,7 +613,7 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
 
   // localstorage 模式
   try {
-    const raw = localStorage.getItem(PLAY_RECORDS_KEY);
+    const raw = localStorage.getItem(historyKey());
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, PlayRecord>;
     // 只在返回结果里去重，不改写本地存储
@@ -604,7 +637,7 @@ export async function savePlayRecord(
   const key = generateStorageKey(source, id);
 
   // 数据库存储模式：乐观更新策略（包括 redis 和 upstash）
-  if (STORAGE_TYPE !== 'localstorage') {
+  if (STORAGE_TYPE !== 'localstorage' && !deviceHistoryEnabled()) {
     // 立即更新缓存，并清理同一部作品在旧片源下的历史记录
     const cachedRecords = cacheManager.getCachedPlayRecords() || {};
     const duplicateKeys = findDuplicatePlayRecordKeys(
@@ -637,6 +670,7 @@ export async function savePlayRecord(
     try {
       await fetchWithAuth('/api/playrecords', {
         method: 'POST',
+        keepalive: true,
         headers: {
           'Content-Type': 'application/json',
         },
@@ -671,7 +705,7 @@ export async function savePlayRecord(
       delete allRecords[dupKey];
     }
     allRecords[key] = nextRecord;
-    localStorage.setItem(PLAY_RECORDS_KEY, JSON.stringify(allRecords));
+    localStorage.setItem(historyKey(), JSON.stringify(allRecords));
     window.dispatchEvent(
       new CustomEvent('playRecordsUpdated', {
         detail: allRecords,
@@ -695,7 +729,7 @@ export async function deletePlayRecord(
   const key = generateStorageKey(source, id);
 
   // 数据库存储模式：乐观更新策略（包括 redis 和 upstash）
-  if (STORAGE_TYPE !== 'localstorage') {
+  if (STORAGE_TYPE !== 'localstorage' && !deviceHistoryEnabled()) {
     // 立即更新缓存（连同可能残留的同一作品其他源记录一并清理）
     const cachedRecords = cacheManager.getCachedPlayRecords() || {};
     const targetRecord = cachedRecords[key];
@@ -744,7 +778,7 @@ export async function deletePlayRecord(
     siblingKeys.forEach((dupKey) => {
       delete allRecords[dupKey];
     });
-    localStorage.setItem(PLAY_RECORDS_KEY, JSON.stringify(allRecords));
+    localStorage.setItem(historyKey(), JSON.stringify(allRecords));
     window.dispatchEvent(
       new CustomEvent('playRecordsUpdated', {
         detail: allRecords,
@@ -1227,7 +1261,7 @@ export async function isFavorited(
  */
 export async function clearAllPlayRecords(): Promise<void> {
   // 数据库存储模式：乐观更新策略（包括 redis 和 upstash）
-  if (STORAGE_TYPE !== 'localstorage') {
+  if (STORAGE_TYPE !== 'localstorage' && !deviceHistoryEnabled()) {
     // 立即更新缓存
     cacheManager.cachePlayRecords({});
 
@@ -1254,7 +1288,7 @@ export async function clearAllPlayRecords(): Promise<void> {
 
   // localStorage 模式
   if (typeof window === 'undefined') return;
-  localStorage.removeItem(PLAY_RECORDS_KEY);
+  localStorage.removeItem(historyKey());
   window.dispatchEvent(
     new CustomEvent('playRecordsUpdated', {
       detail: {},
@@ -1326,13 +1360,15 @@ export async function refreshAllCache(): Promise<void> {
     // 并行刷新所有数据
     const [playRecords, favorites, searchHistory, skipConfigs] =
       await Promise.allSettled([
-        fetchFromApi<Record<string, PlayRecord>>(`/api/playrecords`),
+        deviceHistoryEnabled()
+          ? Promise.resolve({})
+          : fetchFromApi<Record<string, PlayRecord>>(`/api/playrecords`),
         fetchFromApi<Record<string, Favorite>>(`/api/favorites`),
         fetchFromApi<string[]>(`/api/searchhistory`),
         fetchFromApi<Record<string, SkipConfig>>(`/api/skipconfigs`),
       ]);
 
-    if (playRecords.status === 'fulfilled') {
+    if (playRecords.status === 'fulfilled' && !deviceHistoryEnabled()) {
       cacheManager.cachePlayRecords(playRecords.value);
       window.dispatchEvent(
         new CustomEvent('playRecordsUpdated', {

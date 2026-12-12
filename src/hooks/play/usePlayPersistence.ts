@@ -5,9 +5,7 @@ import { type MutableRefObject, useEffect, useRef, useState } from 'react';
 import {
   deleteFavorite,
   deletePlayRecord,
-  generateStorageKey,
   getAllFavorites,
-  getAllPlayRecords,
   saveFavorite,
   savePlayRecord,
   subscribeToDataUpdates,
@@ -49,7 +47,7 @@ interface UsePlayPersistenceOptions {
   playerRef: MutableRefObject<DecoPlayerHandle | null>;
   resumeTimeRef: MutableRefObject<number | null>;
   privateProgressPausedRef: MutableRefObject<boolean>;
-  setCurrentEpisodeIndex: (index: number) => void;
+  progressReadyRef: MutableRefObject<boolean>;
   onBeforeUnloadCleanup: () => void;
   onVisibilityHidden: () => void;
   onVisibilityVisible: () => void;
@@ -72,7 +70,7 @@ export function usePlayPersistence({
   playerRef,
   resumeTimeRef,
   privateProgressPausedRef,
-  setCurrentEpisodeIndex,
+  progressReadyRef,
   onBeforeUnloadCleanup,
   onVisibilityHidden,
   onVisibilityVisible,
@@ -115,40 +113,13 @@ export function usePlayPersistence({
     };
   };
 
-  // 仅在初次挂载时检查播放记录
-  useEffect(() => {
-    const initFromHistory = async () => {
-      if (!currentSource || !currentId) return;
-
-      try {
-        const allRecords = await getAllPlayRecords();
-        const storageSource = getPlayRecordStorageSource(currentSource);
-        const key = generateStorageKey(storageSource, currentId);
-        const record = allRecords[key];
-
-        if (record) {
-          const targetIndex = record.index - 1;
-          const targetTime = record.play_time;
-
-          // 更新当前选集索引
-          if (targetIndex !== currentEpisodeIndex) {
-            setCurrentEpisodeIndex(targetIndex);
-          }
-
-          // 保存待恢复的播放进度，待播放器就绪后跳转
-          resumeTimeRef.current = targetTime;
-        }
-      } catch (err) {
-        // eslint-disable-next-line no-console
-        console.error('读取播放记录失败:', err);
-      }
-    };
-
-    initFromHistory();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const saveCurrentPlayProgress = async () => {
+    if (
+      !progressReadyRef.current ||
+      resumeTimeRef.current ||
+      playerRef.current?.video?.seeking
+    )
+      return;
     if (
       !playerRef.current ||
       !currentSourceRef.current ||
@@ -179,6 +150,8 @@ export function usePlayPersistence({
         year: detailRef.current?.year,
         cover: detailRef.current?.poster || '',
         index: currentEpisodeIndexRef.current + 1, // 转换为1基索引
+        episode_title:
+          detailRef.current?.episodes_titles?.[currentEpisodeIndexRef.current],
         total_episodes: detailRef.current?.episodes.length || 1,
         play_time: Math.floor(currentTime),
         total_time: Math.floor(duration),
@@ -211,19 +184,6 @@ export function usePlayPersistence({
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error('保存播放进度失败:', err);
-    }
-  };
-
-  const deletePreviousPlayRecord = async (source: string, id: string) => {
-    if (!source || !id) return;
-    try {
-      const previousStorageSource = getPlayRecordStorageSource(source);
-      await deletePlayRecord(previousStorageSource, id);
-      // eslint-disable-next-line no-console
-      console.log('已清除前一个播放记录');
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error('清除播放记录失败:', err);
     }
   };
 
@@ -432,7 +392,6 @@ export function usePlayPersistence({
     favorited,
     saveIntervalRef,
     saveCurrentPlayProgress,
-    deletePreviousPlayRecord,
     reportPrivateLibraryProgress,
     maybeSaveProgressOnTimeUpdate,
     handleToggleFavorite,

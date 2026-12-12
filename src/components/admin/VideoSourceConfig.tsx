@@ -51,6 +51,7 @@ import {
 import type { ImportExportModalProps } from '@/components/ImportExportModal';
 
 import { AlertModal, showError, useAlertModal } from './AlertModal';
+import PlaybackActivity from './PlaybackActivity';
 import { buttonStyles } from './styles';
 import type { DataSource } from './types';
 import { useLoadingState } from './useLoadingState';
@@ -1335,6 +1336,18 @@ const VideoSourceConfig = ({
                 ? '心跳禁用'
                 : '已禁用'}
           </span>
+          {!!source.qualitySamples?.length && (
+            <div className='text-xs text-[var(--ink-secondary)]'>
+              高清样本{' '}
+              {source.qualitySamples.filter((height) => height >= 720).length}/
+              {source.qualitySamples.length}
+            </div>
+          )}
+          {source.lastHeartbeatHeight && (
+            <span className='text-xs text-[var(--ink-secondary)]'>
+              抽测 {source.lastHeartbeatHeight}p
+            </span>
+          )}
           {source.lastHeartbeatSpeedMbps !== undefined && (
             <div className='mt-1 text-[10px] text-[var(--ink-secondary)]'>
               {source.lastHeartbeatSpeedMbps} Mbps
@@ -1723,6 +1736,7 @@ const VideoSourceConfig = ({
         </div>
       )}
 
+      <PlaybackActivity />
       {/* 视频源心跳测活面板 */}
       <div className='p-4 bg-[var(--bg-elevated)]/60 rounded-lg border border-[var(--border-subtle)] space-y-3'>
         <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3'>

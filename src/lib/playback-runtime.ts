@@ -1,0 +1,174 @@
+import type { PlaybackProbeResult } from './playback-probe';
+
+type Job = { foreground: boolean; start: () => void };
+type Session = { at: number; mbps: number | null; user: string };
+type Observation = { hd: number; sd: number; failed: number };
+
+export class PlaybackRuntime {
+  private running = 0;
+  private background = 0;
+  private cache = new Map<
+    string,
+    { expires: number; value: PlaybackProbeResult }
+  >();
+  private pending = new Map<
+    string,
+    { promise: Promise<PlaybackProbeResult>; job: Job }
+  >();
+  private queue: Job[] = [];
+  private sessions = new Map<string, Session>();
+  private observations = new Map<string, Observation>();
+  private hits = 0;
+  private merged = 0;
+
+  report(
+    id: string,
+    user: string,
+    mbps: number | null,
+    playing: boolean,
+    now = Date.now(),
+  ) {
+    this.trim(now);
+    if (!playing) this.sessions.delete(id);
+    else if (this.sessions.has(id) || this.sessions.size < 500)
+      this.sessions.set(id, { at: now, mbps, user });
+  }
+
+  private trim(now: number) {
+    for (const [id, session] of this.sessions)
+      if (now - session.at >= 30000) this.sessions.delete(id);
+  }
+
+  observe(source: string, height: number, failed: boolean, now = Date.now()) {
+    if (!source || source === 'private_library') return;
+    const stats = this.observations.get(source) || { hd: 0, sd: 0, failed: 0 };
+    if (failed) stats.failed = now + 10 * 60000;
+    if (height >= 720) stats.hd = now + 86400000;
+    else if (height > 0) stats.sd = now + 86400000;
+    if (this.observations.size >= 2000)
+      this.observations.delete(this.observations.keys().next().value as string);
+    this.observations.set(source, stats);
+  }
+
+  hints(source: string, now = Date.now()) {
+    const stats = this.observations.get(source);
+    return {
+      cooling: Boolean(stats && stats.failed > now),
+      observedHeight:
+        stats && stats.hd > now ? 720 : stats && stats.sd > now ? 480 : 0,
+    };
+  }
+
+  snapshot(now = Date.now()) {
+    this.trim(now);
+    const sessions = Array.from(this.sessions.values());
+    return {
+      sessions: sessions.length,
+      users: new Set(sessions.map((s) => s.user)).size,
+      measured: sessions.filter((s) => s.mbps !== null).length,
+      mbps: sessions.reduce((sum, s) => sum + (s.mbps ?? 0), 0),
+      running: this.running,
+      queued: this.queue.length,
+      hits: this.hits,
+      merged: this.merged,
+    };
+  }
+
+  private drain() {
+    this.trim(Date.now());
+    while (this.running < 3 && this.queue.length) {
+      const index = this.queue.findIndex((j) => j.foreground);
+      if (index < 0 && this.background >= (this.sessions.size ? 1 : 2)) break;
+      const [job] = this.queue.splice(Math.max(index, 0), 1);
+      this.running++;
+      if (!job.foreground) this.background++;
+      job.start();
+    }
+  }
+
+  // 空 key 的私有流也受并发约束，但不进入共享缓存和合并表。
+  probe(
+    key: string,
+    foreground: boolean,
+    timeout: number,
+    run: (remaining: number) => Promise<PlaybackProbeResult>,
+    refresh = false,
+  ): Promise<PlaybackProbeResult> {
+    const start = Date.now();
+    const cached = this.cache.get(key);
+    if (!refresh && cached && cached.expires > start) {
+      this.hits++;
+      return Promise.resolve(cached.value);
+    }
+    if (refresh) this.cache.delete(key);
+    const existing = this.pending.get(key);
+    if (existing) {
+      this.merged++;
+      if (foreground && this.queue.includes(existing.job)) {
+        existing.job.foreground = true;
+        this.drain();
+      }
+      return existing.promise;
+    }
+    const { promise, job } = this.schedule(foreground, timeout, run);
+    if (key) {
+      this.pending.set(key, { promise, job });
+      void promise.then(
+        (value) => {
+          this.pending.delete(key);
+          if (value.status !== 'ok') return;
+          if (this.cache.size >= 256)
+            this.cache.delete(this.cache.keys().next().value as string);
+          this.cache.set(key, { expires: Date.now() + 45000, value });
+        },
+        () => this.pending.delete(key),
+      );
+    }
+    return promise;
+  }
+
+  backgroundCheck<T>(run: () => Promise<T>) {
+    return this.schedule(false, 30000, run).promise;
+  }
+
+  private schedule<T>(
+    foreground: boolean,
+    timeout: number,
+    run: (remaining: number) => Promise<T>,
+  ) {
+    const start = Date.now();
+    const job: Job = { foreground, start: () => undefined };
+    const promise = new Promise<T>((resolve, reject) => {
+      if (this.queue.length >= 96) {
+        reject(new Error('测速队列已满'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        const index = this.queue.indexOf(job);
+        if (index < 0) return;
+        this.queue.splice(index, 1);
+        reject(new Error('等待测速超时'));
+      }, timeout);
+      job.start = () => {
+        clearTimeout(timer);
+        Promise.resolve()
+          .then(() => run(Math.max(1, timeout - (Date.now() - start))))
+          .finally(() => {
+            this.running--;
+            if (!job.foreground) this.background--;
+            this.drain();
+          })
+          .then(resolve, reject);
+      };
+      this.queue.push(job);
+      this.drain();
+    });
+    return { promise, job };
+  }
+}
+
+// Next 的多个路由可能有独立模块实例，共用当前 Node 进程的状态。
+const globals = globalThis as typeof globalThis & {
+  decoPlayback?: PlaybackRuntime;
+};
+export const playbackRuntime = (globals.decoPlayback ??= new PlaybackRuntime());

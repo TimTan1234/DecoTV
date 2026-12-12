@@ -41,6 +41,7 @@ const SiteConfigComponent = ({
     TmdbProxy: '',
     TmdbReverseProxy: '',
     DisableYellowFilter: false,
+    PreferredMinHeight: 720,
     FluidSearch: true,
     SearchResultLoadMode: 'infinite',
     LoginBackground: 'https://pan.yyds.nyc.mn/background.png',
@@ -117,6 +118,7 @@ const SiteConfigComponent = ({
         TmdbProxy: config.SiteConfig.TmdbProxy || '',
         TmdbReverseProxy: config.SiteConfig.TmdbReverseProxy || '',
         DisableYellowFilter: config.SiteConfig.DisableYellowFilter || false,
+        PreferredMinHeight: config.SiteConfig.PreferredMinHeight ?? 720,
         FluidSearch: config.SiteConfig.FluidSearch ?? true,
         SearchResultLoadMode:
           config.SiteConfig.SearchResultLoadMode === 'pagination'
@@ -748,6 +750,29 @@ const SiteConfigComponent = ({
         </div>
         <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
           开启后将过滤标记为成人资源的视频源和包含敏感关键词的内容。关闭后显示所有内容。
+        </p>
+      </div>
+
+      <div>
+        <label className='flex items-center justify-between gap-3 text-sm font-medium text-[var(--ink-primary)]'>
+          最低优选画质
+          <select
+            className='rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2'
+            value={siteSettings.PreferredMinHeight ?? 720}
+            onChange={(event) => {
+              const height = Number(event.target.value);
+              setSiteSettings((prev) => ({
+                ...prev,
+                PreferredMinHeight: height === 1080 ? 1080 : 720,
+              }));
+            }}
+          >
+            <option value={720}>720p</option>
+            <option value={1080}>1080p</option>
+          </select>
+        </label>
+        <p className='mt-1 text-xs text-[var(--ink-secondary)]'>
+          搜索和播放时优先选择达到此画质的源。没有合适的高清源时，仍可使用低画质源。
         </p>
       </div>
 

@@ -11,10 +11,12 @@ import {
   probePlaybackUrl,
   selectEffectivePlaybackTarget,
 } from '@/lib/playback-probe';
+import { playbackRuntime } from '@/lib/playback-runtime';
 import { resolveExternalPlaybackUrl } from '@/lib/playback-url-resolver';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
 import { findApiSite } from '@/lib/search-expansion';
+import { normalizeResolutionLevel } from '@/lib/video-quality';
 
 export const runtime = 'nodejs';
 
@@ -190,8 +192,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let preferredMinHeight = 720;
   try {
     const config = await getConfig();
+    preferredMinHeight = config.SiteConfig.PreferredMinHeight ?? 720;
     if (
       !internalPlaybackUrl &&
       source !== 'private_library' &&
@@ -211,12 +215,70 @@ export async function GET(request: NextRequest) {
     // Keep the resolved direct URL when config lookup fails.
   }
 
-  const probeResult = await probePlaybackUrl(playbackUrl, {
-    request,
-    timeoutMs,
-    referer: resolution.referer,
-    mediaType: resolution.mediaType,
-  });
+  const sample = searchParams.get('sample') === '1';
+  const position = Number(searchParams.get('position'));
+  const seconds = Number.isFinite(position) ? Math.max(0, position) : 0;
+  const origin = getEffectiveRequestOrigin(request);
+  if (!URL.canParse(playbackUrl, origin)) {
+    return NextResponse.json(
+      buildProbeFailure({
+        message: '播放地址格式错误',
+        failureKind: 'resolver',
+      }),
+      { status: 400 },
+    );
+  }
+  const target = new URL(playbackUrl, origin);
+  const share =
+    source &&
+    source !== 'private_library' &&
+    !target.pathname.startsWith('/api/private-library/') &&
+    (target.origin !== origin ||
+      (target.pathname === '/api/proxy/m3u8-filter' &&
+        target.searchParams.has('sig') &&
+        !target.searchParams.get('url')?.includes('/api/private-library/')));
+  const key = share
+    ? JSON.stringify([
+        origin,
+        source,
+        playbackUrl,
+        resolution.referer,
+        resolution.mediaType,
+        sample,
+        seconds,
+      ])
+    : '';
+  const probeResult = await playbackRuntime
+    .probe(
+      key,
+      searchParams.get('priority') === 'play',
+      timeoutMs,
+      (remaining) =>
+        probePlaybackUrl(playbackUrl, {
+          request,
+          timeoutMs: remaining,
+          sample,
+          position: seconds,
+          referer: resolution.referer,
+          mediaType: resolution.mediaType,
+        }),
+      searchParams.get('refresh') === '1',
+    )
+    .catch(() =>
+      buildProbePartial({
+        message: '测速繁忙，等待播放验证',
+        failureKind: 'timeout',
+        mediaType: resolution.mediaType,
+      }),
+    );
+  if (share && probeResult.status === 'ok') {
+    playbackRuntime.observe(
+      source,
+      normalizeResolutionLevel(probeResult.quality),
+      false,
+    );
+  }
+  const hints = playbackRuntime.hints(source);
   const effectiveTarget = selectEffectivePlaybackTarget({
     playbackUrl,
     resolvedUrl: probeResult.resolvedUrl,
@@ -226,6 +288,9 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(
     {
       ...probeResult,
+      preferredMinHeight,
+      cooling: hints.cooling,
+      observedHeight: hints.observedHeight,
       originalUrl: resolution.originalUrl || rawUrl,
       playbackUrl: effectiveTarget.playbackUrl,
       resolvedUrl: effectiveTarget.resolvedUrl,

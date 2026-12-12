@@ -142,7 +142,7 @@ describe('playback source ranking', () => {
       expect(comparePlaybackMetrics(a, b)).toBeLessThan(0);
     });
 
-    it('keeps evidence tier ahead of resolution', () => {
+    it('prefers verified HD over measured SD even when HD throughput is missing', () => {
       const unmeasuredHd = {
         status: 'ok',
         hasError: false,
@@ -152,7 +152,53 @@ describe('playback source ranking', () => {
       };
       expect(
         comparePlaybackMetrics(measured('480p', 800), unmeasuredHd),
-      ).toBeLessThan(0);
+      ).toBeGreaterThan(0);
     });
+  });
+});
+
+describe('自动换源', () => {
+  const { rankBackupSources } = require('../src/lib/player/source-ranking');
+  it('剔除缺集、同地址、缓存占位和本集失败的候选', () => {
+    const names = ['current', 'missing', 'duplicate', 'cache', 'failed', 'ok'];
+    const sources = names.map((source) => ({
+      source,
+      id: 'id',
+      episodes: ['first', source],
+    }));
+    sources[1].episodes.pop();
+    sources[2].episodes[1] = 'current';
+    const results = new Map(
+      names.map((name) => [
+        name + '-id',
+        { status: 'ok', playable: true, fromCache: name === 'cache' },
+      ]),
+    );
+    expect(
+      rankBackupSources(
+        sources,
+        results,
+        1,
+        'current-id',
+        'current',
+        new Set(['failed-id-1']),
+      ),
+    ).toEqual([sources[5]]);
+  });
+  it('按实际声明的码率留出带宽余量', () => {
+    expect(
+      getResolutionSpeedTier({
+        quality: '1080p',
+        speedKBps: 800,
+        bandwidthBps: 8000000,
+      }),
+    ).toBe(3);
+    expect(
+      getResolutionSpeedTier({
+        quality: '1080p',
+        speedKBps: 800,
+        bandwidthBps: 4000000,
+      }),
+    ).toBe(1);
   });
 });

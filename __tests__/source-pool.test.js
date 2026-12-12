@@ -682,3 +682,18 @@ describe('runSourcePool', () => {
     ]);
   });
 });
+
+it('高速标清不能挤掉高清，带宽够用的高清可以替换标清', () => {
+  expect(
+    swapWithPool(
+      [formalSource('hd', 7, { lastHeartbeatHeight: 1080 })],
+      [candidate('sd', 100, { lastHeartbeatHeight: 480 })],
+    ).swapped,
+  ).toHaveLength(0);
+  expect(
+    swapWithPool(
+      [formalSource('sd', 100, { lastHeartbeatHeight: 480 })],
+      [candidate('hd', 7, { lastHeartbeatHeight: 720 })],
+    ).formal[0].key,
+  ).toBe('hd');
+});

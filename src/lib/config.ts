@@ -3,6 +3,7 @@
 import { db } from '@/lib/db';
 
 import { AdminConfig, SearchResultLoadMode } from './admin.types';
+import { playbackRuntime } from './playback-runtime';
 import {
   cloneDefaultPresetVideoSources,
   getDefaultSourceHeartbeatConfig,
@@ -21,6 +22,13 @@ export interface ApiSite {
   lastHeartbeatStatus?: 'valid' | 'invalid';
   lastHeartbeatLatencyMs?: number;
   lastHeartbeatSpeedMbps?: number;
+  lastHeartbeatHeight?: number;
+  qualitySamples?: number[];
+  preferredMinHeight?: number;
+  observedHeight?: number;
+  cooling?: boolean;
+  lastPeakSpeedMbps?: number;
+  lastPeakAt?: string;
 }
 
 interface ConfigFileStruct {
@@ -690,6 +698,10 @@ export function toApiSite(
     | 'lastHeartbeatStatus'
     | 'lastHeartbeatLatencyMs'
     | 'lastHeartbeatSpeedMbps'
+    | 'lastHeartbeatHeight'
+    | 'qualitySamples'
+    | 'lastPeakSpeedMbps'
+    | 'lastPeakAt'
   >,
 ): ApiSite {
   return {
@@ -702,6 +714,11 @@ export function toApiSite(
     lastHeartbeatStatus: s.lastHeartbeatStatus,
     lastHeartbeatLatencyMs: s.lastHeartbeatLatencyMs,
     lastHeartbeatSpeedMbps: s.lastHeartbeatSpeedMbps,
+    lastHeartbeatHeight: s.lastHeartbeatHeight,
+    qualitySamples: s.qualitySamples,
+    lastPeakSpeedMbps: s.lastPeakSpeedMbps,
+    lastPeakAt: s.lastPeakAt,
+    ...playbackRuntime.hints(s.key),
   };
 }
 
@@ -744,8 +761,11 @@ export function getUserEnabledApiKeys(
 export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
   const config = await getConfig();
   const allApiSites = rankSourcesByQuality(
-    config.SourceConfig.filter((s) => !s.disabled),
-  ).map(toApiSite);
+    config.SourceConfig.filter((s) => !s.disabled).map((source) => ({
+      ...toApiSite(source),
+      preferredMinHeight: config.SiteConfig.PreferredMinHeight ?? 720,
+    })),
+  );
 
   const allowed = getUserEnabledApiKeys(config, user);
   return allowed ? allApiSites.filter((s) => allowed.has(s.key)) : allApiSites;

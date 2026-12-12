@@ -27,6 +27,11 @@ export type VideoSourceFailureKind =
 export type PlaybackMediaType = 'hls' | 'file' | 'page' | 'unknown';
 
 export interface VideoSourceTestResult {
+  preferredMinHeight?: number;
+  durationSeconds?: number;
+  cooling?: boolean;
+  observedHeight?: number;
+  bandwidthBps?: number;
   quality: string;
   loadSpeed: string;
   pingTime: number;

@@ -110,6 +110,18 @@ export async function GET(request: NextRequest) {
   }
 }
 
+// 同账号的并发换源写入依次执行，避免两次去重互相删除。
+const writes = new Map<string, Promise<void>>();
+async function serializeHistoryWrite(user: string, write: () => Promise<void>) {
+  const pending = (writes.get(user) ?? Promise.resolve()).then(write, write);
+  writes.set(user, pending);
+  try {
+    await pending;
+  } finally {
+    if (writes.get(user) === pending) writes.delete(user);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const auth = await resolveAuthorizedUsername(request);
@@ -145,36 +157,48 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const existingRecords = await db.getAllPlayRecords(auth.username);
-    const duplicateKeys = findDuplicatePlayRecordKeys(
-      existingRecords,
-      key,
-      record,
-    );
-    let nextYear = record.year;
-    if (duplicateKeys.length > 0) {
-      for (const dupKey of duplicateKeys) {
-        const oldYear = existingRecords[dupKey]?.year;
-        if (
-          !normalizePlayRecordYear(nextYear) &&
-          normalizePlayRecordYear(oldYear)
-        ) {
-          nextYear = oldYear;
+    await serializeHistoryWrite(auth.username, async () => {
+      const existingRecords = await db.getAllPlayRecords(auth.username);
+      const duplicateKeys = findDuplicatePlayRecordKeys(
+        existingRecords,
+        key,
+        record,
+      );
+      const timestamp = Number.isFinite(record.save_time)
+        ? Math.min(record.save_time, Date.now())
+        : Date.now();
+      if (
+        [key, ...duplicateKeys].some(
+          (k) => existingRecords[k]?.save_time > timestamp,
+        )
+      )
+        return;
+      let nextYear = record.year;
+      if (duplicateKeys.length > 0) {
+        for (const dupKey of duplicateKeys) {
+          const oldYear = existingRecords[dupKey]?.year;
+          if (
+            !normalizePlayRecordYear(nextYear) &&
+            normalizePlayRecordYear(oldYear)
+          ) {
+            nextYear = oldYear;
+          }
         }
       }
-      await Promise.all(
-        duplicateKeys.map(async (dupKey) => {
-          await db.deletePlayRecordByKey(auth.username, dupKey);
-        }),
+
+      await db.savePlayRecord(auth.username, source, id, {
+        ...record,
+        year: nextYear,
+        save_time: timestamp,
+      });
+
+      // 新记录落库后再清理，失败时仍可由 GET 去重。
+      await Promise.allSettled(
+        duplicateKeys.map((dupKey) =>
+          db.deletePlayRecordByKey(auth.username, dupKey),
+        ),
       );
-    }
-
-    await db.savePlayRecord(auth.username, source, id, {
-      ...record,
-      year: nextYear,
-      save_time: record.save_time ?? Date.now(),
     });
-
     return NextResponse.json(
       { success: true },
       { status: 200, headers: corsHeaders() },

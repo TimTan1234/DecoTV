@@ -35,3 +35,21 @@ describe('source-cooldown', () => {
     ).toEqual(['bad_src', 'good_a', 'good_b']);
   });
 });
+
+it('实际失败在冷却期后继续降权，一周后过期', () => {
+  const {
+    recordPlaybackOutcome,
+    sortByPlaybackHistory,
+  } = require('../src/lib/player/source-cooldown');
+  const now = Date.now();
+  const list = [{ source: 'frequent' }, { source: 'rare' }, { source: 'new' }];
+  recordPlaybackOutcome('frequent', false, now);
+  recordPlaybackOutcome('rare', false, now);
+  recordPlaybackOutcome('rare', true, now);
+  expect(sortByPlaybackHistory(list, now + 3600000)).toEqual([
+    list[2],
+    list[1],
+    list[0],
+  ]);
+  expect(sortByPlaybackHistory(list, now + 8 * 86400000)).toEqual(list);
+});

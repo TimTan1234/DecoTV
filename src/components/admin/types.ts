@@ -32,6 +32,7 @@ export interface SiteConfig {
   TmdbProxy: string;
   TmdbReverseProxy: string;
   DisableYellowFilter: boolean;
+  PreferredMinHeight?: 720 | 1080;
   FluidSearch: boolean;
   SearchResultLoadMode: SearchResultLoadMode;
   // 登录页面背景图
@@ -50,6 +51,8 @@ export interface DataSource {
   lastHeartbeatStatus?: 'valid' | 'invalid';
   lastHeartbeatMessage?: string;
   lastHeartbeatSpeedMbps?: number;
+  lastHeartbeatHeight?: number;
+  qualitySamples?: number[];
   lastPeakSpeedMbps?: number;
   lastPeakAt?: string;
   heartbeatFailCount?: number;

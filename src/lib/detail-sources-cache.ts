@@ -6,6 +6,8 @@ const DETAIL_SOURCES_TTL_MS = 10 * 60 * 1000;
 interface DetailSourcesCachePayload {
   results: SearchResult[];
   savedAt: number;
+  year: string;
+  searchType: string;
 }
 
 export function buildDetailSourcesCacheKey(title: string): string {
@@ -15,6 +17,7 @@ export function buildDetailSourcesCacheKey(title: string): string {
 export function saveDetailSourcesCache(
   title: string,
   results: SearchResult[],
+  identity: { year: string; searchType: string },
 ): void {
   if (typeof window === 'undefined') return;
   const trimmed = title.trim();
@@ -24,6 +27,8 @@ export function saveDetailSourcesCache(
     const payload: DetailSourcesCachePayload = {
       results,
       savedAt: Date.now(),
+      year: identity.year.trim(),
+      searchType: identity.searchType,
     };
     window.sessionStorage.setItem(
       buildDetailSourcesCacheKey(trimmed),
@@ -36,6 +41,7 @@ export function saveDetailSourcesCache(
 
 export function consumeDetailSourcesCache(
   title: string,
+  identity: { year: string; searchType: string },
 ): SearchResult[] | null {
   if (typeof window === 'undefined') return null;
   const trimmed = title.trim();
@@ -51,7 +57,9 @@ export function consumeDetailSourcesCache(
     if (
       !parsed ||
       !Array.isArray(parsed.results) ||
-      typeof parsed.savedAt !== 'number'
+      typeof parsed.savedAt !== 'number' ||
+      parsed.year !== identity.year.trim() ||
+      parsed.searchType !== identity.searchType
     ) {
       return null;
     }

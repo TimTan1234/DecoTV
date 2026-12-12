@@ -582,3 +582,63 @@ describe('peak hours', () => {
     expect(normalRun.config.SourceConfig[0].lastPeakSpeedMbps).toBeUndefined();
   });
 });
+
+it('搜索前 10 个源优先选高清，只有候选不足时才补入高速 480p', () => {
+  const hd = Array.from({ length: 10 }, (_, i) => ({
+    key: 'hd' + i,
+    lastHeartbeatHeight: 720,
+    lastHeartbeatSpeedMbps: 6,
+    lastHeartbeatStatus: 'valid',
+  }));
+  const sd = {
+    key: 'sd',
+    lastHeartbeatSpeedMbps: 200,
+    lastHeartbeatStatus: 'valid',
+    lastHeartbeatHeight: 480,
+  };
+  expect(selectTopQualitySources([sd, ...hd], 10)).toEqual(hd);
+  expect(selectTopQualitySources([sd, hd[0]], 10)).toEqual([hd[0], sd]);
+  expect(
+    selectTopQualitySources([{ ...hd[0], cooling: true }, hd[1]], 1),
+  ).toEqual([hd[1]]);
+  expect(
+    selectTopQualitySources(
+      [
+        { ...sd, lastHeartbeatHeight: undefined, observedHeight: 480 },
+        { key: 'unknown' },
+      ],
+      1,
+    )[0].key,
+  ).toBe('unknown');
+});
+
+it('采样只认明确画质，并限制历史样本数量，优先达到管理员设置的源', () => {
+  const {
+    sampleCatalogHeights,
+    recordQualitySamples,
+  } = require('../src/lib/source-heartbeat');
+  expect(
+    sampleCatalogHeights([
+      { vod_name: '2025年 第480集' },
+      { vod_name: '普通话 480P' },
+      { vod_remarks: '1080p' },
+    ]),
+  ).toEqual([480, 1080]);
+  const sd = { key: 'sd' };
+  for (let i = 0; i < 15; i++)
+    recordQualitySamples(sd, { valid: true, samples: [480, 480, 480] });
+  expect(sd.qualitySamples).toHaveLength(30);
+  const hd = {
+    key: 'hd',
+    lastHeartbeatHeight: 720,
+    lastHeartbeatSpeedMbps: 100,
+    preferredMinHeight: 1080,
+  };
+  const full = {
+    key: 'full',
+    lastHeartbeatHeight: 1080,
+    lastHeartbeatSpeedMbps: 10,
+    preferredMinHeight: 1080,
+  };
+  expect(selectTopQualitySources([sd, hd, full], 2)).toEqual([full, hd]);
+});

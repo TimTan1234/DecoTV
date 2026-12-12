@@ -2,6 +2,7 @@ import { AdminConfig } from './admin.types';
 
 // 播放记录数据结构
 export interface PlayRecord {
+  episode_title?: string;
   title: string;
   source_name: string;
   cover: string;

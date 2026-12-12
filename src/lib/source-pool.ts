@@ -13,9 +13,11 @@ import {
   normalizeSourcePoolConfig,
   probeVideoSource,
   rankSourcesByQuality,
+  recordQualitySamples,
   runWithConcurrency,
   type SourceHeartbeatProbeResult,
   type SourceProbeFn,
+  sourceQualityTier,
   type VideoSourceEntry,
 } from './source-heartbeat';
 import {
@@ -326,7 +328,7 @@ export function fillFromPool(
 
 /**
  * 定期换优（纯函数）：最慢的、没锁定的启用正式源，被候选池里明显更快的候选换掉。
- * 条件：快 SWAP_SPEED_RATIO 倍以上，且绝对差 >= SWAP_MIN_DELTA_MBPS。
+ * 不以标清替换高清。高清达到 5 Mbps 可替换标清，其他情况需要满足速度倍率和绝对差。
  * 速度取 getEffectiveSpeedMbps：有 3 天内的高峰测速时取高峰速度和最近一次速度中较小的。每轮最多 MAX_SWAPS_PER_RUN 个。
  * 被换下的源（带完整字段）进候选池，origin 为 demoted。
  * from === 'config' 的源不动：下次刷新配置文件会把它重新加回来。
@@ -347,7 +349,7 @@ export function swapWithPool(
   const touched = new Set(protectedKeys);
 
   for (let i = 0; i < MAX_SWAPS_PER_RUN; i += 1) {
-    const weakest = nextFormal
+    const replaceable = nextFormal
       .filter(
         (s) =>
           !s.pinned &&
@@ -359,12 +361,11 @@ export function swapWithPool(
       )
       .sort(
         (a, b) =>
+          sourceQualityTier(b) - sourceQualityTier(a) ||
           (getEffectiveSpeedMbps(a, nowMs) as number) -
-          (getEffectiveSpeedMbps(b, nowMs) as number),
-      )[0];
-    if (!weakest) break;
-
-    const best = rankSourcesByQuality(
+            (getEffectiveSpeedMbps(b, nowMs) as number),
+      );
+    const candidates = rankSourcesByQuality(
       nextPool.filter(
         (c) =>
           isUsableCandidate(c) &&
@@ -372,14 +373,28 @@ export function swapWithPool(
           !collidesWithSources(c, nextFormal),
       ),
       nowMs,
-    )[0];
-    if (!best) break;
-
-    const slow = getEffectiveSpeedMbps(weakest, nowMs) as number;
-    const fast = getEffectiveSpeedMbps(best, nowMs) as number;
-    if (fast < slow * SWAP_SPEED_RATIO || fast - slow < SWAP_MIN_DELTA_MBPS) {
-      break;
+    );
+    let pair: { weakest: VideoSourceEntry; best: PoolCandidate } | undefined;
+    for (const weakest of replaceable) {
+      const slow = getEffectiveSpeedMbps(weakest, nowMs) as number;
+      const best = candidates.find((candidate) => {
+        const tier = sourceQualityTier(candidate);
+        if (tier > sourceQualityTier(weakest)) return false;
+        const speed = getEffectiveSpeedMbps(candidate, nowMs) as number;
+        if (sourceQualityTier(weakest) === 2 && tier === 0 && speed >= 5)
+          return true;
+        return (
+          speed >= slow * SWAP_SPEED_RATIO &&
+          speed - slow >= SWAP_MIN_DELTA_MBPS
+        );
+      });
+      if (best) {
+        pair = { weakest, best };
+        break;
+      }
     }
+    if (!pair) break;
+    const { weakest, best } = pair;
 
     nextFormal[nextFormal.findIndex((s) => s.key === weakest.key)] =
       candidateToSource(best);
@@ -423,6 +438,7 @@ function applyProbeResult(
     result.valid && typeof result.latencyMs === 'number'
       ? result.latencyMs
       : undefined;
+  recordQualitySamples(candidate, result);
   candidate.lastHeartbeatSpeedMbps =
     result.valid && typeof result.speedMbps === 'number'
       ? result.speedMbps

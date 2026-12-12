@@ -30,7 +30,7 @@ describe('playback probe playlist inspection', () => {
     expect(result.isMaster).toBe(true);
     expect(result.quality).toBe('1080p');
     expect(result.firstVariantUrl).toBe(
-      'https://cdn.example.com/movie/720p/index.m3u8',
+      'https://cdn.example.com/movie/1080p/index.m3u8',
     );
   });
 
@@ -213,5 +213,77 @@ describe('playback proxy fallback selection', () => {
       if (originalFlag === undefined) delete process.env.M3U8_DIRECT_MEDIA;
       else process.env.M3U8_DIRECT_MEDIA = originalFlag;
     }
+  });
+});
+
+describe('HLS 分片抽测', () => {
+  const url = 'https://decotv.example.com/episode2.m3u8';
+  const manifest =
+    '#EXTM3U\n#EXTINF:1580,\nfirst.ts\n#EXTINF:7.5,\nbad.ts\n#EXTINF:800,\nlast.ts';
+  it('按真实时长定位 26:20 的分片边界，优先验证该位置', () => {
+    expect(
+      inspectHlsPlaylist(manifest, url, 1580).samples.map(
+        (s) => new URL(s).pathname,
+      ),
+    ).toEqual(['/bad.ts', '/first.ts', '/last.ts']);
+    expect(inspectHlsPlaylist(manifest, url, 1579.9).samples[0]).toMatch(
+      /first.ts$/,
+    );
+  });
+  it('起播时抽测开头、中间和后段，重复地址不重复请求', () => {
+    const playlist =
+      '#EXTM3U\n' +
+      Array.from({ length: 10 }, (_, i) => '#EXTINF:5,\n' + i + '.ts').join(
+        '\n',
+      );
+    expect(
+      inspectHlsPlaylist(playlist, url)
+        .samples.map((s) => new URL(s).pathname)
+        .sort(),
+    ).toEqual(['/0.ts', '/5.ts', '/8.ts']);
+    expect(
+      inspectHlsPlaylist('#EXTM3U\n#EXTINF:1,\na.ts', url).samples,
+    ).toHaveLength(1);
+  });
+  it.each([404, 200])(
+    '分片返回错误页 HTTP %i 时不应被判为可播',
+    async (status) => {
+      const original = global.fetch;
+      global.fetch = jest.fn(async (target) => {
+        if (String(target) === url) return new Response(manifest);
+        if (String(target).endsWith('bad.ts'))
+          return new Response('<html>error</html>', {
+            status,
+            headers: { 'content-type': 'text/html' },
+          });
+        return new Response(new Uint8Array([1, 2, 3]));
+      });
+      try {
+        const result = await probePlaybackUrl(url, {
+          request: new Request('https://decotv.example.com/api/playback/probe'),
+          mediaType: 'hls',
+          timeoutMs: 1000,
+          position: 1580,
+          sample: true,
+        });
+        expect(result.status).toBe('failed');
+        expect(result.failureKind).toBe('fragment');
+        expect(global.fetch).toHaveBeenCalledTimes(4);
+      } finally {
+        global.fetch = original;
+      }
+    },
+  );
+});
+
+it('按实际高度识别宽屏 480p，不把音轨或缩略图当成高清源', () => {
+  const playlist =
+    '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8"\n#EXT-X-I-FRAME-STREAM-INF:RESOLUTION=1920x1080,URI="thumbnails.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x480\nwide.m3u8';
+  expect(
+    inspectHlsPlaylist(playlist, 'https://example.org/m.m3u8'),
+  ).toMatchObject({
+    firstVariantUrl: 'https://example.org/wide.m3u8',
+    quality: '480p',
+    bandwidthBps: 800000,
   });
 });

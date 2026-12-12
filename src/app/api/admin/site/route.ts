@@ -68,6 +68,7 @@ export async function POST(request: NextRequest) {
         DoubanImageProxy,
         DisableYellowFilter,
         FluidSearch,
+        PreferredMinHeight: body.PreferredMinHeight === 1080 ? 1080 : 720,
         SearchResultLoadMode: normalizedSearchResultLoadMode,
         LoginBackground,
       };
@@ -188,6 +189,12 @@ export async function POST(request: NextRequest) {
       TmdbReverseProxy: TmdbReverseProxy || '',
       DisableYellowFilter,
       FluidSearch,
+      PreferredMinHeight:
+        body.PreferredMinHeight === undefined
+          ? adminConfig.SiteConfig.PreferredMinHeight
+          : body.PreferredMinHeight === 1080
+            ? 1080
+            : 720,
       SearchResultLoadMode: normalizedSearchResultLoadMode,
       LoginBackground: LoginBackground || '',
     };

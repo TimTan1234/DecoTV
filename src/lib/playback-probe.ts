@@ -19,9 +19,11 @@ type PlaybackProbeFailureKind =
 type PlaybackProbeMediaType = 'hls' | 'file' | 'page' | 'unknown';
 
 export interface PlaybackProbeResult {
+  durationSeconds?: number;
   quality: string;
   loadSpeed: string;
   pingTime: number;
+  bandwidthBps?: number;
   speedKBps?: number;
   startupTimeMs?: number;
   hasError: boolean;
@@ -48,6 +50,8 @@ export function selectEffectivePlaybackTarget(input: {
 }
 
 interface ProbeFetchOptions {
+  position?: number;
+  sample?: boolean;
   request: Request;
   timeoutMs: number;
   referer?: string;
@@ -60,11 +64,14 @@ interface ProbeFetchResponse {
 }
 
 interface PlaylistInspection {
+  durationSeconds?: number;
   isHls: boolean;
   isMaster: boolean;
   quality: string;
+  bandwidthBps?: number;
   firstVariantUrl?: string;
   firstSegmentUrl?: string;
+  samples: string[];
 }
 
 const DEFAULT_UA =
@@ -76,14 +83,13 @@ const MEDIA_PROBE_BYTES = 384 * 1024;
 const PROXY_MANIFEST_PROBE_TIMEOUT_MS = 2000;
 const PROXY_SEGMENT_PROBE_TIMEOUT_MS = 1500;
 
-function qualityFromWidth(width: number): string {
-  if (!width || width <= 0) return '未知';
-  if (width >= 3840) return '4K';
-  if (width >= 2560) return '2K';
-  if (width >= 1920) return '1080p';
-  if (width >= 1280) return '720p';
-  if (width >= 854) return '480p';
-  return 'SD';
+function qualityFromHeight(height: number): string {
+  if (!height || height <= 0) return '未知';
+  if (height >= 2160) return '4K';
+  if (height >= 1440) return '2K';
+  if (height >= 1080) return '1080p';
+  if (height >= 720) return '720p';
+  return height >= 480 ? '480p' : 'SD';
 }
 
 function formatVideoLoadSpeed(speedKBps?: number): string {
@@ -294,21 +300,50 @@ async function fetchProbeUrl(
   };
 }
 
-async function readTextWithLimit(response: Response, maxBytes: number) {
+// 响应头返回后仍可能一直收不到正文，不能长期占用共享测速名额。
+async function readWithinDeadline(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  deadline: number,
+) {
+  const remaining = deadline - Date.now();
+  let expired = false;
+  const timer = setTimeout(
+    () => {
+      expired = true;
+      void reader.cancel().catch(() => undefined);
+    },
+    Math.max(0, remaining),
+  );
+  try {
+    const result = await reader.read();
+    if (expired || remaining <= 0) throw new Error('probe body timeout');
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readTextWithLimit(
+  response: Response,
+  maxBytes: number,
+  timeoutMs: number,
+) {
   const declaredLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    void response.body?.cancel().catch(() => undefined);
     throw new Error('Playlist too large');
   }
 
   if (!response.body) return '';
 
   const reader = response.body.getReader();
+  const deadline = Date.now() + timeoutMs;
   const decoder = new TextDecoder();
   let received = 0;
   let text = '';
 
   while (true) {
-    const { value, done } = await reader.read();
+    const { value, done } = await readWithinDeadline(reader, deadline);
     if (done) break;
 
     received += value.byteLength;
@@ -324,14 +359,19 @@ async function readTextWithLimit(response: Response, maxBytes: number) {
   return text;
 }
 
-async function readBytesWithLimit(response: Response, maxBytes: number) {
+async function readBytesWithLimit(
+  response: Response,
+  maxBytes: number,
+  timeoutMs: number,
+) {
   if (!response.body) return 0;
 
   const reader = response.body.getReader();
+  const deadline = Date.now() + timeoutMs;
   let received = 0;
 
   while (received < maxBytes) {
-    const { value, done } = await reader.read();
+    const { value, done } = await readWithinDeadline(reader, deadline);
     if (done) break;
     received += value.byteLength;
   }
@@ -353,11 +393,11 @@ function resolvePlaylistUrl(
   }
 }
 
-function parseResolutionWidth(line: string): number {
-  const match = line.match(/\bRESOLUTION=(\d+)x(\d+)/i);
+function parseResolutionHeight(line: string): number {
+  const match = line.match(/\bRESOLUTION=\d+x(\d+)/i);
   if (!match) return 0;
-  const width = Number(match[1]);
-  return Number.isFinite(width) ? width : 0;
+  const height = Number(match[1]);
+  return Number.isFinite(height) ? height : 0;
 }
 
 function extractUriAttribute(line: string): string | undefined {
@@ -368,12 +408,21 @@ function extractUriAttribute(line: string): string | undefined {
 export function inspectHlsPlaylist(
   content: string,
   playlistUrl: string,
+  position = 0,
 ): PlaylistInspection {
   const lines = content.split(/\r?\n/);
   const isHls = lines.some((line) => line.trim() === '#EXTM3U');
   const variants: string[] = [];
   const segments: string[] = [];
-  let maxWidth = 0;
+  const ends: number[] = [];
+  let duration = 0;
+  let elapsed = 0;
+  let videoVariant: string | undefined;
+  let variantHeight = 0;
+  let bestHeight = -1;
+  let bandwidthBps: number | undefined;
+  let variantBandwidth: number | undefined;
+  let maxHeight = 0;
   let pendingVariant = false;
 
   for (const rawLine of lines) {
@@ -382,7 +431,10 @@ export function inspectHlsPlaylist(
 
     if (line.startsWith('#EXT-X-STREAM-INF:')) {
       pendingVariant = true;
-      maxWidth = Math.max(maxWidth, parseResolutionWidth(line));
+      variantHeight = parseResolutionHeight(line);
+      variantBandwidth =
+        Number(line.match(/(?:[:,])BANDWIDTH=(\d+)/i)?.[1]) || undefined;
+      maxHeight = Math.max(maxHeight, parseResolutionHeight(line));
       continue;
     }
 
@@ -390,13 +442,17 @@ export function inspectHlsPlaylist(
       line.startsWith('#EXT-X-MEDIA:') ||
       line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')
     ) {
-      maxWidth = Math.max(maxWidth, parseResolutionWidth(line));
+      maxHeight = Math.max(maxHeight, parseResolutionHeight(line));
       const uri = extractUriAttribute(line);
       const resolved = uri ? resolvePlaylistUrl(playlistUrl, uri) : undefined;
       if (resolved) variants.push(resolved);
       continue;
     }
 
+    if (line.startsWith('#EXTINF:')) {
+      duration = Number.parseFloat(line.slice(8));
+      continue;
+    }
     if (line.startsWith('#')) {
       continue;
     }
@@ -409,17 +465,46 @@ export function inspectHlsPlaylist(
 
     if (pendingVariant) {
       variants.push(resolved);
+      if (variantHeight > bestHeight) {
+        bestHeight = variantHeight;
+        videoVariant = resolved;
+        bandwidthBps = variantBandwidth;
+      }
       pendingVariant = false;
     } else {
       segments.push(resolved);
+      if (Number.isFinite(duration) && duration > 0) elapsed += duration;
+      ends.push(elapsed);
+      duration = 0;
     }
   }
 
+  // 按 EXTINF 累加定位，分片时长不一定相同。续播位置优先，最多三个不同地址。
+  const at = (time: number) => {
+    const index = ends.findIndex((end) => end > time);
+    return segments[index < 0 ? segments.length - 1 : index];
+  };
+  const samples = segments.length
+    ? Array.from(
+        new Set([
+          position > 0 && elapsed ? at(position) : segments[0],
+          segments[0],
+          elapsed
+            ? at(elapsed * 0.8)
+            : segments[Math.floor(segments.length * 0.8)],
+          elapsed ? at(elapsed / 2) : segments[Math.floor(segments.length / 2)],
+        ]),
+      ).slice(0, 3)
+    : [];
   return {
+    samples,
+    durationSeconds:
+      content.includes('#EXT-X-ENDLIST') && elapsed > 0 ? elapsed : undefined,
+    bandwidthBps,
     isHls,
     isMaster: variants.length > 0,
-    quality: qualityFromWidth(maxWidth),
-    firstVariantUrl: variants[0],
+    quality: qualityFromHeight(videoVariant ? bestHeight : maxHeight),
+    firstVariantUrl: videoVariant || variants[0],
     firstSegmentUrl: segments[0],
   };
 }
@@ -454,6 +539,7 @@ async function probeMediaBytes(
   url: string,
   options: ProbeFetchOptions,
   mediaType: PlaybackProbeMediaType,
+  byteLimit = MEDIA_PROBE_BYTES,
 ): Promise<PlaybackProbeResult> {
   const startedAt = Date.now();
   const responseInfo = await fetchProbeUrl(
@@ -462,13 +548,18 @@ async function probeMediaBytes(
       cache: 'no-store',
       headers: {
         Accept: '*/*',
-        Range: `bytes=0-${MEDIA_PROBE_BYTES - 1}`,
+        Range: `bytes=0-${byteLimit - 1}`,
       },
     },
     options,
   );
 
-  if (!responseInfo.response.ok && responseInfo.response.status !== 206) {
+  if (
+    !responseInfo.response.ok ||
+    /text\/html|application\/json/i.test(
+      responseInfo.response.headers.get('content-type') || '',
+    )
+  ) {
     await responseInfo.response.body?.cancel().catch(() => undefined);
     return buildResult({
       status: 'failed',
@@ -483,7 +574,8 @@ async function probeMediaBytes(
   const readStartedAt = Date.now();
   const loadedBytes = await readBytesWithLimit(
     responseInfo.response,
-    MEDIA_PROBE_BYTES,
+    byteLimit,
+    options.timeoutMs,
   );
   const readElapsedMs = Math.max(
     Date.now() - readStartedAt,
@@ -622,6 +714,7 @@ async function probeHlsPlaybackUrl(
   const content = await readTextWithLimit(
     playlistInfo.response,
     PLAYLIST_MAX_BYTES,
+    options.timeoutMs,
   );
   if (!content.trimStart().startsWith('#EXTM3U')) {
     const directFallback = await probeDirectHlsFallback(url, options);
@@ -637,7 +730,12 @@ async function probeHlsPlaybackUrl(
     });
   }
 
-  let inspection = inspectHlsPlaylist(content, playlistInfo.url || url);
+  let inspection = inspectHlsPlaylist(
+    content,
+    playlistInfo.url || url,
+    options.position,
+  );
+  const bandwidthBps = inspection.bandwidthBps;
   let quality = inspection.quality;
   let mediaPlaylistLatency = playlistInfo.elapsedMs;
 
@@ -660,10 +758,12 @@ async function probeHlsPlaybackUrl(
         const variantContent = await readTextWithLimit(
           variantInfo.response,
           PLAYLIST_MAX_BYTES,
+          options.timeoutMs,
         );
         const variantInspection = inspectHlsPlaylist(
           variantContent,
           variantInfo.url || inspection.firstVariantUrl,
+          options.position,
         );
         inspection = {
           ...variantInspection,
@@ -705,15 +805,28 @@ async function probeHlsPlaybackUrl(
           ),
         }
       : options;
-    const segmentResult = await probeMediaBytes(
-      inspection.firstSegmentUrl,
-      segmentProbeOptions,
-      'hls',
+    const targets = options.sample
+      ? inspection.samples
+      : inspection.samples.slice(0, 1);
+    const results = await Promise.all(
+      targets.map((target, index) =>
+        probeMediaBytes(
+          target,
+          segmentProbeOptions,
+          'hls',
+          index ? 16384 : MEDIA_PROBE_BYTES,
+        ),
+      ),
     );
-
+    const segmentResult =
+      results.find((result) => result.status === 'failed') ||
+      results.find((result) => result.status !== 'ok') ||
+      results[0];
     if (segmentResult.status === 'ok') {
       return {
         ...segmentResult,
+        durationSeconds: inspection.durationSeconds,
+        bandwidthBps,
         quality,
         pingTime: playlistInfo.elapsedMs || segmentResult.pingTime,
         startupTimeMs: Date.now() - startedAt,
@@ -725,10 +838,17 @@ async function probeHlsPlaybackUrl(
     const directFallback = await probeDirectHlsFallback(url, options);
     if (directFallback) return directFallback;
 
+    if (segmentResult.status === 'failed') {
+      return {
+        ...segmentResult,
+        quality,
+        resolvedUrl: playlistInfo.url || url,
+      };
+    }
     if (proxyFallbackTarget) {
       return buildResult({
         status: 'partial',
-        message: '代理首片段不可用，改用直连播放',
+        message: '代理抽测分片不可用，改用直连播放',
         failureKind: 'fragment',
         quality,
         pingTime: playlistInfo.elapsedMs || segmentResult.pingTime,
@@ -740,7 +860,7 @@ async function probeHlsPlaybackUrl(
 
     return buildResult({
       status: 'partial',
-      message: '播放清单可访问，首片段测速未完成',
+      message: '播放清单可访问，抽测分片测速未完成',
       failureKind: 'fragment',
       quality,
       pingTime: playlistInfo.elapsedMs || segmentResult.pingTime,
@@ -756,8 +876,8 @@ async function probeHlsPlaybackUrl(
       return buildResult({
         status: 'partial',
         message: isAbortLikeError(error)
-          ? '代理首片段响应超时，改用直连播放'
-          : '代理首片段请求失败，改用直连播放',
+          ? '代理抽测分片响应超时，改用直连播放'
+          : '代理抽测分片请求失败，改用直连播放',
         failureKind: 'fragment',
         quality,
         pingTime: playlistInfo.elapsedMs,
@@ -770,8 +890,8 @@ async function probeHlsPlaybackUrl(
     return buildResult({
       status: 'partial',
       message: isAbortLikeError(error)
-        ? '播放清单可访问，首片段测速超时'
-        : '播放清单可访问，首片段测速失败',
+        ? '播放清单可访问，抽测分片测速超时'
+        : '播放清单可访问，抽测分片测速失败',
       failureKind: 'fragment',
       quality,
       pingTime: playlistInfo.elapsedMs,
@@ -848,6 +968,7 @@ export async function probePlaybackUrl(
       const loadedBytes = await readBytesWithLimit(
         responseInfo.response,
         MEDIA_PROBE_BYTES,
+        options.timeoutMs,
       );
       const speedKBps = speedFromBytes(
         loadedBytes,

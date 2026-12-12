@@ -43,6 +43,8 @@ export interface SourceConfigEntry {
   lastHeartbeatMessage?: string;
   lastHeartbeatLatencyMs?: number;
   lastHeartbeatSpeedMbps?: number;
+  lastHeartbeatHeight?: number;
+  qualitySamples?: number[];
   lastPeakSpeedMbps?: number; // 最近一次高峰测速的速度
   lastPeakAt?: string;
   is_adult?: boolean;
@@ -114,6 +116,7 @@ export interface AdminConfig {
     TmdbProxy?: string;
     TmdbReverseProxy?: string;
     DisableYellowFilter: boolean;
+    PreferredMinHeight?: 720 | 1080;
     FluidSearch: boolean;
     SearchResultLoadMode: SearchResultLoadMode;
     LoginBackground?: string;
