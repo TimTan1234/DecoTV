@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, no-console, @typescript-eslint/no-non-null-assertion */
-
 import { db } from '@/lib/db';
 
 import { AdminConfig, SearchResultLoadMode } from './admin.types';
 import { playbackRuntime } from './playback-runtime';
+import { createConfigCommit } from './source-config-commit';
 import {
   cloneDefaultPresetVideoSources,
   getDefaultSourceHeartbeatConfig,
@@ -117,9 +117,14 @@ export function invalidateConfigCache(): void {
   inFlightConfigPromise = null;
 }
 
-export async function saveAdminConfigWithVerification(
-  config: AdminConfig,
-): Promise<AdminConfig> {
+// All existing save callers share the same single-instance compare-and-save gate.
+export const saveAdminConfigWithVerification = createConfigCommit(
+  () => db.getAdminConfig(),
+  saveVerifiedConfig,
+  invalidateConfigCache,
+);
+
+async function saveVerifiedConfig(config: AdminConfig): Promise<AdminConfig> {
   await db.saveAdminConfig(config);
   invalidateConfigCache();
 

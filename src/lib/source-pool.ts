@@ -13,6 +13,7 @@ import {
   normalizeSourcePoolConfig,
   probeVideoSource,
   rankSourcesByQuality,
+  recordPlaybackEvidence,
   recordQualitySamples,
   runWithConcurrency,
   type SourceHeartbeatProbeResult,
@@ -21,13 +22,26 @@ import {
   type VideoSourceEntry,
 } from './source-heartbeat';
 import {
+  allocateCandidates,
+  endpointId,
+  reconcileSources,
+  sourceEnabled,
+  sourceInventoryChanges,
+  sourcesFor,
+  stableId,
+  subscriptionIdentity,
+} from './source-pool-model';
+import { recentEvidence, SOURCE_POOL_POLICY } from './source-pool-policy';
+import { qualityEvidence } from './source-pool-quality';
+import { enqueueSourceTask } from './source-task-queue';
+import {
   BLOCKED_URL_MESSAGE,
   guardedFetch,
   isPublicHttpUrl,
 } from './url-guard';
 import { yellowWords } from './yellow';
 
-export const POOL_MAX_SIZE = 200;
+export const POOL_MAX_SIZE = SOURCE_POOL_POLICY.maxCandidates;
 export const POOL_PROBE_PER_RUN = 60;
 export const MIN_CONSECUTIVE_VALID = 2;
 export const SWAP_SPEED_RATIO = 1.3;
@@ -35,8 +49,11 @@ export const SWAP_MIN_DELTA_MBPS = 1;
 export const MAX_SWAPS_PER_RUN = 2;
 /** 候选连续失败多少次后从池里移除（demoted 也适用） */
 export const PRUNE_AFTER_FAILURES = 6;
+export const SKIPPED_PROBE_RETRY_MS = 5 * 60 * 1000;
 const SUBSCRIPTION_TIMEOUT_MS = 15000;
 const SUBSCRIPTION_MAX_CHARS = 5 * 1024 * 1024;
+const SUBSCRIPTION_CONCURRENCY = 3;
+const SUBSCRIPTION_MIN_RETAINED_FRACTION = 0.5;
 
 export const DEMOTED_ORIGIN = 'demoted';
 
@@ -71,6 +88,7 @@ export async function decodeBase58Config(content: string): Promise<string> {
 /** 解析订阅内容：JSON（{ api_site: {...} }）或 base58 编码的同结构文本。 */
 export async function parseSubscriptionSites(
   content: string,
+  allowEmpty = false,
 ): Promise<SubscriptionSite[]> {
   const text = content.trim();
   let parsed: unknown;
@@ -81,23 +99,27 @@ export async function parseSubscriptionSites(
   }
 
   const apiSite = (parsed as { api_site?: unknown } | null)?.api_site;
-  if (!apiSite || typeof apiSite !== 'object') return [];
+  if (!apiSite || typeof apiSite !== 'object' || Array.isArray(apiSite)) {
+    throw new Error('订阅缺少有效的 api_site');
+  }
 
-  return Object.entries(apiSite as Record<string, unknown>).flatMap(
-    ([key, site]) => {
-      const s = site as Partial<SubscriptionSite> | null;
-      if (!s || typeof s !== 'object' || typeof s.api !== 'string') return [];
-      return [
-        {
-          key,
-          name: typeof s.name === 'string' && s.name ? s.name : key,
-          api: s.api.trim(),
-          detail: typeof s.detail === 'string' ? s.detail : undefined,
-          is_adult: s.is_adult,
-        },
-      ];
-    },
-  );
+  const entries = Object.entries(apiSite as Record<string, unknown>);
+  const sites = entries.flatMap(([key, site]) => {
+    const s = site as Partial<SubscriptionSite> | null;
+    if (!s || typeof s !== 'object' || typeof s.api !== 'string') return [];
+    return [
+      {
+        key,
+        name: typeof s.name === 'string' && s.name ? s.name : key,
+        api: s.api.trim(),
+        detail: typeof s.detail === 'string' ? s.detail : undefined,
+        is_adult: s.is_adult,
+      },
+    ];
+  });
+  if (sites.length === 0 && !(allowEmpty && entries.length === 0))
+    throw new Error('订阅没有有效的源条目');
+  return sites;
 }
 
 // 与 useSourceFilter / proxy/cms 里的成人标记判定保持一致
@@ -150,87 +172,60 @@ type SubscriptionFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface FetchedSubscription {
   name: string;
+  subscriptionId?: string;
   sites: SubscriptionSite[];
 }
 
-/**
- * 把已拉取的订阅同步进候选池（纯函数，不改入参）：
- * - 新条目加入（上限 POOL_MAX_SIZE；key 或 API 重复的，先到的订阅胜出）
- * - 已有候选更新 name、detail
- * - 订阅里消失（或现在被判为成人/内网）的候选移除；demoted 来源、拉取失败或被停用的订阅不动
- * - 已存在于正式源（key 或 API 相同）的候选移除
- * - 来源订阅已被删除的候选移除
- */
+/** Legacy pure-function adapter. Persisted tasks use subscription IDs and retain the waiting queue. */
 export function applySubscriptionSync(
   pool: PoolCandidate[],
   formal: VideoSourceEntry[],
   fetched: FetchedSubscription[],
-  knownSubscriptionNames: string[],
-): { pool: PoolCandidate[]; added: number; removed: number } {
-  const known = new Set(knownSubscriptionNames);
-  const listings = new Map<string, Map<string, SubscriptionSite>>();
-  for (const sub of fetched) {
-    const map = listings.get(sub.name) || new Map();
-    for (const site of sub.sites) {
-      if (isAcceptableSite(site)) map.set(site.key, site);
-    }
-    listings.set(sub.name, map);
-  }
-
-  const next: PoolCandidate[] = [];
-  let removed = 0;
-  for (const candidate of pool) {
-    if (collidesWithSources(candidate, formal)) {
-      removed += 1;
-      continue;
-    }
-    if (candidate.origin === DEMOTED_ORIGIN) {
-      next.push(candidate);
-      continue;
-    }
-    if (!known.has(candidate.origin)) {
-      removed += 1;
-      continue;
-    }
-    const listing = listings.get(candidate.origin);
-    if (!listing) {
-      next.push(candidate); // 拉取失败或订阅被停用：保持原样
-      continue;
-    }
-    const site = listing.get(candidate.key);
-    if (!site) {
-      removed += 1;
-      continue;
-    }
-    next.push({ ...candidate, name: site.name, detail: site.detail });
-  }
-
-  let added = 0;
-  for (const sub of fetched) {
-    for (const site of sub.sites) {
-      if (next.length >= POOL_MAX_SIZE) break;
-      if (!isAcceptableSite(site)) continue;
-      if (
-        collidesWithSources(site, formal) ||
-        collidesWithSources(site, next)
-      ) {
-        continue;
-      }
-      next.push({
-        key: site.key,
-        name: site.name,
-        api: site.api,
-        ...(site.detail ? { detail: site.detail } : {}),
-        from: 'custom',
-        disabled: false,
-        is_adult: false,
-        origin: sub.name,
-      });
-      added += 1;
-    }
-  }
-
-  return { pool: next, added, removed };
+  subscriptions: string[] | SourcePoolSubscription[],
+): {
+  pool: PoolCandidate[];
+  waiting: PoolCandidate[];
+  added: number;
+  removed: number;
+} {
+  const subs = subscriptions.map((s, i) =>
+    subscriptionIdentity(
+      typeof s === 'string'
+        ? {
+            name: s,
+            url: `https://legacy.invalid/${encodeURIComponent(s)}`,
+            enabled: true,
+          }
+        : s,
+      i,
+    ),
+  );
+  const cfg = normalizeSourcePoolConfig({ subscriptions: subs });
+  const synced = reconcileSources(
+    pool,
+    formal,
+    cfg,
+    fetched.flatMap((f) => {
+      const matches = subs.filter((s) =>
+        f.subscriptionId
+          ? s.subscriptionId === f.subscriptionId
+          : s.name === f.name,
+      );
+      return matches.length === 1
+        ? [{ subscriptionId: matches[0].subscriptionId || '', sites: f.sites }]
+        : [];
+    }),
+    Date.now(),
+    isAcceptableSite,
+  );
+  const allocated = allocateCandidates(synced.pool, cfg, Date.now());
+  return {
+    ...allocated,
+    added: synced.pool.filter((c) => !pool.some((old) => old.api === c.api))
+      .length,
+    removed: pool.filter((c) => !synced.pool.some((n) => n.api === c.api))
+      .length,
+  };
 }
 
 async function fetchSubscription(
@@ -247,14 +242,24 @@ async function fetchSubscription(
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const text = await response.text();
   if (text.length > SUBSCRIPTION_MAX_CHARS) throw new Error('订阅内容过大');
-  return parseSubscriptionSites(text);
+  return parseSubscriptionSites(text, true);
 }
 
 // ---------------------------------------------------------------- 补源 / 换优
 
 /** 可补进正式源：最近一次有效，且连续有效 >= MIN_CONSECUTIVE_VALID 次，地址仍是公网。 */
-export function isUsableCandidate(candidate: PoolCandidate): boolean {
+export function isUsableCandidate(
+  candidate: PoolCandidate,
+  nowMs = Date.now(),
+): boolean {
   return (
+    !candidate.disabled &&
+    (!candidate.legacyUnresolved ||
+      candidate.demoted ||
+      candidate.origin === DEMOTED_ORIGIN) &&
+    !(Date.parse(candidate.swapCooldownUntil || '') > nowMs) &&
+    candidate.playbackStatus === 'passed' &&
+    recentEvidence(candidate.lastPlaybackAt, nowMs) &&
     candidate.lastHeartbeatStatus === 'valid' &&
     (candidate.consecutiveValid || 0) >= MIN_CONSECUTIVE_VALID &&
     isPublicHttpUrl(candidate.api)
@@ -279,6 +284,7 @@ function sourceToCandidate(source: VideoSourceEntry): PoolCandidate {
     disabled: false,
     disabledByHeartbeat: false,
     origin: DEMOTED_ORIGIN,
+    demoted: true,
     consecutiveValid: 0, // 重新测满次数才有资格换回来
   };
   delete candidate.pinned;
@@ -302,26 +308,172 @@ function brief(
   };
 }
 
+function explainSwap(
+  candidate: PoolCandidate,
+  formal: VideoSourceEntry[],
+  nowMs: number,
+) {
+  const evidence = qualityEvidence(candidate, nowMs);
+  if (evidence.samples < SOURCE_POOL_POLICY.minSwapSamples)
+    return 'swap_insufficient_samples';
+  if (evidence.successRate < SOURCE_POOL_POLICY.minSuccessRate)
+    return 'swap_success_rate_below_threshold';
+  const replaceable = formal.filter(
+    (s) =>
+      !s.pinned &&
+      !s.disabled &&
+      s.from !== 'config' &&
+      s.lastHeartbeatStatus === 'valid' &&
+      !(Date.parse(s.swapCooldownUntil || '') > nowMs),
+  );
+  if (!replaceable.length) return 'formal_members_protected_or_unverified';
+  const sampled = replaceable.filter(
+    (s) =>
+      qualityEvidence(s, nowMs).samples >= SOURCE_POOL_POLICY.minSwapSamples,
+  );
+  if (!sampled.length) return 'formal_swap_samples_insufficient';
+  const reliable = sampled.filter(
+    (s) => qualityEvidence(s, nowMs).successRate <= evidence.successRate,
+  );
+  if (!reliable.length) return 'success_rate_below_formal';
+  const sameQuality = reliable.filter(
+    (s) => sourceQualityTier(candidate) <= sourceQualityTier(s),
+  );
+  if (!sameQuality.length) return 'quality_downgrade_protected';
+  const speed = getEffectiveSpeedMbps(candidate, nowMs);
+  if (
+    speed === undefined ||
+    !sameQuality.some((s) => {
+      const slow = getEffectiveSpeedMbps(s, nowMs);
+      return (
+        slow !== undefined &&
+        ((sourceQualityTier(s) === 2 &&
+          sourceQualityTier(candidate) === 0 &&
+          speed >= 5) ||
+          (speed >= slow * SWAP_SPEED_RATIO &&
+            speed - slow >= SWAP_MIN_DELTA_MBPS))
+      );
+    })
+  )
+    return 'swap_speed_threshold_not_met';
+  return 'swap_budget_or_target_limit';
+}
+
+function rankPoolCandidates(
+  candidates: PoolCandidate[],
+  nowMs = Date.now(),
+): PoolCandidate[] {
+  return rankSourcesByQuality(candidates, nowMs).sort((a, b) => {
+    const tier = sourceQualityTier(a) - sourceQualityTier(b);
+    if (tier) return tier;
+    const x = qualityEvidence(a, nowMs),
+      y = qualityEvidence(b, nowMs);
+    if (
+      x.samples >= SOURCE_POOL_POLICY.minSwapSamples &&
+      y.samples >= SOURCE_POOL_POLICY.minSwapSamples
+    )
+      return (
+        y.successRate - x.successRate ||
+        (x.speedDeviation || 0) - (y.speedDeviation || 0)
+      );
+    return 0;
+  });
+}
+
 /** 有效源数低于目标数时，从候选池按质量挑最好的补进正式源（纯函数）。 */
 export function fillFromPool(
   formal: VideoSourceEntry[],
   pool: PoolCandidate[],
   targetActive: number,
+  nowMs = Date.now(),
 ): {
   formal: VideoSourceEntry[];
   pool: PoolCandidate[];
   promoted: SourcePoolSummary['promoted'];
 } {
-  const need = targetActive - countActiveValidSources(formal);
+  // Unknown sources reserve only their own slots, for one bounded verification window.
+  const pending = formal.filter(
+    (s) =>
+      !s.disabled &&
+      s.lastHeartbeatStatus !== 'invalid' &&
+      !recentEvidence(s.lastPlaybackAt, nowMs) &&
+      (!s.verificationStartedAt ||
+        nowMs - Date.parse(s.verificationStartedAt) <
+          SOURCE_POOL_POLICY.evidenceMs),
+  );
+  const need =
+    targetActive - countActiveValidSources(formal, nowMs) - pending.length;
   if (need <= 0) return { formal, pool, promoted: [] };
-
-  const picks = rankSourcesByQuality(
-    pool.filter((c) => isUsableCandidate(c) && !collidesWithSources(c, formal)),
-  ).slice(0, need);
+  // Protected/user sources form a fixed baseline. Only failed automatic members can be recycled.
+  const recyclable = formal.filter(
+    (s) =>
+      s.addedByPool &&
+      !s.pinned &&
+      s.from !== 'config' &&
+      (!s.disabled || s.disabledByHeartbeat) &&
+      s.lastHeartbeatStatus === 'invalid',
+  );
+  const cap =
+    Math.max(
+      targetActive,
+      formal.filter(
+        (s) =>
+          !s.addedByPool ||
+          s.pinned ||
+          s.from === 'config' ||
+          (s.disabled && !s.disabledByHeartbeat),
+      ).length,
+    ) + targetActive;
+  const room = Math.max(0, cap - formal.length) + recyclable.length;
+  const recyclableKeys = new Set(recyclable.map((s) => s.key));
+  const occupiedGroups = new Set(
+    formal
+      .filter((s) => !recyclableKeys.has(s.key))
+      .flatMap((s) => s.conflictGroups || []),
+  );
+  const seenApis = new Set<string>();
+  const picks = rankPoolCandidates(
+    pool.filter(
+      (c) => isUsableCandidate(c, nowMs) && !collidesWithSources(c, formal),
+    ),
+    nowMs,
+  )
+    .filter((c) => {
+      if (
+        c.conflictGroups?.some((g) => occupiedGroups.has(g)) ||
+        seenApis.has(normalizeApiUrl(c.api))
+      )
+        return false;
+      for (const g of c.conflictGroups || []) occupiedGroups.add(g);
+      seenApis.add(normalizeApiUrl(c.api));
+      return true;
+    })
+    .slice(0, Math.min(need, SOURCE_POOL_POLICY.maxPromotions, room));
   const picked = new Set(picks.map((c) => c.key));
+  const groupRetired = recyclable.filter((s) =>
+    picks.some((c) =>
+      s.conflictGroups?.some((g) => c.conflictGroups?.includes(g)),
+    ),
+  );
+  const retired = [
+    ...groupRetired,
+    ...recyclable
+      .filter((s) => !groupRetired.includes(s))
+      .slice(
+        0,
+        Math.max(0, formal.length + picks.length - groupRetired.length - cap),
+      ),
+  ];
+  const retiredKeys = new Set(retired.map((s) => s.key));
   return {
-    formal: [...formal, ...picks.map(candidateToSource)],
-    pool: pool.filter((c) => !picked.has(c.key)),
+    formal: [
+      ...formal.filter((s) => !retiredKeys.has(s.key)),
+      ...picks.map(candidateToSource),
+    ],
+    pool: [
+      ...pool.filter((c) => !picked.has(c.key)),
+      ...retired.map(sourceToCandidate),
+    ],
     promoted: picks.map(brief),
   };
 }
@@ -365,10 +517,10 @@ export function swapWithPool(
           (getEffectiveSpeedMbps(a, nowMs) as number) -
             (getEffectiveSpeedMbps(b, nowMs) as number),
       );
-    const candidates = rankSourcesByQuality(
+    const candidates = rankPoolCandidates(
       nextPool.filter(
         (c) =>
-          isUsableCandidate(c) &&
+          isUsableCandidate(c, nowMs) &&
           getEffectiveSpeedMbps(c, nowMs) !== undefined &&
           !collidesWithSources(c, nextFormal),
       ),
@@ -378,6 +530,34 @@ export function swapWithPool(
     for (const weakest of replaceable) {
       const slow = getEffectiveSpeedMbps(weakest, nowMs) as number;
       const best = candidates.find((candidate) => {
+        if (
+          nextFormal.some(
+            (s) =>
+              s.key !== weakest.key &&
+              s.conflictGroups?.some((g) =>
+                candidate.conflictGroups?.includes(g),
+              ),
+          )
+        )
+          return false;
+        const stats = (s: VideoSourceEntry) => {
+          const samples = s.playbackHistory || [];
+          return {
+            count: samples.length,
+            rate: samples.filter((x) => x.passed).length / samples.length,
+          };
+        };
+        const a = stats(candidate),
+          b = stats(weakest);
+        if (
+          a.count < SOURCE_POOL_POLICY.minSwapSamples ||
+          b.count < SOURCE_POOL_POLICY.minSwapSamples ||
+          a.rate < SOURCE_POOL_POLICY.minSuccessRate ||
+          a.rate < b.rate ||
+          Date.parse(candidate.swapCooldownUntil || '') > nowMs ||
+          Date.parse(weakest.swapCooldownUntil || '') > nowMs
+        )
+          return false;
         const tier = sourceQualityTier(candidate);
         if (tier > sourceQualityTier(weakest)) return false;
         const speed = getEffectiveSpeedMbps(candidate, nowMs) as number;
@@ -396,6 +576,11 @@ export function swapWithPool(
     if (!pair) break;
     const { weakest, best } = pair;
 
+    const cooldown = new Date(
+      nowMs + SOURCE_POOL_POLICY.swapCooldownMs,
+    ).toISOString();
+    best.swapCooldownUntil = cooldown;
+    weakest.swapCooldownUntil = cooldown;
     nextFormal[nextFormal.findIndex((s) => s.key === weakest.key)] =
       candidateToSource(best);
     nextPool = nextPool
@@ -415,14 +600,35 @@ export function swapWithPool(
 export function pickProbeTargets(
   pool: PoolCandidate[],
   limit = POOL_PROBE_PER_RUN,
+  nowMs = Date.now(),
+  evictions: SourcePoolConfig['evictions'] = {},
 ): PoolCandidate[] {
   const at = (c: PoolCandidate) =>
-    c.lastHeartbeatAt ? Date.parse(c.lastHeartbeatAt) || 0 : 0;
+    Date.parse(c.lastProbeAttemptAt || c.lastHeartbeatAt || '') || 0;
   return pool
+    .filter((c) => {
+      const record = evictions[normalizeApiUrl(c.api)];
+      return (
+        !c.disabled &&
+        (!record || (!record.ignored && Date.parse(record.retryAt) <= nowMs))
+      );
+    })
+    .filter(
+      (candidate) =>
+        !candidate.nextProbeAt ||
+        (Date.parse(candidate.nextProbeAt) || 0) <= nowMs,
+    )
     .map((candidate, index) => ({ candidate, index }))
     .sort((a, b) => at(a.candidate) - at(b.candidate) || a.index - b.index)
     .slice(0, limit)
     .map((item) => item.candidate);
+}
+
+function candidateEnabled(
+  candidate: PoolCandidate,
+  config: SourcePoolConfig,
+): boolean {
+  return sourceEnabled(candidate, config);
 }
 
 function applyProbeResult(
@@ -431,6 +637,8 @@ function applyProbeResult(
   nowIso: string,
   peak = false,
 ): void {
+  const previousPlaybackAt = candidate.lastPlaybackAt;
+  recordPlaybackEvidence(candidate, result, nowIso, peak);
   candidate.lastHeartbeatAt = nowIso;
   candidate.lastHeartbeatStatus = result.valid ? 'valid' : 'invalid';
   candidate.lastHeartbeatMessage = result.message;
@@ -449,7 +657,12 @@ function applyProbeResult(
       candidate.lastPeakSpeedMbps === undefined ? undefined : nowIso;
   }
   if (result.valid) {
-    candidate.consecutiveValid = (candidate.consecutiveValid || 0) + 1;
+    candidate.consecutiveValid =
+      candidate.playbackStatus === 'passed'
+        ? (recentEvidence(previousPlaybackAt, Date.parse(nowIso))
+            ? candidate.consecutiveValid || 0
+            : 0) + 1
+        : 0;
     candidate.heartbeatFailCount = 0;
   } else {
     candidate.consecutiveValid = 0;
@@ -463,10 +676,11 @@ export function isSourcePoolSyncDue(
   poolConfig: SourcePoolConfig,
   nowMs = Date.now(),
 ): boolean {
-  if (!poolConfig.lastSyncAt) return true;
-  const last = Date.parse(poolConfig.lastSyncAt);
-  if (!Number.isFinite(last)) return true;
-  return nowMs - last >= poolConfig.syncIntervalHours * 3600 * 1000;
+  return poolConfig.subscriptions.some(
+    (sub) =>
+      sub.enabled &&
+      (!sub.lastAttemptAt || (Date.parse(sub.nextRetryAt || '') || 0) <= nowMs),
+  );
 }
 
 /** 按心跳间隔判断源池这一轮是否到期（和心跳同节奏）。 */
@@ -492,11 +706,14 @@ export interface SourcePoolRunOptions {
   now?: Date;
   /** 无视同步间隔，强制同步订阅 */
   forceSync?: boolean;
+  subscriptionId?: string;
+  scheduled?: boolean;
   /** 只同步订阅，不测活、补源、换优 */
   syncOnly?: boolean;
   /** 高峰测速：候选的测速结果额外写入 lastPeakSpeedMbps / lastPeakAt */
   peak?: boolean;
   getLatestConfig?: () => Promise<AdminConfig>;
+  persistConfig?: (config: AdminConfig) => Promise<unknown>;
 }
 
 export interface SourcePoolRunResult {
@@ -504,33 +721,62 @@ export interface SourcePoolRunResult {
   summary: SourcePoolSummary;
 }
 
-// 同一进程内只允许一轮持久化的源池任务同时进行
-let inflightPersistedRun: Promise<SourcePoolRunResult> | null = null;
+// Queue distinct task semantics, including the verified commit. Failed tasks release the queue.
 
-/**
- * 一轮源池任务：同步订阅 → 测活候选 → 补源 → 换优。
- * 传入 getLatestConfig 时，网络部分做完后重新读取最新配置，
- * 只改 SourcePool、SourcePoolConfig 以及被补进、被换下的 SourceConfig 条目。
- */
 export function runSourcePool(
   config: AdminConfig,
   options: SourcePoolRunOptions = {},
 ): Promise<SourcePoolRunResult> {
-  if (!options.getLatestConfig) {
-    return executeSourcePool(config, options);
-  }
-  if (!inflightPersistedRun) {
-    inflightPersistedRun = executeSourcePool(config, options).finally(() => {
-      inflightPersistedRun = null;
+  if (!options.getLatestConfig) return executeSourcePool(config, options);
+  const getLatestConfig = options.getLatestConfig;
+  return enqueueSourceTask(async () => {
+    const latest = await getLatestConfig();
+    const at = options.now?.getTime() ?? Date.now();
+    const due = isSourcePoolRunDue(latest, at);
+    if (
+      options.scheduled &&
+      !options.peak &&
+      (!normalizeSourcePoolConfig(latest.SourcePoolConfig).enabled ||
+        (!due &&
+          !isSourcePoolSyncDue(
+            normalizeSourcePoolConfig(latest.SourcePoolConfig),
+            at,
+          )))
+    )
+      return {
+        config: latest,
+        summary: {
+          synced: false,
+          syncAdded: 0,
+          syncRemoved: 0,
+          syncErrors: [],
+          probed: 0,
+          probedValid: 0,
+          prunedKeys: [],
+          poolSize: latest.SourcePool?.length || 0,
+          activeValidCount: countActiveValidSources(
+            latest.SourceConfig || [],
+            at,
+          ),
+          promoted: [],
+          swapped: [],
+        },
+      };
+    const result = await executeSourcePool(latest, {
+      ...options,
+      syncOnly:
+        options.syncOnly || (options.scheduled && !options.peak && !due),
     });
-  }
-  return inflightPersistedRun;
+    if (options.persistConfig) await options.persistConfig(result.config);
+    return result;
+  });
 }
 
 async function executeSourcePool(
   config: AdminConfig,
   options: SourcePoolRunOptions,
 ): Promise<SourcePoolRunResult> {
+  const wallStartMs = Date.now();
   const now = options.now || new Date();
   const nowIso = now.toISOString();
   const rawProbe = options.probeFn || probeVideoSource;
@@ -548,45 +794,108 @@ async function executeSourcePool(
   // 阶段一：只做网络请求，不写配置
   const fetched: FetchedSubscription[] = [];
   const syncErrors: string[] = [];
+  const attempts: {
+    sub: SourcePoolSubscription;
+    sites?: SubscriptionSite[];
+    error?: string;
+    suspicious?: SubscriptionSite[];
+  }[] = [];
   if (syncDue) {
-    for (const sub of snapshotPoolConfig.subscriptions.filter(
-      (s) => s.enabled,
-    )) {
-      try {
+    const subscriptions = snapshotPoolConfig.subscriptions.filter(
+      (s) =>
+        s.enabled &&
+        (!options.subscriptionId ||
+          s.subscriptionId === options.subscriptionId) &&
+        (options.forceSync ||
+          !s.lastAttemptAt ||
+          (Date.parse(s.nextRetryAt || '') || 0) <= now.getTime()),
+    );
+    const results: typeof attempts = new Array(subscriptions.length);
+    await runWithConcurrency(
+      subscriptions.map((sub, index) => ({ sub, index })),
+      SUBSCRIPTION_CONCURRENCY,
+      async ({ sub, index }) => {
+        try {
+          const sites = await fetchSubscription(sub, fetchFn);
+          if (
+            sites.length === 0 ||
+            (sub.lastValidCount &&
+              sites.length <
+                sub.lastValidCount * SUBSCRIPTION_MIN_RETAINED_FRACTION)
+          ) {
+            results[index] = {
+              sub,
+              error: '订阅条目数异常下降',
+              suspicious: sites,
+            };
+          } else results[index] = { sub, sites };
+        } catch (error) {
+          const message =
+            error instanceof Error && /^HTTP \d+$/.test(error.message)
+              ? error.message
+              : '订阅拉取或解析失败';
+          results[index] = { sub, error: message };
+        }
+      },
+    );
+    attempts.push(...results);
+    for (const attempt of attempts) {
+      if (attempt.sites)
         fetched.push({
-          name: sub.name,
-          sites: await fetchSubscription(sub, fetchFn),
+          name: attempt.sub.name,
+          subscriptionId: attempt.sub.subscriptionId,
+          sites: attempt.sites,
         });
-      } catch (error) {
-        syncErrors.push(
-          `${sub.name}: ${error instanceof Error ? error.message : '拉取失败'}`,
-        );
-      }
+      else syncErrors.push(`${attempt.sub.name}: ${attempt.error}`);
     }
   }
 
-  let probeResults: SourceHeartbeatProbeResult[] = [];
+  let probeResults: {
+    result: SourceHeartbeatProbeResult;
+    api: string;
+    version?: number;
+    sources?: string;
+  }[] = [];
   if (!options.syncOnly) {
     let working = (config.SourcePool || []).map((c) => ({ ...c }));
     if (syncDue) {
-      working = applySubscriptionSync(
-        working,
+      working = reconcileSources(
+        [...working, ...(snapshotPoolConfig.waiting || [])],
         config.SourceConfig || [],
-        fetched,
-        snapshotPoolConfig.subscriptions.map((s) => s.name),
+        snapshotPoolConfig,
+        fetched.map((f) => ({
+          subscriptionId: f.subscriptionId || '',
+          sites: f.sites,
+        })),
+        now.getTime(),
+        isAcceptableSite,
+      ).pool;
+      working = allocateCandidates(
+        working,
+        snapshotPoolConfig,
+        now.getTime(),
       ).pool;
     }
     const timeoutMs = normalizeSourceHeartbeatConfig(
       config.SourceHeartbeatConfig,
     ).timeoutMs;
     await runWithConcurrency(
-      pickProbeTargets(working),
+      pickProbeTargets(
+        working.filter((c) => candidateEnabled(c, snapshotPoolConfig)),
+        POOL_PROBE_PER_RUN,
+        now.getTime(),
+        snapshotPoolConfig.evictions,
+      ),
       options.concurrency || HEARTBEAT_CONCURRENCY,
       async (candidate) => {
-        probeResults.push(await probeFn(candidate, timeoutMs));
+        probeResults.push({
+          result: await probeFn(candidate, timeoutMs),
+          api: candidate.api,
+          version: candidate.endpointRevision || 1,
+          sources: JSON.stringify(candidate.sources),
+        });
       },
     );
-    probeResults = probeResults.filter((r) => !r.skipped);
   }
 
   // 阶段二：在最新配置上重放同步并写回结果
@@ -597,70 +906,446 @@ async function executeSourcePool(
   let formal = Array.isArray(target.SourceConfig) ? target.SourceConfig : [];
   let pool = Array.isArray(target.SourcePool) ? target.SourcePool : [];
 
-  let syncAdded = 0;
-  let syncRemoved = 0;
+  let syncChanges = {
+    syncAdded: 0,
+    syncRemoved: 0,
+    syncBindingsAdded: 0,
+    syncBindingsRemoved: 0,
+  };
+  const initialActive = new Set(pool.map((c) => endpointId(c.api)));
+  const initialWaiting = new Map(
+    (poolConfig.waiting || []).map((c) => [endpointId(c.api), c.capacityState]),
+  );
+  const trackedIds = new Set(
+    [...pool, ...(poolConfig.waiting || []), ...formal].map((c) =>
+      endpointId(c.api),
+    ),
+  );
+  // Past eviction penalties may coexist with an active endpoint. They are not
+  // a second live source mapping and must not hide a later unbinding/removal.
+  const cooled = Object.values(poolConfig.evictions || {}).flatMap((r) =>
+    r.candidate && !trackedIds.has(endpointId(r.candidate.api))
+      ? [r.candidate]
+      : [],
+  );
+  const inventoryBefore = [
+    ...pool,
+    ...(poolConfig.waiting || []),
+    ...formal,
+    ...cooled,
+  ];
+  const recoveredCooling = new Set<string>();
   if (syncDue) {
-    const synced = applySubscriptionSync(
-      pool,
+    for (const attempt of attempts) {
+      const latest = poolConfig.subscriptions.find(
+        (sub) =>
+          sub.enabled &&
+          sub.subscriptionId === attempt.sub.subscriptionId &&
+          sub.revision === attempt.sub.revision &&
+          sub.url === attempt.sub.url,
+      );
+      if (!latest) continue;
+      latest.lastAttemptAt = nowIso;
+      if (attempt.sites) {
+        latest.lastValidCount = attempt.sites.length;
+        latest.lastListing = attempt.sites.filter(isAcceptableSite);
+        delete latest.pendingSnapshot;
+        latest.lastSuccessAt = nowIso;
+        latest.failureCount = 0;
+        latest.nextRetryAt = new Date(
+          now.getTime() + poolConfig.syncIntervalHours * 3600_000,
+        ).toISOString();
+        delete latest.lastError;
+      } else {
+        if (attempt.suspicious)
+          latest.pendingSnapshot = {
+            id: stableId(
+              `${latest.revision}:${nowIso}:${JSON.stringify(attempt.suspicious)}`,
+            ),
+            at: nowIso,
+            sites: attempt.suspicious.filter(isAcceptableSite),
+          };
+        latest.failureCount = (latest.failureCount || 0) + 1;
+        latest.lastError = attempt.error;
+        latest.nextRetryAt = new Date(
+          now.getTime() +
+            SOURCE_POOL_POLICY.retryMs[Math.min(latest.failureCount - 1, 3)],
+        ).toISOString();
+      }
+    }
+    // 网络请求期间订阅可能已被管理员修改；旧响应不能应用到新配置。
+    const currentFetched = fetched.filter((item) => {
+      const before = snapshotPoolConfig.subscriptions.find(
+        (sub) => sub.subscriptionId === item.subscriptionId && sub.enabled,
+      );
+      return (
+        before &&
+        poolConfig.subscriptions.some(
+          (sub) =>
+            sub.subscriptionId === before.subscriptionId &&
+            sub.revision === before.revision &&
+            sub.url === before.url &&
+            sub.enabled,
+        )
+      );
+    });
+    const synced = reconcileSources(
+      [...pool, ...(poolConfig.waiting || [])],
       formal,
-      fetched,
-      poolConfig.subscriptions.map((s) => s.name),
+      poolConfig,
+      currentFetched.map((f) => ({
+        subscriptionId: f.subscriptionId || '',
+        sites: f.sites,
+      })),
+      now.getTime(),
+      isAcceptableSite,
     );
     pool = synced.pool;
-    syncAdded = synced.added;
-    syncRemoved = synced.removed;
-    if (syncErrors.length === 0) poolConfig.lastSyncAt = nowIso;
+    formal = synced.formal;
+    syncChanges = sourceInventoryChanges(inventoryBefore, [
+      ...pool,
+      ...formal,
+      ...cooled.filter(
+        (c) =>
+          ![...pool, ...formal].some(
+            (s) => endpointId(s.api) === endpointId(c.api),
+          ),
+      ),
+    ]);
+    poolConfig.waiting = [];
+    if (syncErrors.length === 0 && currentFetched.length === fetched.length)
+      poolConfig.lastSyncAt = nowIso;
   }
 
+  const evictions = poolConfig.evictions || {};
+  for (const candidate of pool) {
+    const record = evictions[normalizeApiUrl(candidate.api)];
+    if (record && !record.candidate) record.candidate = { ...candidate };
+  }
+  const recoveryConfig = {
+    ...poolConfig,
+    subscriptions: poolConfig.subscriptions.map((s) => ({ ...s })),
+  };
+  for (const record of Object.values(evictions)) {
+    if (!record.at) record.at = nowIso;
+    if (!record.reason) record.reason = 'legacy_eviction';
+    const saved = record.candidate
+      ? reconcileSources(
+          [record.candidate],
+          [],
+          recoveryConfig,
+          [],
+          now.getTime(),
+        ).pool[0]
+      : undefined;
+    if (saved) record.candidate = saved;
+    if (
+      saved &&
+      !record.ignored &&
+      Date.parse(record.retryAt) <= now.getTime() &&
+      sourceEnabled(saved, poolConfig, true) &&
+      !collidesWithSources(saved, [
+        ...formal,
+        ...pool,
+        ...(poolConfig.waiting || []),
+      ])
+    ) {
+      recoveredCooling.add(endpointId(saved.api));
+      pool = [
+        ...pool,
+        {
+          ...saved,
+          consecutiveValid: 0,
+          heartbeatFailCount: 0,
+          playbackStatus: 'unverified',
+        },
+      ];
+    }
+  }
+  pool = pool.filter((c) => {
+    const record = evictions[normalizeApiUrl(c.api)];
+    if (!record) return true;
+    if (record.ignored || Date.parse(record.retryAt) > now.getTime())
+      return false;
+    if ((c.heartbeatFailCount || 0) >= PRUNE_AFTER_FAILURES) {
+      c.consecutiveValid = 0;
+      c.heartbeatFailCount = 0;
+      c.playbackStatus = 'unverified';
+    }
+    return true;
+  });
+  const admitted = allocateCandidates(
+    [...pool, ...(poolConfig.waiting || [])],
+    poolConfig,
+    now.getTime(),
+  );
+  pool = admitted.pool;
+  poolConfig.waiting = admitted.waiting;
+  let discarded = 0;
   const byKey = new Map(pool.map((c) => [c.key, c]));
-  for (const result of probeResults) {
+  for (const { result, api, version, sources } of probeResults) {
     const candidate = byKey.get(result.key);
-    if (candidate) applyProbeResult(candidate, result, nowIso, options.peak);
+    if (
+      candidate &&
+      candidate.api === api &&
+      candidate.endpointRevision === version &&
+      JSON.stringify(candidate.sources) === sources &&
+      !candidate.disabled &&
+      candidateEnabled(candidate, poolConfig) &&
+      !(Date.parse(candidate.lastHeartbeatAt || '') > now.getTime())
+    ) {
+      candidate.lastProbeAttemptAt = nowIso;
+      if (result.skipped) {
+        candidate.nextProbeAt = new Date(
+          now.getTime() + SKIPPED_PROBE_RETRY_MS,
+        ).toISOString();
+      } else {
+        delete candidate.nextProbeAt;
+        applyProbeResult(candidate, result, nowIso, options.peak);
+        if (candidate.playbackStatus === 'unverified')
+          candidate.nextProbeAt = new Date(
+            now.getTime() + SOURCE_POOL_POLICY.evidenceMs,
+          ).toISOString();
+        if ((candidate.consecutiveValid || 0) >= 3)
+          delete evictions[normalizeApiUrl(candidate.api)];
+      }
+    } else discarded += 1;
   }
 
-  const prunedKeys = pool
-    .filter((c) => (c.heartbeatFailCount || 0) >= PRUNE_AFTER_FAILURES)
-    .map((c) => c.key);
+  const prunedKeys = options.syncOnly
+    ? []
+    : pool
+        .filter((c) => (c.heartbeatFailCount || 0) >= PRUNE_AFTER_FAILURES)
+        .map((c) => c.key);
   if (prunedKeys.length > 0) {
+    for (const candidate of pool.filter((c) => prunedKeys.includes(c.key))) {
+      const id = normalizeApiUrl(candidate.api);
+      const count = (evictions[id]?.count || 0) + 1;
+      evictions[id] = {
+        candidate: { ...candidate },
+        at: nowIso,
+        reason: 'consecutive_failures',
+        count,
+        retryAt: new Date(
+          now.getTime() + SOURCE_POOL_POLICY.evictionMs[Math.min(count - 1, 3)],
+        ).toISOString(),
+      };
+    }
     pool = pool.filter((c) => !prunedKeys.includes(c.key));
   }
 
+  formal = formal.map((s) =>
+    recentEvidence(s.lastPlaybackAt, now.getTime())
+      ? { ...s, verificationStartedAt: undefined }
+      : !s.verificationStartedAt
+        ? { ...s, verificationStartedAt: nowIso }
+        : s,
+  );
   let promoted: SourcePoolSummary['promoted'] = [];
   let swapped: SourcePoolSummary['swapped'] = [];
-  if (!options.syncOnly) {
-    const filled = fillFromPool(formal, pool, poolConfig.targetActive);
+  let suggestedPromoted: SourcePoolSummary['promoted'] = [];
+  let suggestedSwapped: SourcePoolSummary['swapped'] = [];
+  const originalFormal = formal;
+  const originalPool = pool;
+  const heartbeatEnabled = normalizeSourceHeartbeatConfig(
+    target.SourceHeartbeatConfig,
+  ).enabled;
+  const enabledFormal = formal.filter((s) => !s.disabled);
+  const allStale =
+    enabledFormal.length > 0 &&
+    countActiveValidSources(formal, now.getTime()) === 0 &&
+    enabledFormal.some(
+      (s) =>
+        s.lastHeartbeatStatus !== 'invalid' ||
+        !recentEvidence(s.lastHeartbeatAt, now.getTime()),
+    );
+  if (!options.syncOnly && heartbeatEnabled && !allStale) {
+    formal = formal.map((s) => ({ ...s }));
+    pool = pool.map((s) => ({ ...s }));
+    const filled = fillFromPool(
+      formal,
+      pool.filter((c) => candidateEnabled(c, poolConfig)),
+      poolConfig.targetActive,
+      now.getTime(),
+    );
     formal = filled.formal;
-    pool = filled.pool;
+    pool = [
+      ...filled.pool,
+      ...pool.filter((c) => !candidateEnabled(c, poolConfig)),
+    ];
     promoted = filled.promoted;
     const swap = swapWithPool(
       formal,
-      pool,
+      pool.filter((c) => candidateEnabled(c, poolConfig)),
       new Set(promoted.map((p) => p.key)),
       now.getTime(),
     );
     formal = swap.formal;
-    pool = swap.pool;
+    pool = [
+      ...swap.pool,
+      ...pool.filter((c) => !candidateEnabled(c, poolConfig)),
+    ];
     swapped = swap.swapped;
   }
 
+  if (poolConfig.observationOnly) {
+    suggestedPromoted = promoted;
+    suggestedSwapped = swapped;
+    formal = originalFormal;
+    pool = originalPool;
+    promoted = [];
+    swapped = [];
+  }
   const summary: SourcePoolSummary = {
+    attempted: probeResults.length,
+    skipped: probeResults.filter((x) => x.result.skipped).length,
+    discarded,
+    elapsedMs: Math.max(0, Date.now() - wallStartMs),
+    suggestedPromoted,
+    suggestedSwapped,
     synced: Boolean(syncDue),
-    syncAdded,
-    syncRemoved,
+    ...syncChanges,
     syncErrors,
-    probed: probeResults.length,
-    probedValid: probeResults.filter((r) => r.valid).length,
+    probed: probeResults.filter(({ result }) => !result.skipped).length,
+    probedValid: probeResults.filter(
+      ({ result }) => result.valid && !result.skipped,
+    ).length,
     prunedKeys,
     poolSize: pool.length,
-    activeValidCount: countActiveValidSources(formal),
+    activeValidCount: countActiveValidSources(formal, now.getTime()),
     promoted,
     swapped,
   };
 
+  const allocation = allocateCandidates(
+    [...pool, ...(poolConfig.waiting || [])].filter(
+      (c) =>
+        !formal.some((s) => normalizeApiUrl(s.api) === normalizeApiUrl(c.api)),
+    ),
+    poolConfig,
+    now.getTime(),
+  );
+  pool = allocation.pool;
+  poolConfig.waiting = allocation.waiting;
+  for (const sub of poolConfig.subscriptions)
+    if (sub.stats)
+      sub.stats.waiting = allocation.waiting.filter((c) =>
+        c.sources?.some((r) => r.subscriptionId === sub.subscriptionId),
+      ).length;
+  summary.poolSize = pool.length;
+  summary.waitingActivated = pool.filter(
+    (c) =>
+      initialWaiting.has(endpointId(c.api)) &&
+      initialWaiting.get(endpointId(c.api)) !== 'paused',
+  ).length;
+  summary.pausedRestored = pool.filter(
+    (c) => initialWaiting.get(endpointId(c.api)) === 'paused',
+  ).length;
+  summary.activeWaiting = poolConfig.waiting.filter(
+    (c) => c.capacityState !== 'paused' && initialActive.has(endpointId(c.api)),
+  ).length;
+  summary.coolingRestored = recoveredCooling.size;
+  for (const [id, record] of Object.entries(evictions)) {
+    const saved = record.candidate;
+    const hasSources =
+      saved &&
+      sourcesFor(saved, poolConfig.subscriptions).some((r) =>
+        poolConfig.subscriptions.some(
+          (s) =>
+            s.subscriptionId === r.subscriptionId &&
+            (!s.lastListing ||
+              s.lastListing.some(
+                (x) => x.key === r.upstreamKey && x.api === r.api,
+              )),
+        ),
+      );
+    if (
+      !record.ignored &&
+      record.at &&
+      now.getTime() - Date.parse(record.at) >
+        SOURCE_POOL_POLICY.evictionRetentionMs &&
+      !saved?.legacyUnresolved &&
+      !saved?.demoted &&
+      saved?.origin !== DEMOTED_ORIGIN &&
+      !hasSources
+    )
+      delete evictions[id];
+  }
+  if (!options.syncOnly)
+    poolConfig.decisionHistory = [
+      ...(poolConfig.decisionHistory || []),
+      {
+        at: nowIso,
+        observation: !!poolConfig.observationOnly,
+        summary,
+        decisions: [
+          ...formal,
+          ...pool,
+          ...Object.values(evictions).flatMap((r) =>
+            r.candidate && prunedKeys.includes(r.candidate.key)
+              ? [r.candidate]
+              : [],
+          ),
+        ]
+          .slice(0, SOURCE_POOL_POLICY.decisionDetails)
+          .map((c) => {
+            const d = qualityEvidence(c, now.getTime());
+            const actions = [...promoted, ...suggestedPromoted];
+            const swaps = [...swapped, ...suggestedSwapped];
+            const pair = swaps.find(
+              (x) => x.in.key === c.key || x.out.key === c.key,
+            );
+            if (prunedKeys.includes(c.key)) {
+              d.reason = 'consecutive_failures_evicted';
+              d.cooldownUntil = evictions[normalizeApiUrl(c.api)]?.retryAt;
+            } else if (actions.some((x) => x.key === c.key))
+              d.reason = 'replenish_playable_deficit';
+            else if (pair) {
+              d.reason =
+                pair.in.key === c.key
+                  ? 'swap_quality_and_stability_passed'
+                  : 'demoted_for_quality';
+              const other = [...originalFormal, ...originalPool].find(
+                (x) =>
+                  x.key ===
+                  (pair.in.key === c.key ? pair.out.key : pair.in.key),
+              );
+              if (other) d.counterpart = qualityEvidence(other, now.getTime());
+            } else if (!heartbeatEnabled)
+              d.reason = 'heartbeat_disabled_revalidation_required';
+            else if (allStale)
+              d.reason = 'formal_evidence_stale_revalidation_required';
+            else if (
+              'origin' in c &&
+              !sourceEnabled(c as PoolCandidate, poolConfig)
+            )
+              d.reason = 'subscription_inactive';
+            else if (
+              'origin' in c &&
+              formal.some((s) =>
+                s.conflictGroups?.some((g) => c.conflictGroups?.includes(g)),
+              )
+            )
+              d.reason = 'conflict_group_occupied';
+            else if (d.reason === 'eligible' && 'origin' in c)
+              d.reason =
+                countActiveValidSources(formal, now.getTime()) >=
+                poolConfig.targetActive
+                  ? explainSwap(
+                      c as PoolCandidate,
+                      originalFormal,
+                      now.getTime(),
+                    )
+                  : 'promotion_budget_capacity_or_pending_reservation';
+            return d;
+          }),
+      },
+    ].slice(-SOURCE_POOL_POLICY.decisionRounds);
+  poolConfig.evictions = evictions;
   target.SourceConfig = formal;
   target.SourcePool = pool;
   target.SourcePoolConfig = options.syncOnly
-    ? poolConfig
+    ? { ...poolConfig, lastSummary: summary }
     : { ...poolConfig, lastRunAt: nowIso, lastSummary: summary };
 
   return { config: target, summary };
@@ -678,13 +1363,21 @@ export function promoteCandidate(
   const pool = config.SourcePool || [];
   const candidate = pool.find((c) => c.key === key);
   if (!candidate) return { ok: false, error: '候选源不存在' };
+  if (
+    config.SourcePoolConfig?.evictions?.[normalizeApiUrl(candidate.api)]
+      ?.ignored
+  )
+    return { ok: false, error: '此地址已永久忽略，请先解除忽略' };
   if (!isPublicHttpUrl(candidate.api)) {
     return { ok: false, error: '候选源地址指向内网，已拒绝' };
   }
   if (collidesWithSources(candidate, config.SourceConfig)) {
     return { ok: false, error: '正式源中已有相同 key 或 API 的源' };
   }
-  config.SourceConfig.push(candidateToSource(candidate));
+  config.SourceConfig.push({
+    ...candidateToSource(candidate),
+    addedByPool: false,
+  });
   config.SourcePool = pool.filter((c) => c.key !== key);
   return { ok: true };
 }
@@ -709,5 +1402,194 @@ export function setSourcePinned(
   const source = config.SourceConfig.find((s) => s.key === key);
   if (!source) return { ok: false, error: '源不存在' };
   source.pinned = pinned;
+  return { ok: true };
+}
+
+/** Explicit administrator actions share endpoint identity and the same capacity allocator. */
+export function managePoolRecord(
+  config: AdminConfig,
+  key: string,
+  action:
+    | 'ignore'
+    | 'restore'
+    | 'unignore'
+    | 'split_conflict'
+    | 'merge_conflict',
+  nowMs = Date.now(),
+  conflictGroup?: string,
+): ActionResult {
+  const cfg = normalizeSourcePoolConfig(config.SourcePoolConfig);
+  const evictions = cfg.evictions || {};
+  const candidate = [
+    ...(config.SourcePool || []),
+    ...(cfg.waiting || []),
+    ...Object.values(evictions).flatMap((r) =>
+      r.candidate ? [r.candidate] : [],
+    ),
+  ].find((c) => c.key === key);
+  if (
+    !candidate &&
+    evictions[key] &&
+    (action === 'ignore' || action === 'unignore' || action === 'restore')
+  ) {
+    if (action === 'restore' && evictions[key].ignored)
+      return { ok: false, error: '请先解除永久忽略' };
+    evictions[key] = {
+      ...evictions[key],
+      ignored: action === 'ignore',
+      retryAt: new Date(nowMs).toISOString(),
+    };
+    cfg.evictions = evictions;
+    config.SourcePoolConfig = cfg;
+    return { ok: true };
+  }
+  if (!candidate) return { ok: false, error: '候选记录不存在' };
+  const id = normalizeApiUrl(candidate.api);
+  if (action === 'split_conflict' || action === 'merge_conflict') {
+    if (
+      action === 'merge_conflict' &&
+      (!conflictGroup?.trim() || conflictGroup.length > 80)
+    )
+      return { ok: false, error: '请选择冲突组' };
+    candidate.conflictGroups =
+      action === 'split_conflict' ? [] : [conflictGroup || ''];
+    candidate.conflictOverride = true;
+  } else if (action === 'ignore') {
+    evictions[id] = {
+      ...evictions[id],
+      count: evictions[id]?.count || 0,
+      retryAt: new Date(nowMs).toISOString(),
+      ignored: true,
+      candidate: { ...candidate },
+      at: new Date(nowMs).toISOString(),
+      reason: 'manual_ignore',
+    };
+    config.SourcePool = (config.SourcePool || []).filter(
+      (c) => normalizeApiUrl(c.api) !== id,
+    );
+    cfg.waiting = (cfg.waiting || []).filter(
+      (c) => normalizeApiUrl(c.api) !== id,
+    );
+  } else {
+    if (action === 'restore' && evictions[id]?.ignored)
+      return { ok: false, error: '请先解除永久忽略' };
+    evictions[id] = {
+      ...evictions[id],
+      count: evictions[id]?.count || 0,
+      retryAt: new Date(nowMs).toISOString(),
+      ignored: false,
+      candidate,
+    };
+    const restored = {
+      ...candidate,
+      consecutiveValid: 0,
+      heartbeatFailCount: 0,
+      playbackStatus: 'unverified' as const,
+      lastPlaybackAt: undefined,
+      nextProbeAt: undefined,
+    };
+    if (!collidesWithSources(restored, config.SourceConfig)) {
+      const allocated = allocateCandidates(
+        [
+          ...(config.SourcePool || []).filter((c) => c.key !== key),
+          ...(cfg.waiting || []).filter((c) => c.key !== key),
+          restored,
+        ],
+        cfg,
+        nowMs,
+      );
+      config.SourcePool = allocated.pool;
+      cfg.waiting = allocated.waiting;
+    }
+  }
+  cfg.evictions = evictions;
+  config.SourcePoolConfig = cfg;
+  return { ok: true };
+}
+export function confirmSubscriptionSnapshot(
+  config: AdminConfig,
+  subscriptionId: string,
+  snapshotId: string,
+  nowMs = Date.now(),
+): ActionResult {
+  const cfg = normalizeSourcePoolConfig(config.SourcePoolConfig);
+  const sub = cfg.subscriptions.find(
+    (s) => s.subscriptionId === subscriptionId && s.enabled,
+  );
+  if (!sub?.pendingSnapshot || sub.pendingSnapshot.id !== snapshotId)
+    return { ok: false, error: '快照已变更，请刷新后重新确认' };
+  const sites = sub.pendingSnapshot.sites;
+  sub.lastListing = sites;
+  sub.lastValidCount = sites.length;
+  sub.lastSuccessAt = new Date(nowMs).toISOString();
+  sub.failureCount = 0;
+  sub.nextRetryAt = new Date(
+    nowMs + cfg.syncIntervalHours * 3600_000,
+  ).toISOString();
+  delete sub.lastError;
+  delete sub.pendingSnapshot;
+  // Confirmation explicitly authorizes all missing mappings in this snapshot.
+  let reconciled = reconcileSources(
+    [...(config.SourcePool || []), ...(cfg.waiting || [])],
+    config.SourceConfig,
+    cfg,
+    [{ subscriptionId, sites }],
+    nowMs,
+  );
+  reconciled = reconcileSources(
+    reconciled.pool,
+    reconciled.formal,
+    cfg,
+    [{ subscriptionId, sites }],
+    nowMs,
+  );
+  const allocated = allocateCandidates(reconciled.pool, cfg, nowMs);
+  config.SourceConfig = reconciled.formal;
+  config.SourcePool = allocated.pool;
+  cfg.waiting = allocated.waiting;
+  config.SourcePoolConfig = cfg;
+  return { ok: true };
+}
+
+/** Administrator confirms only a binding present in the latest successful snapshot. */
+export function resolveLegacyCandidate(
+  config: AdminConfig,
+  key: string,
+  subscriptionId: string,
+): ActionResult {
+  const cfg = normalizeSourcePoolConfig(config.SourcePoolConfig);
+  const candidate = [...(config.SourcePool || []), ...(cfg.waiting || [])].find(
+    (c) => c.key === key,
+  );
+  const sub = cfg.subscriptions.find(
+    (s) => s.subscriptionId === subscriptionId,
+  );
+  const sites = sub?.lastListing?.filter(
+    (s) => candidate && endpointId(s.api) === endpointId(candidate.api),
+  );
+  if (!candidate?.legacyUnresolved || !sub || !sites?.length)
+    return { ok: false, error: '请先成功同步订阅，并确认该地址仍在成功快照中' };
+  candidate.sources = sites.map((site) => ({
+    subscriptionId,
+    revision: sub.revision || 1,
+    upstreamKey: site.key,
+    name: site.name,
+    api: site.api,
+  }));
+  candidate.legacyUnresolved = false;
+  // Reuse the existing raw-address/version reset when the confirmed snapshot
+  // selects a different request URL for the same normalized endpoint.
+  const resolved = reconcileSources([candidate], [], cfg, [], Date.now())
+    .pool[0];
+  const allocated = allocateCandidates(
+    [...(config.SourcePool || []), ...(cfg.waiting || [])].map((c) =>
+      c.key === key ? resolved : c,
+    ),
+    cfg,
+    Date.now(),
+  );
+  config.SourcePool = allocated.pool;
+  cfg.waiting = allocated.waiting;
+  config.SourcePoolConfig = cfg;
   return { ok: true };
 }

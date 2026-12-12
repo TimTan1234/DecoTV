@@ -6,6 +6,9 @@ import type {
   SourcePoolConfig,
 } from './admin.types';
 import { playbackRuntime } from './playback-runtime';
+import { subscriptionIdentity } from './source-pool-model';
+import { recentEvidence, SOURCE_POOL_POLICY } from './source-pool-policy';
+import { enqueueSourceTask } from './source-task-queue';
 import { guardedFetch } from './url-guard';
 
 export type VideoSourceEntry = AdminConfig['SourceConfig'][number];
@@ -13,6 +16,7 @@ export type VideoSourceEntry = AdminConfig['SourceConfig'][number];
 export interface SourceHeartbeatProbeResult {
   key: string;
   name: string;
+  playbackStatus?: 'passed' | 'failed' | 'unverified';
   valid: boolean;
   skipped?: boolean;
   status: 'valid' | 'invalid' | 'skipped';
@@ -70,6 +74,7 @@ export interface QualityRankableSource {
   qualitySamples?: number[];
   preferredMinHeight?: number;
   cooling?: boolean;
+  playbackHistory?: VideoSourceEntry['playbackHistory'];
   lastPeakSpeedMbps?: number;
   lastPeakAt?: string;
 }
@@ -195,6 +200,24 @@ export function rankSourcesByQuality<T extends QualityRankableSource>(
       const bSpeed = getEffectiveSpeedMbps(b.source, nowMs) ?? -1;
       if (aSpeed !== bSpeed) return bSpeed - aSpeed;
 
+      const reliability = (s: QualityRankableSource) => {
+        const samples = s.playbackHistory || [];
+        const speeds = samples.flatMap((x) =>
+          x.passed && x.speedMbps !== undefined ? [x.speedMbps] : [],
+        );
+        const avg =
+          speeds.reduce((sum, x) => sum + x, 0) / (speeds.length || 1);
+        return {
+          rate: samples.filter((x) => x.passed).length / (samples.length || 1),
+          variance:
+            speeds.reduce((sum, x) => sum + (x - avg) ** 2, 0) /
+            (speeds.length || 1),
+        };
+      };
+      const ar = reliability(a.source),
+        br = reliability(b.source);
+      if (ar.rate !== br.rate) return br.rate - ar.rate;
+      if (ar.variance !== br.variance) return ar.variance - br.variance;
       const aLatency =
         typeof a.source.lastHeartbeatLatencyMs === 'number' &&
         Number.isFinite(a.source.lastHeartbeatLatencyMs)
@@ -496,26 +519,58 @@ export function normalizeSourcePoolConfig(
 ): SourcePoolConfig {
   const defaults = getDefaultSourcePoolConfig();
   if (!raw || typeof raw !== 'object') {
-    return defaults;
+    return {
+      ...defaults,
+      subscriptions: defaults.subscriptions.map(subscriptionIdentity),
+    };
   }
 
   const targetActive = Number(raw.targetActive);
   const syncIntervalHours = Number(raw.syncIntervalHours);
 
   const subscriptions = Array.isArray(raw.subscriptions)
-    ? raw.subscriptions.flatMap((sub) => {
+    ? raw.subscriptions.flatMap((sub, index) => {
         const url = typeof sub?.url === 'string' ? sub.url.trim() : '';
         if (!isHttpSourceApi(url)) return [];
         const name =
           (typeof sub.name === 'string' && sub.name.trim()) ||
           url.replace(/^https?:\/\//i, '').split('/')[0];
-        return [{ name, url, enabled: sub.enabled !== false }];
+        return [
+          {
+            ...subscriptionIdentity(sub, index),
+            name,
+            url,
+            enabled: sub.enabled !== false,
+            ...(typeof sub.lastValidCount === 'number' && {
+              lastValidCount: sub.lastValidCount,
+            }),
+            ...(typeof sub.lastSuccessAt === 'string' && {
+              lastSuccessAt: sub.lastSuccessAt,
+            }),
+            ...(typeof sub.lastAttemptAt === 'string' && {
+              lastAttemptAt: sub.lastAttemptAt,
+            }),
+            ...(typeof sub.failureCount === 'number' && {
+              failureCount: sub.failureCount,
+            }),
+            ...(typeof sub.nextRetryAt === 'string' && {
+              nextRetryAt: sub.nextRetryAt,
+            }),
+            ...(typeof sub.lastError === 'string' && {
+              lastError: sub.lastError,
+            }),
+          },
+        ];
       })
-    : defaults.subscriptions;
+    : defaults.subscriptions.map(subscriptionIdentity);
 
   const normalized: SourcePoolConfig = {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
     subscriptions,
+    observationOnly: raw.observationOnly === true,
+    evictions: raw.evictions || {},
+    waiting: raw.waiting || [],
+    decisionHistory: raw.decisionHistory || [],
     targetActive:
       Number.isFinite(targetActive) && targetActive >= 1
         ? Math.min(100, Math.round(targetActive))
@@ -584,7 +639,7 @@ export function extractFirstM3u8UrlFromVodList(list: unknown[]): string | null {
  * 抽测 m3u8 首个媒体分片前 1MB 的下载吞吐量（Mbps）。
  * 测的是「服务器 → 视频 CDN」的速度，只用于排序，不用于判定失效。
  */
-async function probeM3u8Throughput(
+export async function probeM3u8Throughput(
   m3u8Url: string,
   timeoutMs: number,
 ): Promise<{
@@ -692,6 +747,7 @@ async function probeM3u8Throughput(
       bytesRead = buf.byteLength;
     }
 
+    if (bytesRead === 0) return { ok: false, message: '媒体分片为空' };
     return { ok: true, speedMbps: measuredSpeed(), height };
   } catch (error) {
     if (segStart && bytesRead > 0) {
@@ -824,6 +880,7 @@ export async function probeVideoSource(
         status: 'valid',
         message: `正常 (${cdn.speedMbps ?? '-'} Mbps, ${latencyMs}ms)`,
         latencyMs,
+        playbackStatus: 'passed',
         speedMbps: cdn.speedMbps,
         height: cdn.height,
         samples,
@@ -835,6 +892,7 @@ export async function probeVideoSource(
       name: source.name,
       valid: true,
       status: 'valid',
+      playbackStatus: 'unverified',
       samples,
       message: `正常 (${data.list.length} 条, ${latencyMs}ms)`,
       latencyMs,
@@ -882,15 +940,47 @@ export async function runWithConcurrency<T>(
  * 已失败但还没达到禁用次数的源不计入，以便提前告警。
  */
 export function countActiveValidSources(
-  sources: Pick<VideoSourceEntry, 'disabled' | 'lastHeartbeatStatus'>[],
+  sources: Pick<
+    VideoSourceEntry,
+    'disabled' | 'lastHeartbeatStatus' | 'lastPlaybackAt' | 'playbackStatus'
+  >[],
+  nowMs = Date.now(),
 ): number {
   return sources.filter(
-    (source) => !source.disabled && source.lastHeartbeatStatus !== 'invalid',
+    (source) =>
+      !source.disabled &&
+      source.playbackStatus === 'passed' &&
+      recentEvidence(source.lastPlaybackAt, nowMs),
   ).length;
 }
 
+export function recordPlaybackEvidence(
+  source: VideoSourceEntry,
+  result: SourceHeartbeatProbeResult,
+  at: string,
+  peak = false,
+): void {
+  if (result.skipped) return;
+  source.playbackStatus =
+    result.playbackStatus || (result.valid ? 'unverified' : 'failed');
+  if (source.playbackStatus === 'unverified') return;
+  if (source.playbackStatus === 'passed') {
+    source.lastPlaybackAt = at;
+    delete source.verificationStartedAt;
+  }
+  source.playbackHistory = [
+    ...(source.playbackHistory || []),
+    {
+      at,
+      passed: source.playbackStatus === 'passed',
+      speedMbps: result.speedMbps,
+      height: result.height,
+      peak,
+    },
+  ].slice(-SOURCE_POOL_POLICY.historySize);
+}
+
 // 同一进程内只允许一轮持久化心跳同时进行（定时任务与后台手动触发可能撞车）
-let inflightPersistedRun: Promise<SourceHeartbeatRunResult> | null = null;
 
 /**
  * 对视频源执行一轮心跳测活：
@@ -908,6 +998,8 @@ export function runSourceHeartbeat(
     concurrency?: number;
     now?: Date;
     getLatestConfig?: () => Promise<AdminConfig>;
+    persistConfig?: (config: AdminConfig) => Promise<unknown>;
+    scheduled?: boolean;
     /** 高峰测速：测速结果额外写入 lastPeakSpeedMbps / lastPeakAt，并记下这一场已测 */
     peak?: boolean;
   } = {},
@@ -915,14 +1007,43 @@ export function runSourceHeartbeat(
   if (!options.getLatestConfig) {
     return executeSourceHeartbeat(config, options);
   }
-  if (!inflightPersistedRun) {
-    inflightPersistedRun = executeSourceHeartbeat(config, options).finally(
-      () => {
-        inflightPersistedRun = null;
-      },
+  return enqueueSourceTask(async () => {
+    const fresh =
+      options.persistConfig && options.getLatestConfig
+        ? await options.getLatestConfig()
+        : config;
+    const heartbeat = normalizeSourceHeartbeatConfig(
+      fresh.SourceHeartbeatConfig,
     );
-  }
-  return inflightPersistedRun;
+    const at = options.now?.getTime() ?? Date.now();
+    if (options.scheduled && !options.peak && !isHeartbeatDue(heartbeat, at)) {
+      const activeValidCount = countActiveValidSources(
+        fresh.SourceConfig || [],
+        at,
+      );
+      const lowSourceWarning = activeValidCount < heartbeat.minValidSources;
+      return {
+        config: fresh,
+        results: [],
+        activeValidCount,
+        lowSourceWarning,
+        summary: {
+          total: fresh.SourceConfig?.length || 0,
+          checked: 0,
+          skipped: 0,
+          valid: 0,
+          invalid: 0,
+          activeValidCount,
+          disabledKeys: [],
+          enabledKeys: [],
+          lowSourceWarning,
+        },
+      };
+    }
+    const result = await executeSourceHeartbeat(fresh, options);
+    if (options.persistConfig) await options.persistConfig(result.config);
+    return result;
+  });
 }
 
 async function executeSourceHeartbeat(
@@ -932,6 +1053,8 @@ async function executeSourceHeartbeat(
     concurrency?: number;
     now?: Date;
     getLatestConfig?: () => Promise<AdminConfig>;
+    persistConfig?: (config: AdminConfig) => Promise<unknown>;
+    scheduled?: boolean;
     peak?: boolean;
   },
 ): Promise<SourceHeartbeatRunResult> {
@@ -984,7 +1107,16 @@ async function executeSourceHeartbeat(
 
     const source = byKey.get(result.key);
     // 检测期间被删除，或被管理员手动禁用的源不再改动
-    if (!source || !isEligible(source)) continue;
+    if (
+      !source ||
+      !isEligible(source) ||
+      snapshotSources.find((s) => s.key === result.key)?.api !== source.api ||
+      snapshotSources.find((s) => s.key === result.key)?.endpointRevision !==
+        source.endpointRevision ||
+      Date.parse(source.lastHeartbeatAt || '') > Date.parse(nowIso)
+    )
+      continue;
+    recordPlaybackEvidence(source, result, nowIso, options.peak);
 
     source.lastHeartbeatAt = nowIso;
     source.lastHeartbeatStatus = result.valid ? 'valid' : 'invalid';
@@ -1006,7 +1138,11 @@ async function executeSourceHeartbeat(
 
     if (result.valid) {
       source.heartbeatFailCount = 0;
-      if (source.disabled && source.disabledByHeartbeat) {
+      if (
+        source.disabled &&
+        source.disabledByHeartbeat &&
+        source.playbackStatus === 'passed'
+      ) {
         source.disabled = false;
         source.disabledByHeartbeat = false;
         enabledKeys.push(source.key);
@@ -1024,7 +1160,7 @@ async function executeSourceHeartbeat(
     }
   }
 
-  const activeValidCount = countActiveValidSources(sources);
+  const activeValidCount = countActiveValidSources(sources, Date.parse(nowIso));
   const lowSourceWarning = activeValidCount < heartbeatConfig.minValidSources;
 
   const summary: SourceHeartbeatSummary = {

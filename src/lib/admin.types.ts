@@ -30,6 +30,33 @@ export interface SourceHeartbeatConfig {
 }
 
 export interface SourceConfigEntry {
+  legacyUnresolved?: boolean;
+  endpointId?: string;
+  endpointRevision?: number;
+  sources?: {
+    subscriptionId: string;
+    revision: number;
+    upstreamKey: string;
+    name: string;
+    api: string;
+    missing?: number;
+  }[];
+  aliases?: string[];
+  conflictGroups?: string[];
+  conflictOverride?: boolean;
+  demoted?: boolean;
+  verificationStartedAt?: string;
+  playbackStatus?: 'passed' | 'failed' | 'unverified';
+  lastPlaybackAt?: string;
+  playbackHistory?: {
+    at: string;
+    passed: boolean;
+    speedMbps?: number;
+    height?: number;
+    peak?: boolean;
+  }[];
+  swapCooldownUntil?: string;
+
   key: string;
   name: string;
   api: string;
@@ -54,9 +81,32 @@ export interface SourceConfigEntry {
 }
 
 export interface SourcePoolSubscription {
+  subscriptionId?: string;
+  revision?: number;
+  priority?: number;
+  lastListing?: { key: string; name: string; api: string; detail?: string }[];
+  pendingSnapshot?: {
+    id: string;
+    at: string;
+    sites: { key: string; name: string; api: string; detail?: string }[];
+  };
+  stats?: {
+    total: number;
+    filtered?: number;
+    shared: number;
+    conflicts: number;
+    waiting: number;
+    added: number;
+  };
   name: string;
   url: string;
   enabled: boolean;
+  lastValidCount?: number;
+  lastSuccessAt?: string;
+  lastAttemptAt?: string;
+  failureCount?: number;
+  nextRetryAt?: string;
+  lastError?: string;
 }
 
 export interface SourcePoolSwap {
@@ -65,9 +115,21 @@ export interface SourcePoolSwap {
 }
 
 export interface SourcePoolSummary {
+  attempted?: number;
+  skipped?: number;
+  discarded?: number;
+  elapsedMs?: number;
+  suggestedPromoted?: { key: string; name: string; speedMbps?: number }[];
+  suggestedSwapped?: SourcePoolSwap[];
   synced: boolean;
   syncAdded: number;
   syncRemoved: number;
+  syncBindingsAdded?: number;
+  syncBindingsRemoved?: number;
+  waitingActivated?: number;
+  activeWaiting?: number;
+  pausedRestored?: number;
+  coolingRestored?: number;
   syncErrors: string[];
   probed: number;
   probedValid: number;
@@ -86,17 +148,44 @@ export interface SourcePoolConfig {
   lastSyncAt?: string;
   lastRunAt?: string;
   lastSummary?: SourcePoolSummary;
+  observationOnly?: boolean;
+  waiting?: PoolCandidate[];
+  decisionHistory?: {
+    at: string;
+    observation: boolean;
+    summary: SourcePoolSummary;
+    decisions: SourcePoolDecision[];
+  }[];
+  evictions?: Record<
+    string,
+    {
+      count: number;
+      retryAt: string;
+      ignored?: boolean;
+      candidate?: PoolCandidate;
+      reason?: string;
+      at?: string;
+    }
+  >;
 }
 
 /** 候选源：基本字段 + 心跳字段，另记来源订阅名（'demoted' 表示从正式源换下来的） */
 export interface PoolCandidate extends SourceConfigEntry {
   origin: string;
+  queuedAt?: string;
+  admittedAt?: string;
+  lastAdmittedAt?: string;
+  capacityState?: 'waiting' | 'paused';
   consecutiveValid?: number;
+  missingSyncCount?: number;
+  lastProbeAttemptAt?: string;
+  nextProbeAt?: string;
 }
 
 export type SearchResultLoadMode = 'infinite' | 'pagination';
 
 export interface AdminConfig {
+  configRevision?: number;
   ConfigSubscribtion: {
     URL: string;
     AutoUpdate: boolean;
@@ -161,4 +250,17 @@ export interface AdminConfig {
 export interface AdminConfigResult {
   Role: 'owner' | 'admin';
   Config: AdminConfig;
+}
+
+export interface SourcePoolDecision {
+  counterpart?: Omit<SourcePoolDecision, 'counterpart'>;
+  key: string;
+  reason: string;
+  samples: number;
+  successRate: number;
+  speedMbps?: number;
+  speedDeviation?: number;
+  height?: number;
+  evidenceAgeMs?: number;
+  cooldownUntil?: string;
 }

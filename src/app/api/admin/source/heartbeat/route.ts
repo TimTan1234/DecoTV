@@ -112,8 +112,8 @@ export async function POST(request: NextRequest) {
     if (action === 'run') {
       const result = await runSourceHeartbeat(adminConfig, {
         getLatestConfig: getConfig,
+        persistConfig: persistAdminConfigMutation,
       });
-      await persistAdminConfigMutation(result.config);
       return NextResponse.json(
         {
           ok: true,

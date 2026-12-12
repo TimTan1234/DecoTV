@@ -115,6 +115,7 @@ describe('source-heartbeat', () => {
         key: source.key,
         name: source.name,
         valid: true,
+        playbackStatus: 'passed',
         status: 'valid',
         message: '正常',
       };
@@ -254,7 +255,7 @@ describe('source-heartbeat', () => {
     expect(second.summary.disabledKeys).toEqual(['flaky']);
   });
 
-  it('counts unchecked and skipped sources as valid but not failing or disabled ones', () => {
+  it('requires recent playback evidence when counting valid sources', () => {
     expect(
       countActiveValidSources([
         { disabled: false },
@@ -262,7 +263,7 @@ describe('source-heartbeat', () => {
         { disabled: false, lastHeartbeatStatus: 'invalid' },
         { disabled: true, lastHeartbeatStatus: 'valid' },
       ]),
-    ).toBe(2);
+    ).toBe(0);
   });
 
   it('writes results into the latest config without overwriting edits made during the run', async () => {

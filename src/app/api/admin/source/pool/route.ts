@@ -1,5 +1,4 @@
 /* eslint-disable no-console */
-
 import { NextRequest, NextResponse } from 'next/server';
 
 import type { AdminConfig, SourcePoolConfig } from '@/lib/admin.types';
@@ -8,27 +7,46 @@ import { getAuthSecret, verifyApiAuth } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { normalizeSourcePoolConfig } from '@/lib/source-heartbeat';
 import {
+  confirmSubscriptionSnapshot,
+  managePoolRecord,
   promoteCandidate,
   removeCandidate,
+  resolveLegacyCandidate,
   runSourcePool,
   setSourcePinned,
 } from '@/lib/source-pool';
+import {
+  allocateCandidates,
+  reconcileSources,
+  sourcesFor,
+} from '@/lib/source-pool-model';
 
 export const runtime = 'nodejs';
 
 type PoolAction =
+  | 'resolve_legacy'
   | 'run'
   | 'sync'
   | 'update_config'
   | 'promote'
   | 'remove_candidate'
-  | 'pin';
+  | 'pin'
+  | 'retry_subscription'
+  | 'confirm_snapshot'
+  | 'ignore'
+  | 'restore'
+  | 'unignore'
+  | 'split_conflict'
+  | 'merge_conflict';
 
 interface PoolRequestBody {
   action?: PoolAction;
   config?: Partial<SourcePoolConfig>;
   key?: string;
   pinned?: boolean;
+  subscriptionId?: string;
+  snapshotId?: string;
+  conflictGroup?: string;
 }
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -70,13 +88,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '权限不足' }, { status: 401 });
     }
 
-    if (action === 'run' || action === 'sync') {
+    if (action === 'retry_subscription' && !body.subscriptionId)
+      return NextResponse.json({ error: '缺少订阅ID' }, { status: 400 });
+    if (
+      action === 'run' ||
+      action === 'sync' ||
+      action === 'retry_subscription'
+    ) {
       const result = await runSourcePool(adminConfig, {
         getLatestConfig: getConfig,
         forceSync: true,
-        syncOnly: action === 'sync',
+        persistConfig: persistAdminConfigMutation,
+        syncOnly: action !== 'run',
+        subscriptionId: body.subscriptionId,
       });
-      await persistAdminConfigMutation(result.config);
       return NextResponse.json(
         { ok: true, summary: result.summary },
         { headers: NO_STORE },
@@ -84,20 +109,120 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'update_config') {
-      const { enabled, subscriptions, targetActive, syncIntervalHours } =
-        body.config || {};
+      const {
+        enabled,
+        subscriptions,
+        targetActive,
+        syncIntervalHours,
+        observationOnly,
+      } = body.config || {};
+      const previous = normalizeSourcePoolConfig(adminConfig.SourcePoolConfig);
+      adminConfig.SourcePool = (adminConfig.SourcePool || []).map((c) => ({
+        ...c,
+        sources: sourcesFor(c, previous.subscriptions),
+        legacyUnresolved:
+          c.legacyUnresolved ??
+          (!c.sources?.length && !sourcesFor(c, previous.subscriptions).length),
+      }));
+      adminConfig.SourceConfig = adminConfig.SourceConfig.map((c) => ({
+        ...c,
+        sources: sourcesFor(c, previous.subscriptions),
+        legacyUnresolved:
+          c.legacyUnresolved ??
+          (!c.sources?.length && !sourcesFor(c, previous.subscriptions).length),
+      }));
       adminConfig.SourcePoolConfig = normalizeSourcePoolConfig({
-        ...normalizeSourcePoolConfig(adminConfig.SourcePoolConfig),
+        ...previous,
         ...(enabled !== undefined && { enabled }),
-        ...(subscriptions !== undefined && { subscriptions }),
+        ...(observationOnly !== undefined && { observationOnly }),
+        ...(subscriptions !== undefined && {
+          subscriptions: subscriptions.map((sub) => {
+            const existing = previous.subscriptions.find((item) =>
+              sub.subscriptionId
+                ? item.subscriptionId === sub.subscriptionId
+                : item.url === sub.url,
+            );
+            return existing
+              ? {
+                  ...existing,
+                  name: sub.name,
+                  url: sub.url,
+                  enabled: sub.enabled,
+                  priority: sub.priority,
+                  ...(existing.url !== sub.url && {
+                    lastListing: undefined,
+                    pendingSnapshot: undefined,
+                    lastAttemptAt: undefined,
+                    nextRetryAt: undefined,
+                    lastValidCount: undefined,
+                    lastSuccessAt: undefined,
+                  }),
+                  revision:
+                    (existing.revision || 1) +
+                    (existing.url !== sub.url ? 1 : 0),
+                }
+              : sub;
+          }),
+        }),
         ...(targetActive !== undefined && { targetActive }),
         ...(syncIntervalHours !== undefined && { syncIntervalHours }),
       });
+      const updatedPool = adminConfig.SourcePoolConfig;
+      const migrated = reconcileSources(
+        [...(adminConfig.SourcePool || []), ...(updatedPool.waiting || [])],
+        adminConfig.SourceConfig,
+        updatedPool,
+        [],
+        Date.now(),
+      );
+      const allocation = allocateCandidates(
+        migrated.pool,
+        updatedPool,
+        Date.now(),
+      );
+      adminConfig.SourceConfig = migrated.formal;
+      adminConfig.SourcePool = allocation.pool;
+      updatedPool.waiting = allocation.waiting;
       await persistAdminConfigMutation(adminConfig);
       return NextResponse.json(
         { ok: true, poolConfig: adminConfig.SourcePoolConfig },
         { headers: NO_STORE },
       );
+    }
+
+    if (
+      action === 'resolve_legacy' ||
+      action === 'confirm_snapshot' ||
+      action === 'ignore' ||
+      action === 'restore' ||
+      action === 'unignore' ||
+      action === 'split_conflict' ||
+      action === 'merge_conflict'
+    ) {
+      const result =
+        action === 'resolve_legacy'
+          ? resolveLegacyCandidate(
+              adminConfig,
+              body.key || '',
+              body.subscriptionId || '',
+            )
+          : action === 'confirm_snapshot'
+            ? confirmSubscriptionSnapshot(
+                adminConfig,
+                body.subscriptionId || '',
+                body.snapshotId || '',
+              )
+            : managePoolRecord(
+                adminConfig,
+                body.key || '',
+                action,
+                Date.now(),
+                body.conflictGroup,
+              );
+      if (!result.ok)
+        return NextResponse.json({ error: result.error }, { status: 409 });
+      await persistAdminConfigMutation(adminConfig);
+      return NextResponse.json({ ok: true }, { headers: NO_STORE });
     }
 
     if (

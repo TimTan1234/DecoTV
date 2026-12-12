@@ -16,6 +16,7 @@ import {
 import {
   decodeBase58Config,
   isSourcePoolRunDue,
+  isSourcePoolSyncDue,
   runSourcePool,
 } from '@/lib/source-pool';
 import { SearchResult } from '@/lib/types';
@@ -91,9 +92,10 @@ async function checkVideoSourcesHeartbeat(options: { peak?: boolean } = {}) {
 
     const result = await runSourceHeartbeat(config, {
       getLatestConfig: getConfig,
+      persistConfig: persistAdminConfigMutation,
+      scheduled: true,
       peak: options.peak,
     });
-    await persistAdminConfigMutation(result.config);
     console.log(
       `视频源心跳检测完成: 有效 ${result.summary.valid}/${result.summary.checked}，启用中 ${result.activeValidCount}，自动禁用 ${result.summary.disabledKeys.length}，自动恢复 ${result.summary.enabledKeys.length}`,
     );
@@ -113,16 +115,22 @@ async function runSourcePoolCycle(options: { peak?: boolean } = {}) {
     const poolEnabled = normalizeSourcePoolConfig(
       config.SourcePoolConfig,
     ).enabled;
-    if (options.peak ? !poolEnabled : !isSourcePoolRunDue(config)) {
+    const runDue = isSourcePoolRunDue(config);
+    const syncDue = isSourcePoolSyncDue(
+      normalizeSourcePoolConfig(config.SourcePoolConfig),
+    );
+    if (!poolEnabled || (!options.peak && !runDue && !syncDue)) {
       console.log('跳过候选源池：未启用或未到运行间隔');
       return;
     }
 
     const result = await runSourcePool(config, {
       getLatestConfig: getConfig,
+      persistConfig: persistAdminConfigMutation,
       peak: options.peak,
+      syncOnly: !options.peak && !runDue,
+      scheduled: true,
     });
-    await persistAdminConfigMutation(result.config);
     const { summary } = result;
     console.log(
       `候选源池完成: 候选 ${summary.poolSize}，同步 +${summary.syncAdded}/-${summary.syncRemoved}，测活 ${summary.probedValid}/${summary.probed} 有效，补源 ${summary.promoted.length}，换优 ${summary.swapped.length}，启用中 ${summary.activeValidCount}`,

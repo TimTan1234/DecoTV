@@ -26,9 +26,20 @@ const site = (key, extra = {}) => ({
   ...extra,
 });
 
+// Swap fixtures now include explicit media evidence and the required stability history.
+const evidence = (at = Date.now()) => ({
+  playbackStatus: 'passed',
+  lastPlaybackAt: new Date(at).toISOString(),
+  playbackHistory: Array.from({ length: 5 }, () => ({
+    at: new Date(at).toISOString(),
+    passed: true,
+  })),
+});
+
 const formalSource = (key, speed, extra = {}) => ({
   key,
   name: `F ${key}`,
+  ...evidence(),
   api: `https://formal-${key}.example.com/api.php/provide/vod`,
   from: 'custom',
   disabled: false,
@@ -40,6 +51,7 @@ const formalSource = (key, speed, extra = {}) => ({
 const candidate = (key, speed, extra = {}) => ({
   key,
   name: `C ${key}`,
+  ...evidence(),
   api: `https://cand-${key}.example.com/api.php/provide/vod`,
   from: 'custom',
   disabled: false,
@@ -74,6 +86,14 @@ describe('subscription parsing', () => {
 
   it('rejects garbage', async () => {
     await expect(parseSubscriptionSites('not json 0OIl')).rejects.toThrow();
+    for (const content of [
+      '{}',
+      '{"api_site":[]}',
+      '{"api_site":{}}',
+      '{"api_site":{"bad":{}}}',
+    ]) {
+      await expect(parseSubscriptionSites(content)).rejects.toThrow();
+    }
   });
 });
 
@@ -122,7 +142,7 @@ describe('filters', () => {
     expect(isPrivateAddress('172.32.0.1')).toBe(false);
   });
 
-  it('dedupes against formal sources by key or normalized api, and across subscriptions', () => {
+  it('merges normalized APIs and retains same-key alternate endpoints across subscriptions', () => {
     const formal = [
       {
         key: 'same_key',
@@ -161,11 +181,13 @@ describe('filters', () => {
     expect(result.pool.map((c) => [c.key, c.origin])).toEqual([
       ['new1', 'sub1'],
       ['new2', 'sub2'],
+      [expect.stringMatching(/^same_key__ep_/), 'sub1'],
     ]);
-    expect(result.added).toBe(2);
+    // T04 now retains alternate addresses instead of silently dropping same-key entries.
+    expect(result.added).toBe(3);
   });
 
-  it('updates name/detail, removes vanished, keeps demoted and failed-subscription candidates', () => {
+  it('updates name/detail, retains a first missing entry, keeps demoted and failed-subscription candidates', () => {
     const pool = [
       candidate('keep', 1, { origin: 'sub1', name: 'old' }),
       candidate('gone', 1, { origin: 'sub1' }),
@@ -189,16 +211,46 @@ describe('filters', () => {
       ],
       ['sub1', 'sub2'],
     );
-    expect(result.pool.map((c) => c.key)).toEqual([
-      'keep',
+    // T04 preserves ambiguous legacy origins and same-key formal alternates; allocation order is fair.
+    expect(result.pool.map((c) => c.key).sort()).toEqual([
       'demoted',
       'failed_sub',
+      'gone',
+      'keep',
+      expect.stringMatching(/^now_formal__ep_/),
+      'orphan',
     ]);
-    expect(result.pool[0]).toMatchObject({
+    expect(result.pool.find((c) => c.key === 'keep')).toMatchObject({
       name: 'renamed',
       detail: 'https://d',
     });
-    expect(result.removed).toBe(3);
+    expect(result.removed).toBe(2);
+    expect(result.pool.find((c) => c.key === 'gone').missingSyncCount).toBe(1);
+    const repeated = applySubscriptionSync(
+      result.pool,
+      formal,
+      [{ name: 'sub1', sites: [site('keep'), site('now_formal')] }],
+      ['sub1', 'sub2'],
+    );
+    expect(repeated.pool.some((c) => c.key === 'gone')).toBe(false);
+  });
+
+  it('resets evidence when a subscription changes a candidate address', () => {
+    const pool = [
+      candidate('a', 12, {
+        api: 'https://old.example.com/api',
+        heartbeatFailCount: 5,
+      }),
+    ];
+    const result = applySubscriptionSync(
+      pool,
+      [],
+      [{ name: 'sub', sites: [site('a')] }],
+      ['sub'],
+    );
+    expect(result.pool[0].api).toBe(site('a').api);
+    expect(result.pool[0].consecutiveValid).toBeUndefined();
+    expect(result.pool[0].heartbeatFailCount).toBeUndefined();
   });
 
   it('caps the pool at 200', () => {
@@ -275,7 +327,7 @@ describe('swap', () => {
     const slowAtPeak = formalSource('f', 10, peak(4, 1));
     const swapped = swapWithPool(
       [slowAtPeak],
-      [candidate('c', 6)],
+      [candidate('c', 6, evidence(now))],
       new Set(),
       now,
     );
@@ -284,7 +336,7 @@ describe('swap', () => {
     // 高峰测速超过 3 天就不再参与：按 10 算，候选 6 更慢，不换
     const stale = swapWithPool(
       [formalSource('f', 10, peak(4, 4))],
-      [candidate('c', 6)],
+      [candidate('c', 6, evidence(now))],
       new Set(),
       now,
     );
@@ -414,6 +466,9 @@ describe('probe targets and manual actions', () => {
     expect(custom.syncIntervalHours).toBe(720);
     expect(custom.subscriptions).toEqual([
       {
+        subscriptionId: expect.any(String),
+        revision: 1,
+        priority: 0,
         name: 'x.example.com',
         url: 'https://x.example.com/a.txt',
         enabled: false,
@@ -458,6 +513,7 @@ describe('runSourcePool', () => {
     key: source.key,
     name: source.name,
     valid: true,
+    playbackStatus: 'passed',
     status: 'valid',
     message: 'ok',
     latencyMs: 100,
@@ -479,7 +535,9 @@ describe('runSourcePool', () => {
       targetActive: 2,
       syncIntervalHours: 24,
     },
-    SourceConfig: [formalSource('f1', 1)],
+    SourceConfig: [
+      formalSource('f1', 1, evidence(Date.parse('2026-01-01T00:00:00Z'))),
+    ],
     SourcePool: [],
     ...over,
   });
@@ -566,6 +624,162 @@ describe('runSourcePool', () => {
     expect(config.SourcePoolConfig.lastSyncAt).toBeUndefined();
   });
 
+  it('protects the previous pool when a successful response is severely truncated', async () => {
+    const config = makeConfig({ SourcePool: [candidate('keep', 5)] });
+    config.SourcePoolConfig.subscriptions[0].lastValidCount = 100;
+    const result = await runSourcePool(config, {
+      fetchFn,
+      syncOnly: true,
+      forceSync: true,
+      now: new Date('2026-01-01T00:00:00Z'),
+    });
+    expect(config.SourcePool.map((c) => c.key)).toEqual(['keep']);
+    expect(result.summary.syncErrors).toEqual(['sub: 订阅条目数异常下降']);
+    expect(config.SourcePoolConfig.subscriptions[0]).toMatchObject({
+      lastValidCount: 100,
+      failureCount: 1,
+    });
+    expect(config.SourcePoolConfig.lastSyncAt).toBeUndefined();
+  });
+
+  it('fetches concurrently with a limit and merges in subscription order', async () => {
+    const config = makeConfig();
+    config.SourcePoolConfig.subscriptions = Array.from(
+      { length: 6 },
+      (_, i) => ({
+        name: `s${i}`,
+        url: `https://s${i}.example.com/list`,
+        enabled: true,
+      }),
+    );
+    let active = 0;
+    let max = 0;
+    const fetch = async (url) => {
+      active++;
+      max = Math.max(max, active);
+      await new Promise((resolve) =>
+        setTimeout(resolve, url.includes('s0.') ? 10 : 1),
+      );
+      active--;
+      return {
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            api_site: { same: { api: 'https://same.example.com/api' } },
+          }),
+      };
+    };
+    await runSourcePool(config, {
+      fetchFn: fetch,
+      syncOnly: true,
+      forceSync: true,
+    });
+    expect(max).toBe(3);
+    expect(config.SourcePool[0].origin).toBe('s0');
+  });
+
+  it('does not prune during sync-only runs', async () => {
+    const config = makeConfig({
+      SourcePool: [
+        candidate('keep', 5, { origin: 'demoted', heartbeatFailCount: 6 }),
+      ],
+    });
+    const result = await runSourcePool(config, {
+      fetchFn,
+      syncOnly: true,
+      forceSync: true,
+    });
+    expect(result.summary.prunedKeys).toEqual([]);
+    expect(config.SourcePool.some((c) => c.key === 'keep')).toBe(true);
+  });
+
+  it('rotates skipped probes fairly without changing health counters', async () => {
+    const seen = [];
+    const config = makeConfig({
+      SourcePoolConfig: {
+        ...makeConfig().SourcePoolConfig,
+        lastSyncAt: '2026-01-01T00:00:00Z',
+        targetActive: 1,
+      },
+      SourcePool: Array.from({ length: 100 }, (_, i) =>
+        candidate(`c${i}`, 1, {
+          origin: 'demoted',
+          lastHeartbeatStatus: 'invalid',
+          consecutiveValid: 0,
+          heartbeatFailCount: 1,
+        }),
+      ),
+    });
+    for (let round = 0; round < 4; round++) {
+      await runSourcePool(config, {
+        now: new Date(Date.parse('2026-01-01T00:00:00Z') + round * 600000),
+        probeFn: async (source) => {
+          seen.push(source.key);
+          return {
+            key: source.key,
+            name: source.name,
+            valid: false,
+            status: 'invalid',
+            message: 'busy',
+            skipped: true,
+          };
+        },
+      });
+    }
+    expect(new Set(seen.slice(0, 120)).size).toBe(100);
+    expect(
+      config.SourcePool.every(
+        (c) =>
+          seen.filter((key) => key === c.key).length >= 2 &&
+          c.heartbeatFailCount === 1,
+      ),
+    ).toBe(true);
+  });
+
+  it('discards probe results when the candidate address changed during the run', async () => {
+    const snapshot = makeConfig({
+      SourcePool: [candidate('c1', 5, { origin: 'demoted' })],
+    });
+    const latest = makeConfig({
+      SourcePool: [
+        candidate('c1', 5, {
+          origin: 'demoted',
+          api: 'https://new.example.com/api',
+          consecutiveValid: 0,
+        }),
+      ],
+    });
+    await runSourcePool(snapshot, {
+      probeFn: okProbe({}),
+      fetchFn,
+      getLatestConfig: (() => {
+        let reads = 0;
+        return async () => (reads++ === 0 ? snapshot : latest);
+      })(),
+    });
+    expect(latest.SourcePool.find((c) => c.key === 'c1').consecutiveValid).toBe(
+      0,
+    );
+  });
+
+  it('discards subscription responses after the subscription URL changes', async () => {
+    const snapshot = makeConfig();
+    const latest = makeConfig();
+    latest.SourcePoolConfig.subscriptions[0].url =
+      'https://new.example.com/list';
+    await runSourcePool(snapshot, {
+      fetchFn,
+      syncOnly: true,
+      forceSync: true,
+      getLatestConfig: (() => {
+        let reads = 0;
+        return async () => (reads++ === 0 ? snapshot : latest);
+      })(),
+    });
+    expect(latest.SourcePool).toEqual([]);
+    expect(latest.SourcePoolConfig.lastSyncAt).toBeUndefined();
+  });
+
   it('a peak run records peak speed on candidates', async () => {
     const now = new Date('2026-01-01T12:30:00.000Z');
     const config = makeConfig({
@@ -586,11 +800,16 @@ describe('runSourcePool', () => {
   it('swaps a slow formal source for a clearly faster candidate in a run', async () => {
     const config = makeConfig({
       SourceConfig: [
-        formalSource('slow', 2),
+        formalSource('slow', 2, evidence(Date.parse('2026-01-01T00:00:00Z'))),
         formalSource('ok', 30),
         formalSource('ok2', 30),
       ],
-      SourcePool: [candidate('fast', 20, { origin: 'demoted' })],
+      SourcePool: [
+        candidate('fast', 20, {
+          origin: 'demoted',
+          ...evidence(Date.parse('2026-01-01T00:00:00Z')),
+        }),
+      ],
     });
     const result = await runSourcePool(config, {
       probeFn: okProbe({ fast: 20 }),
@@ -624,7 +843,10 @@ describe('runSourcePool', () => {
       probeFn: okProbe({}),
       fetchFn,
       now: new Date('2026-01-01T00:00:00.000Z'),
-      getLatestConfig: async () => latest,
+      getLatestConfig: (() => {
+        let reads = 0;
+        return async () => (reads++ === 0 ? snapshot : latest);
+      })(),
     });
     expect(result.config).toBe(latest);
     expect(latest.SiteConfig.SiteName).toBe('edited');

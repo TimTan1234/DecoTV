@@ -52,6 +52,7 @@ import type { ImportExportModalProps } from '@/components/ImportExportModal';
 
 import { AlertModal, showError, useAlertModal } from './AlertModal';
 import PlaybackActivity from './PlaybackActivity';
+import SourcePoolDetails from './SourcePoolDetails';
 import { buttonStyles } from './styles';
 import type { DataSource } from './types';
 import { useLoadingState } from './useLoadingState';
@@ -887,6 +888,7 @@ const VideoSourceConfig = ({
         action: 'update_config',
         config: {
           enabled: normalized.enabled,
+          observationOnly: normalized.observationOnly,
           subscriptions: normalized.subscriptions,
           targetActive: normalized.targetActive,
           syncIntervalHours: normalized.syncIntervalHours,
@@ -1924,6 +1926,20 @@ const VideoSourceConfig = ({
                 />
                 <span>启用候选源池</span>
               </label>
+              <label className='inline-flex items-center gap-1.5'>
+                <input
+                  type='checkbox'
+                  checked={poolConfig.observationOnly === true}
+                  onChange={(e) =>
+                    setPoolConfig((prev) => ({
+                      ...prev,
+                      observationOnly: e.target.checked,
+                    }))
+                  }
+                  className='rounded accent-[var(--accent)]'
+                />
+                <span title='继续检测，暂停自动补源与换优'>观察模式</span>
+              </label>
 
               <label className='inline-flex items-center gap-1.5'>
                 <span>目标启用数:</span>
@@ -2001,7 +2017,7 @@ const VideoSourceConfig = ({
               {poolConfig.subscriptions.map((sub, index) => (
                 <div
                   key={`${sub.url}-${index}`}
-                  className='flex items-center gap-2 text-xs text-[var(--ink-primary)]'
+                  className='flex flex-wrap items-center gap-2 text-xs text-[var(--ink-primary)]'
                 >
                   <input
                     type='checkbox'
@@ -2016,7 +2032,35 @@ const VideoSourceConfig = ({
                     }
                     className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
                   />
-                  <span className='font-medium shrink-0'>{sub.name}</span>
+                  <input
+                    aria-label='订阅名称'
+                    value={sub.name}
+                    className='w-24 bg-[var(--bg-canvas)] rounded'
+                    onChange={(e) =>
+                      setPoolConfig((prev) => ({
+                        ...prev,
+                        subscriptions: prev.subscriptions.map((s, i) =>
+                          i === index ? { ...s, name: e.target.value } : s,
+                        ),
+                      }))
+                    }
+                  />
+                  <input
+                    aria-label='订阅优先级'
+                    type='number'
+                    value={sub.priority ?? index}
+                    className='w-14 bg-[var(--bg-canvas)] rounded'
+                    onChange={(e) =>
+                      setPoolConfig((prev) => ({
+                        ...prev,
+                        subscriptions: prev.subscriptions.map((s, i) =>
+                          i === index
+                            ? { ...s, priority: Number(e.target.value) }
+                            : s,
+                        ),
+                      }))
+                    }
+                  />
                   <span
                     className='truncate text-[var(--ink-secondary)]'
                     title={sub.url}
@@ -2072,6 +2116,16 @@ const VideoSourceConfig = ({
               </div>
             </div>
 
+            {config && (
+              <SourcePoolDetails
+                config={config}
+                poolConfig={poolConfig}
+                action={(body) => {
+                  void handlePoolAction('poolManagement', body, '操作失败');
+                }}
+              />
+            )}
+
             {poolConfig.lastRunAt && poolConfig.lastSummary && (
               <div className='text-xs text-[var(--ink-secondary)] space-y-1'>
                 <div className='flex flex-wrap gap-x-4 gap-y-1'>
@@ -2124,6 +2178,9 @@ const VideoSourceConfig = ({
               </div>
             )}
 
+            <p className='text-xs text-[var(--ink-secondary)]'>
+              本次移除的地址可在下次同步恢复；永久忽略需在候选质量面板操作。
+            </p>
             <div className='border border-[var(--border-subtle)] rounded-lg max-h-80 overflow-y-auto overflow-x-auto relative'>
               <table className='min-w-full divide-y divide-[var(--border-subtle)]'>
                 <thead className='bg-[var(--bg-elevated)] sticky top-0 z-10'>
@@ -2210,6 +2267,13 @@ const VideoSourceConfig = ({
                       </td>
                       <td className='px-4 py-2 whitespace-nowrap text-xs text-[var(--ink-primary)]'>
                         {candidate.consecutiveValid || 0}
+                        <span className='ml-1 text-[var(--ink-secondary)]'>
+                          {candidate.playbackStatus === 'passed'
+                            ? '播放通过'
+                            : candidate.playbackStatus === 'failed'
+                              ? '播放失败'
+                              : '待验证'}
+                        </span>
                       </td>
                       <td className='px-4 py-2 whitespace-nowrap text-right text-xs space-x-2'>
                         <button
@@ -2236,7 +2300,7 @@ const VideoSourceConfig = ({
                               : ''
                           }`}
                         >
-                          删除
+                          本次移除
                         </button>
                       </td>
                     </tr>
