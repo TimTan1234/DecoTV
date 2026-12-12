@@ -12,9 +12,11 @@ import {
 } from 'react';
 
 import { PROBE_QUEUE_WAIT_MS } from '@/lib/playback-runtime';
+import { measureHlsInBrowser } from '@/lib/player/browser-probe';
 import {
   isClientDirectEnabled,
   isSamePlayerMedia,
+  resolveDirectManifestUrl,
 } from '@/lib/player/direct-manifest';
 import { compatibleDuration, matchEpisode } from '@/lib/player/episode-match';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
@@ -44,6 +46,7 @@ import {
   recordPlaybackOutcome,
   recordSourceFailure,
   sortByPlaybackHistory,
+  sortSourcesWithCooldown,
 } from '@/lib/player/source-cooldown';
 import {
   comparePlaybackMetrics,
@@ -54,8 +57,10 @@ import {
   playbackPriority,
   rankBackupSources,
 } from '@/lib/player/source-ranking';
+import { applyThroughputHistory } from '@/lib/player/source-throughput';
 import { type SearchResult } from '@/lib/types';
 import {
+  formatVideoLoadSpeed,
   type PlaybackMediaType,
   type VideoSourceFailureKind,
   type VideoSourceTestResult,
@@ -118,6 +123,8 @@ const SOURCE_PROBE_MANUAL_TIMEOUT_MS = 10000;
 const INITIAL_PREFER_PROBE_TIMEOUT_MS = 6000;
 const INITIAL_PREFER_MAX_WAIT_MS = 6000;
 const INITIAL_PREFER_ACCEPTABLE_STARTUP_MS = 4000;
+// 首个达标结果出来后，再等同一批并发候选这么久，按速度比较
+const INITIAL_PREFER_COMPARE_MS = 1500;
 // 服务端排队上限之外，再留一点地址解析的余量
 const PROBE_CLIENT_GRACE_MS = PROBE_QUEUE_WAIT_MS + 1000;
 const PLAYBACK_STARTUP_FAILOVER_MS = 12000;
@@ -212,6 +219,15 @@ function buildSourceProbePartial(
     testedAt: Date.now(),
     ...extra,
   };
+}
+
+/** 和播放器走同一条路：能直连清单就直连，直连失败再经服务器代理 */
+async function measureHlsWithPlayerRoute(url: string, signal: AbortSignal) {
+  const direct = resolveDirectManifestUrl(url);
+  return (
+    (direct ? await measureHlsInBrowser(direct, signal) : null) ??
+    (signal.aborted ? null : measureHlsInBrowser(url, signal))
+  );
 }
 
 function unwrapDirectUrlFromM3u8Proxy(url: string): string | null {
@@ -610,6 +626,8 @@ export function useSourceProbing({
         episodeUrl?: string;
         position?: number;
         sample?: boolean;
+        /** 浏览器直连播放时，在浏览器里实测速度（只用于起播前和手动测速） */
+        browser?: boolean;
       } = {},
     ): Promise<VideoSourceTestResult> => {
       const sourceKey = getSourceProbeKey(source);
@@ -663,6 +681,16 @@ export function useSourceProbing({
             return result;
           }
 
+          const browserProbe =
+            options.browser &&
+            isClientDirectEnabled() &&
+            isLikelyHlsUrl(episodeUrl) &&
+            !(
+              window.location.protocol === 'https:' &&
+              /^http:/i.test(episodeUrl)
+            )
+              ? measureHlsWithPlayerRoute(episodeUrl, probeController.signal)
+              : Promise.resolve(null);
           const serverProbe = await probePlaybackSourceOnServer(
             episodeUrl,
             source.source,
@@ -713,8 +741,24 @@ export function useSourceProbing({
           const declared = normalizeResolutionLevel(
             source.resolution_level || source.resolution || source.quality_tag,
           );
+          const measured = await browserProbe;
+          const speedKBps = measured?.speedKBps ?? serverProbe.speedKBps;
+          const throughput = applyThroughputHistory(
+            {
+              speedKBps,
+              startupTimeMs:
+                measured && !serverProbe.hasError
+                  ? Math.round(measured.startupTimeMs)
+                  : serverProbe.startupTimeMs,
+            },
+            source.source,
+          );
           const result: VideoSourceTestResult = {
             ...serverProbe,
+            ...(serverProbe.hasError ? {} : throughput),
+            loadSpeed: serverProbe.hasError
+              ? serverProbe.loadSpeed
+              : formatVideoLoadSpeed(throughput.speedKBps),
             quality:
               !normalizeResolutionLevel(serverProbe.quality) && declared
                 ? formatResolutionLabel(declared)
@@ -829,6 +873,7 @@ export function useSourceProbing({
             await probePlaybackSource(source, {
               force: options.force,
               sample: options.mode === 'manual',
+              browser: options.mode === 'manual',
               timeoutMs: options.timeoutMs,
               signal: controller.signal,
             });
@@ -973,7 +1018,7 @@ export function useSourceProbing({
       ),
     );
 
-    // 首轮快速筛选：首个可播结果到达后再给并发候选 600ms 比较时间，
+    // 首轮快速筛选：首个可播结果到达后再给并发候选 INITIAL_PREFER_COMPARE_MS 比较时间，
     // 最多等 INITIAL_PREFER_MAX_WAIT_MS。到点后不再派发新的源，
     // 已在测的慢源不取消，留在后台测完，结果写入测速表供换源使用。
     const concurrency = Math.min(3, sources.length);
@@ -1010,6 +1055,7 @@ export function useSourceProbing({
           ] || '',
         position,
         sample: true,
+        browser: true,
       });
       if (
         !compatibleDuration(
@@ -1047,7 +1093,7 @@ export function useSourceProbing({
               INITIAL_PREFER_ACCEPTABLE_STARTUP_MS
           ) {
             hasAcceptableResult = true;
-            comparisonTimer ??= setTimeout(endRound, 600);
+            comparisonTimer ??= setTimeout(endRound, INITIAL_PREFER_COMPARE_MS);
             return;
           }
         } catch (error) {
@@ -1098,13 +1144,10 @@ export function useSourceProbing({
       comparePlaybackMetrics(a.testResult, b.testResult),
     );
 
-    const bestPriority = playbackPriority(rankedResults[0].testResult);
-    return sortByPlaybackHistory(
-      rankedResults
-        .filter(
-          (result) => playbackPriority(result.testResult) === bestPriority,
-        )
-        .map((result) => result.source),
+    // 按实测指标选，冷却中的源排到最后；不再按失败次数重排同档源，
+    // 否则同一个「从没失败过」的源会在所有视频里胜出。
+    return sortSourcesWithCooldown(
+      rankedResults.map((result) => result.source),
     )[0];
   };
 

@@ -34,6 +34,7 @@ import {
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { matchesPlayTarget } from '@/lib/player/more-sources';
 import { sortByPlaybackHistory } from '@/lib/player/source-cooldown';
+import { recordSourceThroughput } from '@/lib/player/source-throughput';
 import { SearchResult } from '@/lib/types';
 import { generateCacheKey, globalCache } from '@/lib/unified-cache';
 import { useAudioTracks } from '@/hooks/play/useAudioTracks';
@@ -1332,9 +1333,16 @@ function PlayPageClient() {
     hls.on(Hls.Events.MANIFEST_PARSED, (_event: string, data: any) =>
       hlsHandlersRef.current.manifestParsed(hls, data),
     );
-    hls.on(Hls.Events.FRAG_LOADED, (_, data) =>
-      addPlaybackBytes(data.payload.byteLength),
-    );
+    hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+      addPlaybackBytes(data.payload.byteLength);
+      // 记下本机实际下载速度，下次选源时参考
+      const { loaded, loading } = data.frag.stats;
+      recordSourceThroughput(
+        currentSourceRef.current,
+        loaded,
+        loading.end - loading.start,
+      );
+    });
     hls.on(Hls.Events.FRAG_BUFFERED, () => markPlaybackCanStart());
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event: string, data: any) =>
       hlsHandlersRef.current.audioTracksUpdated(hls, data),
