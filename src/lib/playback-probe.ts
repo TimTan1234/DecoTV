@@ -571,17 +571,13 @@ async function probeMediaBytes(
     });
   }
 
-  const readStartedAt = Date.now();
   const loadedBytes = await readBytesWithLimit(
     responseInfo.response,
     byteLimit,
     options.timeoutMs,
   );
-  const readElapsedMs = Math.max(
-    Date.now() - readStartedAt,
-    responseInfo.elapsedMs,
-  );
-  const speedKBps = speedFromBytes(loadedBytes, readElapsedMs);
+  // 每个分片都要等待响应，吞吐量按请求发出至取样完成的总时间计算。
+  const speedKBps = speedFromBytes(loadedBytes, Date.now() - startedAt);
 
   if (!loadedBytes) {
     return buildResult({
@@ -972,7 +968,7 @@ export async function probePlaybackUrl(
       );
       const speedKBps = speedFromBytes(
         loadedBytes,
-        Math.max(Date.now() - readStartedAt, responseInfo.elapsedMs),
+        responseInfo.elapsedMs + (Date.now() - readStartedAt),
       );
 
       return buildResult({

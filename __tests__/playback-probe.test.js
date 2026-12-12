@@ -287,3 +287,40 @@ it('按实际高度识别宽屏 480p，不把音轨或缩略图当成高清源',
     bandwidthBps: 800000,
   });
 });
+
+it('分片测速包含等待响应和读取内容的完整时间', async () => {
+  const original = global.fetch;
+  let now = 10000;
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+  global.fetch = jest
+    .fn()
+    .mockResolvedValueOnce(new Response('#EXTM3U\n#EXTINF:2,\nsegment.ts'))
+    .mockImplementationOnce(async () => {
+      now += 600;
+      const body = new ReadableStream(
+        {
+          pull(controller) {
+            now += 400;
+            controller.enqueue(new Uint8Array(256 * 1024));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(body);
+    });
+  try {
+    const result = await probePlaybackUrl(
+      'https://decotv.example.com/movie.m3u8',
+      {
+        request: new Request('https://decotv.example.com/api/playback/probe'),
+        timeoutMs: 3000,
+        mediaType: 'hls',
+      },
+    );
+    expect(result.speedKBps).toBe(256);
+  } finally {
+    clock.mockRestore();
+    global.fetch = original;
+  }
+});

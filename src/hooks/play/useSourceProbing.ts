@@ -27,7 +27,9 @@ import {
 import { selectImmediatePlaybackUrl } from '@/lib/player/playback-source';
 import {
   adjustedBufferLength,
+  createPlaybackEfficiencyDetector,
   createStallDetector,
+  isSustainableBackup,
 } from '@/lib/player/playback-stall';
 import { preconnectManifest } from '@/lib/player/preconnect';
 import {
@@ -37,6 +39,7 @@ import {
 } from '@/lib/player/probe-cache';
 import {
   clearSourceFailure,
+  isSourceCoolingDown,
   recordPlaybackOutcome,
   recordSourceFailure,
   sortByPlaybackHistory,
@@ -316,6 +319,8 @@ export function useSourceProbing({
   const sourceProbeControllerRef = useRef<AbortController | null>(null);
   const sourceProbeRunIdRef = useRef(0);
   const playbackFailureKeysRef = useRef<Set<string>>(new Set());
+  const shortStallPenaltyRef = useRef<Set<string>>(new Set());
+  const lastShortStallSwitchRef = useRef(0);
   const playbackCanPlayRef = useRef(false);
   const hlsRecoveryRef = useRef({ network: 0, media: 0 });
   const playbackStartupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -1356,6 +1361,9 @@ export function useSourceProbing({
 
   const retryCurrentSourceDirectlyRef = useRef(retryCurrentSourceDirectly);
   retryCurrentSourceDirectlyRef.current = retryCurrentSourceDirectly;
+  // 回调可能随页面重渲染改变，检测窗口不应因此被重置。
+  const shortStallCallbacksRef = useRef({ onSwitchSource, showToast });
+  shortStallCallbacksRef.current = { onSwitchSource, showToast };
 
   useEffect(() => {
     if (playbackStartupTimerRef.current) {
@@ -1393,6 +1401,9 @@ export function useSourceProbing({
     arm();
 
     const isStalled = createStallDetector();
+    const isInefficient = createPlaybackEfficiencyDetector();
+    let shortStallProbeRunning = false;
+    let shortStallProbeInvalid = false;
     let lastPosition = 0;
     let movingSeconds = 0;
     let stable = false;
@@ -1414,6 +1425,12 @@ export function useSourceProbing({
     const checks = new AbortController();
     const stallTimer = setInterval(() => {
       const video = document.hidden ? undefined : playerRef.current?.video;
+      if (
+        shortStallProbeRunning &&
+        (!video || video.paused || video.ended || video.seeking)
+      ) {
+        shortStallProbeInvalid = true;
+      }
       if (video && !video.paused && !video.ended) {
         const delta = video.currentTime - lastPosition;
         if (
@@ -1426,9 +1443,13 @@ export function useSourceProbing({
           if (movingSeconds >= 60) {
             stable = true;
             clearSourceFailure(currentSource);
+            shortStallPenaltyRef.current.delete(
+              `${currentSource}-${currentId}-${currentEpisodeIndex}`,
+            );
             recordPlaybackOutcome(currentSource, true);
           }
         }
+        if (!video.seeking && delta <= 0 && !stable) movingSeconds = 0;
         lastPosition = video.currentTime;
         // 持续低缓冲时在当前位置复测至多两个备用源，避免与正常播放争抢带宽。
         if (
@@ -1479,6 +1500,123 @@ export function useSourceProbing({
       } else {
         lowBufferTicks = 0;
       }
+      if (isInefficient(video ?? undefined, performance.now()) && video) {
+        const activeKey = `${currentSource}-${currentId}-${currentEpisodeIndex}`;
+        if (!shortStallPenaltyRef.current.has(activeKey)) {
+          shortStallPenaltyRef.current.add(activeKey);
+          recordSourceFailure(currentSource);
+          recordPlaybackOutcome(currentSource, false);
+        }
+        if (
+          !shortStallProbeRunning &&
+          !playbackFailureKeysRef.current.has(activeKey) &&
+          Date.now() - lastShortStallSwitchRef.current >= 90000
+        ) {
+          const position = video.currentTime;
+          const startedAt = performance.now();
+          const playbackRate = video.playbackRate;
+          const currentUrl =
+            detailRef.current?.episodes?.[
+              currentEpisodeIndexRef.current
+            ]?.trim();
+          const candidates = rankByHistoryAndQuality(
+            availableSourcesRef.current.filter((source) => {
+              const index = matchEpisode(
+                source,
+                currentEpisodeIndexRef.current,
+                detailRef.current,
+              );
+              const url = source.episodes?.[index]?.trim();
+              return Boolean(
+                url &&
+                url !== currentUrl &&
+                !(source.source === currentSource && source.id === currentId) &&
+                !isSourceCoolingDown(source.source) &&
+                !playbackFailureKeysRef.current.has(
+                  `${source.source}-${source.id}-${index}`,
+                ),
+              );
+            }),
+            sourceVideoInfoMapRef.current,
+          ).slice(0, 2);
+          if (candidates.length) {
+            shortStallProbeRunning = true;
+            shortStallProbeInvalid = false;
+            void Promise.all([
+              Promise.all(
+                candidates.map(async (source) => ({
+                  source,
+                  result: await probePlaybackSource(source, {
+                    position,
+                    force: true,
+                    sample: true,
+                    track: false,
+                    timeoutMs: 10000,
+                    signal: checks.signal,
+                  }),
+                })),
+              ),
+              new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+            ])
+              .then(([results]) => {
+                const currentVideo = playerRef.current?.video;
+                if (
+                  checks.signal.aborted ||
+                  shortStallProbeInvalid ||
+                  playbackFailureKeysRef.current.has(activeKey) ||
+                  document.hidden ||
+                  !currentVideo ||
+                  currentVideo.paused ||
+                  currentVideo.ended ||
+                  currentVideo.seeking ||
+                  currentSourceRef.current !== currentSource ||
+                  currentIdRef.current !== currentId ||
+                  currentEpisodeIndexRef.current !== currentEpisodeIndex ||
+                  Math.abs(currentVideo.currentTime - position) > 15 ||
+                  currentVideo.playbackRate !== playbackRate ||
+                  currentVideo.currentTime - position >=
+                    ((performance.now() - startedAt) / 1000) *
+                      playbackRate *
+                      0.8 ||
+                  Date.now() - lastShortStallSwitchRef.current < 90000
+                )
+                  return;
+                const best = results
+                  .filter(
+                    ({ result }) =>
+                      isSustainableBackup(result, currentVideo.playbackRate) &&
+                      compatibleDuration(
+                        currentVideo.duration,
+                        result.durationSeconds,
+                        currentVideo.currentTime,
+                      ),
+                  )
+                  .sort((a, b) =>
+                    comparePlaybackMetrics(a.result, b.result),
+                  )[0];
+                if (!best) return;
+                playbackFailureKeysRef.current.add(activeKey);
+                lastShortStallSwitchRef.current = Date.now();
+                resumeTimeRef.current = currentVideo.currentTime;
+                setVideoLoadingStage('sourceChanging');
+                setIsVideoLoading(true);
+                shortStallCallbacksRef.current.showToast(
+                  `当前源反复卡顿，已切换到 ${best.source.source_name}`,
+                  'info',
+                );
+                void shortStallCallbacksRef.current.onSwitchSource(
+                  best.source.source,
+                  best.source.id,
+                  best.source.title,
+                );
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                shortStallProbeRunning = false;
+              });
+          }
+        }
+      }
       if (
         !video ||
         video.paused ||
@@ -1523,6 +1661,13 @@ export function useSourceProbing({
     currentSource,
     loading,
     playerRef,
+    currentEpisodeIndexRef,
+    currentIdRef,
+    currentSourceRef,
+    detailRef,
+    resumeTimeRef,
+    setIsVideoLoading,
+    setVideoLoadingStage,
     getBackups,
     probePlaybackSource,
     videoUrl,

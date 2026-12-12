@@ -49,3 +49,54 @@ it('有复测成功的备用源且缓冲耗尽时缩短等待，暂停时不触�
     false,
   );
 });
+
+const {
+  createPlaybackEfficiencyDetector,
+  isSustainableBackup,
+} = require('../src/lib/player/playback-stall');
+
+describe('反复短卡与备用源验证', () => {
+  it('识别反复短卡并限制重试频率，持续卡顿时允许再次检测', () => {
+    const detect = createPlaybackEfficiencyDetector();
+    const video = { currentTime: 1580, playbackRate: 1 };
+    const hits = [];
+    for (let i = 0; i <= 65; i++) {
+      if (i && i % 5 < 3) video.currentTime++;
+      if (detect(video, i * 1000)) hits.push(i);
+    }
+    expect(hits.length).toBeGreaterThanOrEqual(2);
+    expect(hits[1] - hits[0]).toBeGreaterThanOrEqual(30);
+  });
+
+  it('稳定播放、倍速播放和拖动不触发短卡', () => {
+    const detect = createPlaybackEfficiencyDetector();
+    const video = { currentTime: 1580, playbackRate: 1.5 };
+    for (let i = 0; i < 80; i++) {
+      video.currentTime += 1.5;
+      expect(detect(video, i * 1000)).toBe(false);
+    }
+    video.seeking = true;
+    expect(detect(video, 80000)).toBe(false);
+    video.seeking = false;
+    video.currentTime = 2200;
+    expect(detect(video, 81000)).toBe(false);
+    video.paused = true;
+    expect(detect(video, 82000)).toBe(false);
+  });
+
+  it('仅接受当前位置测速足够快且可播放的备用源', () => {
+    const base = { status: 'ok', playable: true, bandwidthBps: 2185000 };
+    expect(isSustainableBackup({ ...base, speedKBps: 100 })).toBe(false);
+    expect(isSustainableBackup({ ...base, speedKBps: 500 })).toBe(true);
+    expect(isSustainableBackup({ ...base, speedKBps: 500 }, 2)).toBe(false);
+    expect(
+      isSustainableBackup({ ...base, speedKBps: 500, hasError: true }),
+    ).toBe(false);
+    expect(
+      isSustainableBackup({ ...base, speedKBps: 500, playable: false }),
+    ).toBe(false);
+    expect(
+      isSustainableBackup({ ...base, speedKBps: 500, bandwidthBps: 0 }),
+    ).toBe(false);
+  });
+});
