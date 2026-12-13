@@ -220,12 +220,62 @@ export default function TvboxSubscriptions({
     }, value.subscriptionId);
   }
 
+  const eligibleCmsRows = (preview?.sites || []).filter(
+    (site) => site.category === 'cms' && site.duplicate !== 'subscription',
+  );
+  const unverifiedCmsIds = eligibleCmsRows
+    .filter((site) => !selectedStage(site))
+    .map(({ id }) => id);
   const selectedRows = (preview?.sites || []).filter((site) =>
     selected.includes(site.id),
   );
   const validationIds = selectedRows
     .filter((site) => !selectedStage(site))
     .map(({ id }) => id);
+
+  async function verifyAllCms() {
+    if (!preview?.id || !eligibleCmsRows.length) return;
+    const effectiveQuery = query.trim() || '流浪地球';
+    if (!query.trim()) setQuery(effectiveQuery);
+    const pending = unverifiedCmsIds;
+    await run(async (signal) => {
+      let latest = preview;
+      for (let index = 0; index < pending.length; index += 8) {
+        signal.throwIfAborted();
+        const batch = pending.slice(index, index + 8);
+        setMessage(
+          `正在批量验证 CMS 协议（${Math.min(index + batch.length, pending.length)}/${pending.length}）…`,
+        );
+        const data = await post(
+          'preview',
+          {
+            previewId: latest.id,
+            selectedIds: batch,
+            query: effectiveQuery,
+          },
+          signal,
+        );
+        if (data.preview) {
+          latest = data.preview;
+          setPreview(latest);
+        }
+      }
+      const latestEligible = (latest.sites || []).filter(
+        (site) => site.category === 'cms' && site.duplicate !== 'subscription',
+      );
+      const passedIds = latestEligible
+        .filter((site) => selectedStage(site))
+        .slice(0, 150)
+        .map(({ id }) => id);
+      setSelected(passedIds);
+      const failedCount = latestEligible.length - passedIds.length;
+      setMessage(
+        passedIds.length
+          ? `批量验证完成：通过 ${passedIds.length} 条，未通过 ${failedCount} 条，已自动勾选全部通过项。`
+          : `批量验证完成：${latestEligible.length} 条均未通过（可尝试更换关键词后重试）。`,
+      );
+    }, draft.subscriptionId);
+  }
   const counts = (preview?.sites || []).reduce(
     (totals, site) => ({
       ...totals,
@@ -595,42 +645,60 @@ export default function TvboxSubscriptions({
                   </li>
                 ))}
             </ul>
-            {!!validationIds.length && (
-              <form
-                className='flex flex-wrap gap-2'
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void run(async (signal) => {
-                    const data = await post(
-                      'preview',
-                      {
-                        previewId: preview.id,
-                        selectedIds: validationIds,
-                        query,
-                      },
-                      signal,
-                    );
-                    setPreview(data.preview);
-                  }, draft.subscriptionId);
-                }}
-              >
-                <input
-                  className={field}
-                  aria-label='CMS 验证关键词'
-                  placeholder='请输入影片名作为验证关键词'
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  maxLength={80}
-                  required
-                />
-                <button
-                  className={neutral}
-                  disabled={busy || validationIds.length > 8}
+            {preview.id &&
+              (validationIds.length > 0 || unverifiedCmsIds.length > 0) && (
+                <form
+                  className='flex flex-wrap gap-2'
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!validationIds.length) {
+                      void verifyAllCms();
+                      return;
+                    }
+                    void run(async (signal) => {
+                      const data = await post(
+                        'preview',
+                        {
+                          previewId: preview.id,
+                          selectedIds: validationIds,
+                          query,
+                        },
+                        signal,
+                      );
+                      setPreview(data.preview);
+                    }, draft.subscriptionId);
+                  }}
                 >
-                  验证所选（每次最多 8 条）
-                </button>
-              </form>
-            )}
+                  <input
+                    className={field}
+                    aria-label='CMS 验证关键词'
+                    placeholder='影片名关键词（留空默认「流浪地球」）'
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    maxLength={80}
+                    required={validationIds.length > 0}
+                  />
+                  {validationIds.length > 0 && (
+                    <button
+                      type='submit'
+                      className={neutral}
+                      disabled={busy || validationIds.length > 8}
+                    >
+                      验证所选（每次最多 8 条）
+                    </button>
+                  )}
+                  {unverifiedCmsIds.length > 0 && (
+                    <button
+                      type='button'
+                      className={neutral}
+                      disabled={busy}
+                      onClick={() => void verifyAllCms()}
+                    >
+                      一键验证全部并勾选通过项（{unverifiedCmsIds.length} 条）
+                    </button>
+                  )}
+                </form>
+              )}
           </div>
         )}
         {preview?.id && operation !== 'refresh' && (

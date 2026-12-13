@@ -12,6 +12,7 @@ import { buttonStyles } from './styles';
 
 const endpoint = '/api/admin/tvbox/trial';
 const button = `rounded px-2 py-1 ${buttonStyles.secondary}`;
+const DEFAULT_TRIAL_QUERIES = ['流浪地球', '狂飙', '甄嬛传', '你好'];
 
 type Choice = { key: string; title: string };
 type TrialReply = {
@@ -110,12 +111,34 @@ export default function TvboxTrial({
     hls: boolean;
     id: string;
   }>();
+  const [batchProgress, setBatchProgress] = useState<{
+    current: number;
+    total: number;
+    name: string;
+  } | null>(null);
+  const [batchResults, setBatchResults] = useState<
+    { key: string; name: string; ok: boolean; detail: string }[]
+  >([]);
   const element = useRef<HTMLVideoElement>(null);
   const controller = useRef<AbortController | undefined>(undefined);
+  const batchController = useRef<AbortController | undefined>(undefined);
+  const streamResolver = useRef<
+    ((result: { ok: boolean; detail: string }) => void) | undefined
+  >(undefined);
   const transaction = useRef('');
   const candidate = candidates.find((item) => item.key === key);
+  const pendingCandidates = candidates.filter(
+    (item) => !item.canPromote && !tvboxAdmissionCurrent(item, Date.now()),
+  );
+  const batchRunning = batchProgress !== null;
 
   function cancel() {
+    batchController.current?.abort();
+    batchController.current = undefined;
+    const resolveStream = streamResolver.current;
+    streamResolver.current = undefined;
+    resolveStream?.({ ok: false, detail: '已取消' });
+    setBatchProgress(null);
     controller.current?.abort();
     setStream(undefined);
     setEpisodes([]);
@@ -127,6 +150,7 @@ export default function TvboxTrial({
 
   useEffect(
     () => () => {
+      batchController.current?.abort();
       controller.current?.abort();
       if (transaction.current)
         void post({ action: 'cancel', id: transaction.current }).catch(
@@ -185,17 +209,34 @@ export default function TvboxTrial({
       }
       void video.play().catch(() => undefined);
       await observe(video, stream.id, () => playing, signal);
+      if (streamResolver.current) {
+        const resolveStream = streamResolver.current;
+        streamResolver.current = undefined;
+        setStream(undefined);
+        resolveStream({ ok: true, detail: '试播通过，已登记实际播放观测' });
+        return;
+      }
       setMessage(
         '试播通过，已登记实际播放观测。候选继续按现有规则测活和晋升。',
       );
       await refreshConfig();
     })()
       .catch((error: Error) => {
+        if (streamResolver.current) {
+          const resolveStream = streamResolver.current;
+          streamResolver.current = undefined;
+          setStream(undefined);
+          resolveStream({ ok: false, detail: error.message || '试播失败' });
+          return;
+        }
         if (lifetime.signal.reason?.name !== 'AbortError')
           setMessage(`试播失败 · ${error.message}`);
       })
       .finally(() => {
-        if (lifetime.signal.reason?.name !== 'AbortError') {
+        if (
+          !batchController.current &&
+          lifetime.signal.reason?.name !== 'AbortError'
+        ) {
           setStream(undefined);
           setVideos([]);
           setEpisodes([]);
@@ -230,6 +271,170 @@ export default function TvboxTrial({
     }
   }
 
+  async function runBatchTrial() {
+    if (busy || stream || batchController.current || !pendingCandidates.length)
+      return;
+    const targets = [...pendingCandidates];
+    const batch = new AbortController();
+    batchController.current = batch;
+    setVideos([]);
+    setEpisodes([]);
+    setBatchResults([]);
+    setMessage('');
+    const customQuery = query.trim();
+    const queries = customQuery
+      ? [
+          customQuery,
+          ...DEFAULT_TRIAL_QUERIES.filter((item) => item !== customQuery),
+        ]
+      : DEFAULT_TRIAL_QUERIES;
+    const results: {
+      key: string;
+      name: string;
+      ok: boolean;
+      detail: string;
+    }[] = [];
+    try {
+      for (let index = 0; index < targets.length; index += 1) {
+        if (batch.signal.aborted) break;
+        const item = targets[index];
+        setKey(item.key);
+        setBatchProgress({
+          current: index + 1,
+          total: targets.length,
+          name: item.name,
+        });
+        let currentId = '';
+        let committed = false;
+        try {
+          let foundVideos: Choice[] = [];
+          let lastError = '未搜到可试播影片';
+          for (const keyword of queries) {
+            batch.signal.throwIfAborted();
+            try {
+              const searched = await post(
+                { action: 'search', key: item.key, query: keyword },
+                batch.signal,
+              );
+              if (searched.id && searched.videos?.length) {
+                currentId = searched.id;
+                transaction.current = currentId;
+                foundVideos = searched.videos;
+                break;
+              }
+            } catch (error) {
+              if (batch.signal.aborted) throw error;
+              lastError =
+                error instanceof Error ? error.message : '搜索试播影片失败';
+            }
+          }
+          if (!currentId || !foundVideos.length) throw new Error(lastError);
+
+          let foundEpisodes: string[] = [];
+          for (const videoChoice of foundVideos.slice(0, 3)) {
+            batch.signal.throwIfAborted();
+            try {
+              const detailed = await post(
+                { action: 'detail', id: currentId, video: videoChoice.key },
+                batch.signal,
+              );
+              if (detailed.episodes?.length) {
+                foundEpisodes = detailed.episodes;
+                break;
+              }
+            } catch (error) {
+              if (batch.signal.aborted) throw error;
+              lastError =
+                error instanceof Error ? error.message : '读取试播详情失败';
+            }
+          }
+          if (!foundEpisodes.length) throw new Error(lastError);
+
+          let started: TrialReply | undefined;
+          const maxEpisodeAttempts = Math.min(foundEpisodes.length, 2);
+          for (let ep = 0; ep < maxEpisodeAttempts; ep += 1) {
+            batch.signal.throwIfAborted();
+            try {
+              const reply = await post(
+                { action: 'start', id: currentId, episode: ep },
+                batch.signal,
+              );
+              if (reply.media) {
+                started = reply;
+                break;
+              }
+            } catch (error) {
+              if (batch.signal.aborted) throw error;
+              lastError =
+                error instanceof Error ? error.message : '解析试播媒体失败';
+            }
+          }
+          if (!started?.media) throw new Error(lastError);
+
+          const mediaUrl = started.media;
+          const isHls = Boolean(started.hls);
+          const outcome = await new Promise<{ ok: boolean; detail: string }>(
+            (resolve) => {
+              const onAbort = () => {
+                streamResolver.current = undefined;
+                resolve({ ok: false, detail: '已取消' });
+              };
+              if (batch.signal.aborted) {
+                onAbort();
+                return;
+              }
+              batch.signal.addEventListener('abort', onAbort, { once: true });
+              streamResolver.current = (result) => {
+                batch.signal.removeEventListener('abort', onAbort);
+                resolve(result);
+              };
+              setStream({ url: mediaUrl, hls: isHls, id: currentId });
+            },
+          );
+          committed = outcome.ok;
+          results.push({
+            key: item.key,
+            name: item.name,
+            ok: outcome.ok,
+            detail: outcome.detail,
+          });
+          setBatchResults([...results]);
+          if (outcome.ok) await refreshConfig().catch(() => undefined);
+        } catch (error) {
+          if (batch.signal.aborted) break;
+          results.push({
+            key: item.key,
+            name: item.name,
+            ok: false,
+            detail: error instanceof Error ? error.message : '试播失败',
+          });
+          setBatchResults([...results]);
+        } finally {
+          if (currentId && !committed) {
+            void post({ action: 'cancel', id: currentId }).catch(
+              () => undefined,
+            );
+          }
+          if (transaction.current === currentId) transaction.current = '';
+        }
+      }
+    } finally {
+      const aborted = batch.signal.aborted;
+      batchController.current = undefined;
+      streamResolver.current = undefined;
+      setBatchProgress(null);
+      setStream(undefined);
+      if (!aborted) {
+        const passed = results.filter((entry) => entry.ok).length;
+        const failed = results.length - passed;
+        setMessage(
+          `批量试播完成：通过 ${passed} 条，失败 ${failed} 条。通过的候选等待健康复核后即可晋升。`,
+        );
+        await refreshConfig().catch(() => undefined);
+      }
+    }
+  }
+
   function status(item: PoolCandidate & { canPromote?: boolean }) {
     if (item.canPromote) return '可以参与晋升';
     if (tvboxAdmissionCurrent(item, Date.now()))
@@ -253,7 +458,7 @@ export default function TvboxTrial({
         className='flex flex-wrap items-center gap-2'
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy || stream) return;
+          if (busy || batchRunning || stream) return;
           cancel();
           void run(async (signal) => {
             const result = await post({ action: 'search', key, query }, signal);
@@ -265,7 +470,7 @@ export default function TvboxTrial({
         <select
           aria-label='试播候选源'
           value={key}
-          disabled={busy || Boolean(stream)}
+          disabled={busy || batchRunning || Boolean(stream)}
           onChange={(event) => {
             cancel();
             setMessage('');
@@ -284,17 +489,49 @@ export default function TvboxTrial({
           required
           maxLength={80}
           aria-label='试播影片关键词'
+          placeholder='关键词（批量试播留空自动尝试热门片名）'
           value={query}
+          disabled={batchRunning}
           onChange={(event) => setQuery(event.target.value)}
           className='rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1'
         />
         <button
           className={button}
-          disabled={!candidate || busy || Boolean(stream)}
+          disabled={!candidate || busy || batchRunning || Boolean(stream)}
         >
           搜索试播影片
         </button>
+        {pendingCandidates.length > 0 && (
+          <button
+            type='button'
+            className={button}
+            disabled={busy || batchRunning || Boolean(stream)}
+            onClick={() => void runBatchTrial()}
+          >
+            一键试播全部待测（{pendingCandidates.length} 条）
+          </button>
+        )}
       </form>
+      {batchProgress && (
+        <div className='flex flex-wrap items-center gap-2 text-xs text-[var(--ink-secondary)]'>
+          <span role='status'>
+            正在批量试播（{batchProgress.current}/{batchProgress.total}）：
+            {batchProgress.name}
+          </span>
+          {!stream && (
+            <button
+              type='button'
+              className={button}
+              onClick={() => {
+                cancel();
+                setMessage('批量试播已取消');
+              }}
+            >
+              取消批量试播
+            </button>
+          )}
+        </div>
+      )}
       <div className='flex flex-wrap gap-2'>
         {!stream &&
           videos.map((video) => (
@@ -369,6 +606,20 @@ export default function TvboxTrial({
         </div>
       )}
       {message && <p role='status'>{message}</p>}
+      {batchResults.length > 0 && (
+        <ul className='space-y-1 text-xs'>
+          {batchResults.map((entry) => (
+            <li
+              key={entry.key}
+              className={
+                entry.ok ? 'text-emerald-500' : 'text-[var(--ink-secondary)]'
+              }
+            >
+              {entry.name} · {entry.ok ? '通过' : '失败'} · {entry.detail}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
