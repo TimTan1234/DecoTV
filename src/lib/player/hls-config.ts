@@ -124,6 +124,7 @@ const PLAYLIST_CONTEXT_TYPES = new Set([
 export interface DirectManifestHooks {
   /** 当前是否正在直连加载清单（播放地址是被改写的代理地址、且开关开启） */
   isDirectActive: () => boolean;
+  getDirectAttempt?: () => string;
   /** 直连清单请求失败：调用方负责改用代理地址重新加载，不会再向 hls.js 报错 */
   onDirectFailure: () => void;
 }
@@ -157,7 +158,12 @@ export function createAdFilterLoader(
           return;
         }
 
-        const fail = () => hooks.onDirectFailure();
+        const attempt = hooks.getDirectAttempt?.();
+        const isCurrent = () =>
+          hooks.isDirectActive() && attempt === hooks.getDirectAttempt?.();
+        const fail = () => {
+          if (isCurrent()) hooks.onDirectFailure();
+        };
         load(
           context,
           {
@@ -171,6 +177,7 @@ export function createAdFilterLoader(
           {
             ...callbacks,
             onSuccess(response: any, stats: any, ctx: any, details: any) {
+              if (!isCurrent()) return;
               const data = response.data;
               if (
                 typeof data !== 'string' ||

@@ -80,6 +80,7 @@ export interface DecoPlayerProps {
   hasNext?: boolean;
   nextTitle?: string;
   onNext?: () => void;
+  onAutoNext?: () => void;
 
   episodes?: PlayerEpisodes;
   /** 提供时，非全屏下点「选集」调用它（例如手机上打开底部面板），否则打开播放器内的抽屉 */
@@ -113,11 +114,14 @@ export interface DecoPlayerProps {
   onPause?: () => void;
   onEnded?: () => void;
   onError?: (error: PlayerErrorInfo) => void;
+  onUserSeek?: (time: number) => void;
+  onSeeked?: (time: number) => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onRateChange?: (rate: number) => void;
   onVolumeChange?: (volume: number) => void;
   /** 每次 hls.js 实例创建后触发，可在这里挂 hls.js 事件 */
   onHlsInstance?: (hls: Hls) => void;
+  forceProxy?: boolean;
   /** 浏览器直连 m3u8 失败、已自动改走服务器代理时触发 */
   onDirectFallback?: () => void;
 }

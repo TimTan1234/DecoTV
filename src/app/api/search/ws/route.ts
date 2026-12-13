@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any,no-console */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { createHash } from 'node:crypto';
 
 import { resolveAdultFilter } from '@/lib/adult-filter';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
@@ -8,7 +9,14 @@ import { toSimplified } from '@/lib/chinese';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
-import { getExpansionSources } from '@/lib/search-expansion';
+import {
+  dedupeSearchSites,
+  PLAYBACK_SEARCH_DEFAULTS,
+} from '@/lib/player/playback-session';
+import {
+  getExpansionSources,
+  getPlaybackExpansionSources,
+} from '@/lib/search-expansion';
 import { rankSearchResults } from '@/lib/search-ranking';
 import {
   MAX_SEARCH_SOURCES,
@@ -57,15 +65,54 @@ export async function GET(request: NextRequest) {
     config.SiteConfig.DisableYellowFilter,
   );
   const allAvailableSites = await getAvailableApiSites(username);
+  const eligibleSites = shouldFilterAdult
+    ? allAvailableSites.filter((site) => !site.is_adult)
+    : allAvailableSites;
+  const playbackRequest = searchParams.get('playback') === '1';
   const firstRoundSites = selectTopQualitySources(
-    shouldFilterAdult
-      ? allAvailableSites.filter((site) => !site.is_adult)
-      : allAvailableSites,
+    playbackRequest ? dedupeSearchSites(eligibleSites) : eligibleSites,
     MAX_SEARCH_SOURCES,
   );
-  const apiSites = expand
-    ? await getExpansionSources(username, firstRoundSites)
-    : firstRoundSites;
+  const playback = expand && playbackRequest;
+  const { maxSites, batchSites } = PLAYBACK_SEARCH_DEFAULTS;
+  const offset = Math.min(
+    maxSites,
+    Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0),
+  );
+  const remaining = Math.max(
+    0,
+    Math.min(
+      maxSites - firstRoundSites.length - offset,
+      parseInt(searchParams.get('remaining') || String(maxSites), 10) || 0,
+    ),
+  );
+  const seenSites = new Set(searchParams.getAll('seenSite').slice(0, maxSites));
+  const seenApis = new Set(searchParams.getAll('seenApi').slice(0, maxSites));
+  const apiKey = (api: string) =>
+    createHash('sha256')
+      .update(api.trim().replace(/\/$/, '').toLowerCase())
+      .digest('hex')
+      .slice(0, 24);
+  const canFilterSeen = seenSites.size > 0 || seenApis.size > 0;
+  const continuation = playback
+    ? await getPlaybackExpansionSources(
+        username,
+        eligibleSites,
+        firstRoundSites,
+      )
+    : [];
+  const apiSites = playback
+    ? canFilterSeen
+      ? continuation
+          .filter(
+            (site) =>
+              !seenSites.has(site.key) && !seenApis.has(apiKey(site.api)),
+          )
+          .slice(0, Math.min(batchSites, remaining))
+      : continuation.slice(offset, offset + Math.min(batchSites, remaining))
+    : expand
+      ? await getExpansionSources(username, firstRoundSites)
+      : firstRoundSites;
 
   // 将搜索关键词规范化为简体中文
   let normalizedQuery = query;
@@ -87,6 +134,8 @@ export async function GET(request: NextRequest) {
   let streamClosed = false;
 
   // 创建可读流
+  const streamLifetime = new AbortController();
+  const searchSignal = AbortSignal.any([request.signal, streamLifetime.signal]);
   const stream = new ReadableStream({
     async start(controller) {
       const encoder = new TextEncoder();
@@ -117,6 +166,14 @@ export async function GET(request: NextRequest) {
         query,
         normalizedQuery,
         totalSources: apiSites.length,
+        ...(playbackRequest
+          ? {
+              sites: apiSites.map((site) => ({
+                key: site.key,
+                apiKey: apiKey(site.api),
+              })),
+            }
+          : {}),
         resolutionFilter: resolutionFilter.minLevel
           ? {
               minResolution: formatResolutionLabel(resolutionFilter.minLevel),
@@ -156,19 +213,12 @@ export async function GET(request: NextRequest) {
       const searchPromises = apiSites.map(async (site) => {
         try {
           // 对每个站点，尝试搜索所有关键词
+          const siteSignal = AbortSignal.any([
+            searchSignal,
+            AbortSignal.timeout(20000),
+          ]);
           const siteResultsPromises = searchQueries.map((q) =>
-            Promise.race([
-              searchFromApi(site, q),
-              new Promise((_, reject) =>
-                setTimeout(
-                  () => reject(new Error(`${site.name} timeout`)),
-                  20000,
-                ),
-              ),
-            ]).catch((err) => {
-              console.warn(`搜索失败 ${site.name} (query: ${q}):`, err.message);
-              return [];
-            }),
+            searchFromApi(site, q, { signal: siteSignal }),
           );
 
           const resultsArrays = await Promise.all(siteResultsPromises);
@@ -221,8 +271,6 @@ export async function GET(request: NextRequest) {
           );
 
           // 发送该源的搜索结果
-          completedSources++;
-
           if (!streamClosed) {
             const rewrittenResults = await rewriteEpisodesForAdFilterMany(
               filteredResults,
@@ -249,8 +297,6 @@ export async function GET(request: NextRequest) {
           console.warn(`搜索失败 ${site.name}:`, error);
 
           // 发送源错误事件
-          completedSources++;
-
           if (!streamClosed) {
             const errorEvent = `data: ${JSON.stringify({
               type: 'source_error',
@@ -267,7 +313,8 @@ export async function GET(request: NextRequest) {
           }
         }
 
-        // 检查是否所有源都已完成
+        // 等该站点的结果改写和发送完成，再允许结束搜索流。
+        completedSources += 1;
         if (completedSources === apiSites.length) {
           if (!streamClosed) {
             // 发送最终完成事件
@@ -297,7 +344,7 @@ export async function GET(request: NextRequest) {
     cancel() {
       // 客户端断开连接时，标记流已关闭
       streamClosed = true;
-      console.log('Client disconnected, cancelling search stream');
+      streamLifetime.abort();
     },
   });
 

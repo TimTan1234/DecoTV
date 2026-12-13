@@ -1,6 +1,5 @@
 'use client';
 
-import { useMediaPlayer } from '@vidstack/react';
 import {
   forwardRef,
   type MutableRefObject,
@@ -192,8 +191,7 @@ export function SourceHintToast({
 // ---------- 跳过片头 ----------
 
 export function SkipIntroChip({ introEnd }: { introEnd: number }) {
-  const player = useMediaPlayer();
-  const { hud } = usePlayerUi();
+  const { hud, seekByUser } = usePlayerUi();
   const visible = useMediaSelector(
     (s) => introEnd > 0 && s.currentTime > 1 && s.currentTime < introEnd - 2,
     false,
@@ -206,7 +204,7 @@ export function SkipIntroChip({ introEnd }: { introEnd: number }) {
       className='dp-chip'
       data-show=''
       onClick={() => {
-        if (player) player.currentTime = introEnd;
+        seekByUser(introEnd);
         hud.current?.show('已跳过片头');
       }}
     >

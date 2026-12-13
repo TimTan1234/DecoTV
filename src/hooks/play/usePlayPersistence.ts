@@ -48,6 +48,7 @@ interface UsePlayPersistenceOptions {
   resumeTimeRef: MutableRefObject<number | null>;
   privateProgressPausedRef: MutableRefObject<boolean>;
   progressReadyRef: MutableRefObject<boolean>;
+  ownsMedia: () => boolean;
   onBeforeUnloadCleanup: () => void;
   onVisibilityHidden: () => void;
   onVisibilityVisible: () => void;
@@ -71,6 +72,7 @@ export function usePlayPersistence({
   resumeTimeRef,
   privateProgressPausedRef,
   progressReadyRef,
+  ownsMedia,
   onBeforeUnloadCleanup,
   onVisibilityHidden,
   onVisibilityVisible,
@@ -115,6 +117,7 @@ export function usePlayPersistence({
 
   const saveCurrentPlayProgress = async () => {
     if (
+      !ownsMedia() ||
       !progressReadyRef.current ||
       resumeTimeRef.current ||
       playerRef.current?.video?.seeking
@@ -132,7 +135,16 @@ export function usePlayPersistence({
 
     const player = playerRef.current;
     const currentTime = player.currentTime || 0;
-    const duration = player.duration || 0;
+    // Vidstack reports the seekable window. It can briefly shrink after
+    // a seek to the start even though the VOD duration has not changed.
+    const mediaDuration = player.video?.duration;
+    const duration =
+      !isPrivateLibrarySource(currentSourceRef.current) &&
+      mediaDuration &&
+      Number.isFinite(mediaDuration) &&
+      mediaDuration >= currentTime
+        ? mediaDuration
+        : player.duration || 0;
 
     // 如果播放时间太短或者视频时长无效，不保存
     if (currentTime < 1 || !duration) {
@@ -159,6 +171,7 @@ export function usePlayPersistence({
         search_title: searchTitle || videoTitleRef.current,
       });
 
+      if (!ownsMedia()) return;
       if (isPrivateLibrarySource(currentSourceRef.current)) {
         const { connectorId } = getPrivatePlaybackIdentity();
         if (connectorId) {
@@ -192,6 +205,8 @@ export function usePlayPersistence({
     force = false,
   ) => {
     if (
+      !ownsMedia() ||
+      !progressReadyRef.current ||
       !isPrivateLibrarySource(currentSourceRef.current) ||
       !playerRef.current
     ) {

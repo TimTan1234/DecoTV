@@ -105,7 +105,13 @@ export function getResolutionSpeedTier(
     result.bandwidthBps && result.bandwidthBps > 0
       ? (result.bandwidthBps * 1.3) / 8192
       : getSufficientSpeedKBps(level);
-  const enough = (result.speedKBps || 0) >= required;
+  const effectiveSpeed = Math.min(
+    result.speedKBps || 0,
+    result.recentThroughputKBps || result.speedKBps || 0,
+    result.lowPercentileThroughputKBps || result.speedKBps || 0,
+  );
+  const rate = Math.max(1, result.playbackRate || 1);
+  const enough = effectiveSpeed >= required * rate;
   if (level >= 1080) return enough ? 1 : 3;
   if (level >= 720 && enough) return 2;
   return 4;
@@ -129,6 +135,22 @@ export function comparePlaybackMetrics(
   b: VideoSourceTestResult | undefined,
 ): number {
   if (isVerifiedPlaybackResult(a) && isVerifiedPlaybackResult(b)) {
+    const hasLiveEvidence = Boolean(
+      a?.playbackProgressRate !== undefined ||
+      b?.playbackProgressRate !== undefined ||
+      a?.recentThroughputKBps !== undefined ||
+      a?.lowPercentileThroughputKBps !== undefined ||
+      b?.recentThroughputKBps !== undefined ||
+      b?.lowPercentileThroughputKBps !== undefined,
+    );
+    if (hasLiveEvidence) {
+      const sustainableA = isSustainableQuality(a);
+      const sustainableB = isSustainableQuality(b);
+      if (sustainableA !== sustainableB) return sustainableA ? -1 : 1;
+      const evidenceA = a?.evidenceSource === 'browser' ? 0 : 1;
+      const evidenceB = b?.evidenceSource === 'browser' ? 0 : 1;
+      if (evidenceA !== evidenceB) return evidenceA - evidenceB;
+    }
     const priority = playbackPriority(a) - playbackPriority(b);
     if (priority) return priority;
   }
@@ -158,6 +180,32 @@ export function comparePlaybackMetrics(
   }
 
   return comparePositiveLowerFirst(a.pingTime, b.pingTime);
+}
+
+export function isSustainableQuality(
+  result: VideoSourceTestResult | undefined,
+  playbackRate = result?.playbackRate || 1,
+) {
+  if (!result || !isVerifiedPlaybackResult(result)) return false;
+  const required =
+    (result.bandwidthBps && result.bandwidthBps > 0
+      ? (result.bandwidthBps * 1.3) / 8192
+      : getSufficientSpeedKBps(normalizeResolutionLevel(result.quality))) *
+    Math.max(1, playbackRate);
+  const low =
+    result.lowPercentileThroughputKBps ||
+    result.recentThroughputKBps ||
+    result.speedKBps ||
+    0;
+  return (
+    low >= required &&
+    (result.playbackProgressRate === undefined ||
+      result.playbackProgressRate >= 0.85) &&
+    (result.stallCount === undefined || result.stallCount < 2 ||
+      (result.stallDurationSeconds || 0) < 3) &&
+    (result.fragmentFailureRate === undefined ||
+      result.fragmentFailureRate < 0.2)
+  );
 }
 
 /**

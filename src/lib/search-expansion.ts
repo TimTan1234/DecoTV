@@ -7,6 +7,7 @@ import {
   getUserEnabledApiKeys,
   toApiSite,
 } from './config';
+import { dedupeSearchSites } from './player/playback-session';
 import { rankSourcesByQuality } from './source-heartbeat';
 import {
   collidesWithSources,
@@ -79,6 +80,28 @@ export async function getExpansionSources(
   firstRound: ApiSite[],
 ): Promise<ApiSite[]> {
   return selectExpansionSources(await getUserPool(username), firstRound);
+}
+
+/** Playback-only bounded continuation. Existing search expansion keeps its API. */
+export async function getPlaybackExpansionSources(
+  username: string | undefined,
+  eligibleFormal: ApiSite[],
+  firstRound: ApiSite[],
+): Promise<ApiSite[]> {
+  const selected: ApiSite[] = [...firstRound];
+  const continuation: ApiSite[] = [];
+  const add = (site: ApiSite) => {
+    if (collidesWithSources(site, selected)) return;
+    selected.push(site);
+    continuation.push(site);
+  };
+  rankSourcesByQuality(eligibleFormal).forEach(add);
+  rankSourcesByQuality(
+    (await getUserPool(username)).filter(isExpansionCandidate),
+  )
+    .map(toApiSite)
+    .forEach(add);
+  return dedupeSearchSites(continuation);
 }
 
 /** 按 key 找源：先找用户可用的正式源，找不到再找可用候选源。候选源不会因此转为正式源。 */

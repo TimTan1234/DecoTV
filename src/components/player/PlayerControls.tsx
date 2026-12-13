@@ -69,6 +69,7 @@ function ProgressBar({
   timeRef: RefObject<HTMLElement | null>;
 }) {
   const player = useMediaPlayer();
+  const { seekByUser } = usePlayerUi();
   const seekRef = useRef<HTMLInputElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const markRef = useRef<HTMLElement>(null);
@@ -115,7 +116,7 @@ function ProgressBar({
 
   const onChange = () => {
     if (seekRef.current && player) {
-      player.currentTime = Number(seekRef.current.value);
+      seekByUser(Number(seekRef.current.value));
     }
     scrubbing.current = false;
   };

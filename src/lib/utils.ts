@@ -36,6 +36,20 @@ export interface VideoSourceTestResult {
   loadSpeed: string;
   pingTime: number;
   speedKBps?: number;
+  /** 当前集媒体证据（浏览器分片优先于单次服务端探测）。 */
+  recentThroughputKBps?: number;
+  lowPercentileThroughputKBps?: number;
+  bufferSeconds?: number;
+  bufferGrowthKBps?: number;
+  bufferGrowthSecondsPerSecond?: number;
+  stallDurationSeconds?: number;
+  verifiedPosition?: number;
+  fragmentFailureRate?: number;
+  stallCount?: number;
+  playbackProgressRate?: number;
+  playbackRate?: number;
+  evidenceSource?: 'browser' | 'server';
+  evidenceAt?: number;
   startupTimeMs?: number;
   hasError?: boolean;
   status?: VideoSourceTestStatus;

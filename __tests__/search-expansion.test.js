@@ -14,6 +14,7 @@ const { invalidateConfigCache } = require('../src/lib/config');
 const {
   findApiSite,
   getExpansionSources,
+  getPlaybackExpansionSources,
   hasTitleMatch,
   normalizeTitleForMatch,
   selectExpansionSources,
@@ -27,6 +28,8 @@ const candidate = (key, speed, extra = {}) => ({
   disabled: false,
   origin: 'sub',
   lastHeartbeatStatus: 'valid',
+  playbackStatus: 'passed',
+  lastPlaybackAt: new Date().toISOString(),
   lastHeartbeatSpeedMbps: speed,
   lastHeartbeatLatencyMs: 100,
   consecutiveValid: 3,
@@ -185,6 +188,20 @@ describe('findApiSite / getExpansionSources', () => {
     mockDb.saveAdminConfig.mockImplementation(async (config) => {
       stored = config;
     });
+  });
+
+  it('continues with remaining formal sites before eligible candidates and respects restrictions', async () => {
+    const formal = [first('a'), first('b')];
+    expect(
+      (await getPlaybackExpansionSources('free', formal, [formal[0]])).map(
+        (s) => s.key,
+      ),
+    ).toEqual(['b', 'good']);
+    expect(
+      (
+        await getPlaybackExpansionSources('limited', [formal[0]], [formal[0]])
+      ).map((s) => s.key),
+    ).toEqual([]);
   });
 
   it('finds a formal source first', async () => {

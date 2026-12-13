@@ -21,6 +21,7 @@ interface ApiSearchItem {
 }
 
 interface SearchFromApiOptions {
+  signal?: AbortSignal;
   includeUnplayable?: boolean;
   skipCache?: boolean;
 }
@@ -133,6 +134,7 @@ async function searchWithCache(
   timeoutMs = 5000,
   options: SearchFromApiOptions = {},
 ): Promise<{ results: SearchResult[]; pageCount?: number }> {
+  if (options.signal?.aborted) return { results: [] };
   const useCache = !options.skipCache && !options.includeUnplayable;
   // 先查缓存
   const cached = useCache
@@ -153,10 +155,10 @@ async function searchWithCache(
   try {
     const response = await fetch(url, {
       headers: API_CONFIG.search.headers,
-      signal: controller.signal,
+      signal: options.signal
+        ? AbortSignal.any([controller.signal, options.signal])
+        : controller.signal,
     });
-
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       if (response.status === 403) {
@@ -197,18 +199,19 @@ async function searchWithCache(
     }
     return { results, pageCount };
   } catch (error: any) {
-    clearTimeout(timeoutId);
     // 识别被 AbortController 中止（超时）
     const aborted =
       error?.name === 'AbortError' ||
       error?.code === 20 ||
       error?.message?.includes('aborted');
-    if (aborted) {
+    if (aborted && !options.signal?.aborted) {
       if (useCache) {
         setCachedSearchPage(apiSite.key, query, page, 'timeout', []);
       }
     }
     return { results: [] };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

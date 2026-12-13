@@ -153,7 +153,7 @@ export default function PlayerGestures() {
       }
       if (gs.mode) {
         if (gs.mode === 'seek' && gs.target != null) {
-          player.currentTime = gs.target;
+          ui.seekByUser(gs.target);
         }
         setTimeout(() => hud.current?.hide(), 400);
         return;
@@ -175,16 +175,10 @@ export default function PlayerGestures() {
         }
         const zone = resolveTapZone(gs.x, gs.rect.left, gs.rect.width);
         if (zone === 'left') {
-          player.currentTime = Math.max(
-            0,
-            player.currentTime - DOUBLE_TAP_SEEK_SECONDS,
-          );
+          ui.seekByUser(player.currentTime - DOUBLE_TAP_SEEK_SECONDS);
           flash(rippleL.current);
         } else if (zone === 'right') {
-          player.currentTime = Math.min(
-            player.duration || Infinity,
-            player.currentTime + DOUBLE_TAP_SEEK_SECONDS,
-          );
+          ui.seekByUser(player.currentTime + DOUBLE_TAP_SEEK_SECONDS);
           flash(rippleR.current);
         } else {
           togglePlay();

@@ -4,6 +4,7 @@ import {
   hasMeasuredMediaThroughput,
   isVerifiedPlaybackResult,
 } from './source-ranking';
+import { toSimplifiedSync } from '../chinese';
 import type { SearchResult } from '../types';
 import { formatVideoLoadSpeed, type VideoSourceTestResult } from '../utils';
 
@@ -21,6 +22,13 @@ function normalizeYearForMatch(value: string): string {
 
   const matchedYear = normalized.match(/\d{4}/)?.[0];
   return matchedYear || '';
+}
+
+function normalizePlayTitle(value: string) {
+  return toSimplifiedSync(value || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]/gu, '');
 }
 
 export function matchesRequestedYear(
@@ -41,8 +49,7 @@ export function matchesPlayTarget(
   target: { title: string; year: string; searchType?: string },
 ): boolean {
   return (
-    result.title.replaceAll(' ', '').toLowerCase() ===
-      target.title.replaceAll(' ', '').toLowerCase() &&
+    normalizePlayTitle(result.title) === normalizePlayTitle(target.title) &&
     matchesRequestedYear(result.year || '', target.year) &&
     (target.searchType
       ? (target.searchType === 'tv' && result.episodes.length > 1) ||

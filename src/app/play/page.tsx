@@ -33,6 +33,13 @@ import {
 } from '@/lib/player/hls-config';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { matchesPlayTarget } from '@/lib/player/more-sources';
+import {
+  PLAYBACK_SEARCH_DEFAULTS,
+  type PlaybackIntentKind,
+  PlaybackSearchBudget,
+  type SourceSwitchResult,
+  untilAborted,
+} from '@/lib/player/playback-session';
 import { sortByPlaybackHistory } from '@/lib/player/source-cooldown';
 import { recordSourceThroughput } from '@/lib/player/source-throughput';
 import { SearchResult } from '@/lib/types';
@@ -46,9 +53,15 @@ import {
   type TmdbSupplementDetail,
   usePlayMetadata,
 } from '@/hooks/play/usePlayMetadata';
-import { usePlayPersistence } from '@/hooks/play/usePlayPersistence';
+import {
+  isPrivateLibrarySource,
+  usePlayPersistence,
+} from '@/hooks/play/usePlayPersistence';
 import { formatSkipTime, useSkipConfig } from '@/hooks/play/useSkipConfig';
-import { useSourceProbing } from '@/hooks/play/useSourceProbing';
+import {
+  type InitialPlaybackPreference,
+  useSourceProbing,
+} from '@/hooks/play/useSourceProbing';
 import { isIOSPlatform, useCast } from '@/hooks/useCast';
 import { type DoubanComment, useDoubanInfo } from '@/hooks/useDoubanInfo';
 
@@ -238,6 +251,29 @@ function PlayPageClient() {
 
   // 视频播放地址
   const [videoUrl, setVideoUrl] = useState('');
+  const [playbackIntent, setPlaybackIntent] = useState<{
+    generation: number;
+    kind: PlaybackIntentKind;
+    preference?: InitialPlaybackPreference;
+  }>({
+    generation: 0,
+    kind: 'initial',
+  });
+  const intentRef = useRef(playbackIntent);
+  const startupReasonRef = useRef('等待初始化');
+  const searchBudgetRef = useRef(new PlaybackSearchBudget());
+  const beginIntent = (
+    kind: PlaybackIntentKind,
+    preference?: InitialPlaybackPreference,
+  ) => {
+    const intent = {
+      generation: intentRef.current.generation + 1,
+      kind,
+      preference,
+    };
+    intentRef.current = intent;
+    setPlaybackIntent(intent);
+  };
 
   // 总集数
   const totalEpisodes = detail?.episodes?.length || 0;
@@ -254,6 +290,45 @@ function PlayPageClient() {
     started: boolean;
   } | null>(null);
   const resumeTimeRef = useRef<number | null>(null);
+  // Keep the original timebase until the new media has actually aligned.
+  const checkpoint = useRef({ position: 0, duration: 0 });
+  const seekTarget = useRef<{ position: number; user: boolean } | null>(null);
+  const interruptedResume = useRef<{ from: number; to: number } | null>(null);
+  const playingRef = useRef(false);
+  const resetProgress = (position: number, duration: number) => {
+    progressReadyRef.current = false;
+    playingRef.current = false;
+    interruptedResume.current = null;
+    seekTarget.current = null;
+    checkpoint.current = { position, duration };
+    resumeTimeRef.current = position;
+  };
+  const getPlaybackPosition = () => {
+    const player = playerRef.current;
+    const pending = pendingSwitch.current;
+    if (pending)
+      return { position: pending.position, duration: pending.duration };
+    if (resumeTimeRef.current !== null && resumeTimeRef.current > 0)
+      return {
+        position: resumeTimeRef.current,
+        duration: checkpoint.current.duration,
+      };
+    if (
+      !ownsMediaCycle() ||
+      seekTarget.current !== null ||
+      (!progressReadyRef.current && checkpoint.current.position > 0) ||
+      !player ||
+      player.video?.seeking
+    )
+      return checkpoint.current;
+    return {
+      position:
+        player.currentTime > 0
+          ? player.currentTime
+          : checkpoint.current.position,
+      duration: player.duration || checkpoint.current.duration,
+    };
+  };
   // 上次使用的音量，默认 0.7
   const lastVolumeRef = useRef<number>(0.7);
   // 上次使用的播放速率，默认 1.0
@@ -432,26 +507,6 @@ function PlayPageClient() {
   });
 
   const {
-    audioTracks,
-    isAudioTrackSwitching,
-    playerAudioTracks,
-    resetPendingPrivateAudioSwitch,
-    handlePlayerAudioTrackSelect,
-    handleHlsAudioTracksUpdated,
-    handleHlsAudioTrackSwitched,
-  } = useAudioTracks({
-    currentSource,
-    currentId,
-    currentEpisodeIndex,
-    detail,
-    videoUrl,
-    setVideoUrl,
-    playerRef,
-    resumeTimeRef,
-    privateProgressPausedRef,
-  });
-
-  const {
     favorited,
     saveIntervalRef,
     saveCurrentPlayProgress,
@@ -476,6 +531,7 @@ function PlayPageClient() {
     resumeTimeRef,
     privateProgressPausedRef,
     progressReadyRef,
+    ownsMedia: () => ownsCurrentMedia() && !recoveryRef.current,
     onBeforeUnloadCleanup: () => {
       void wakeLockCallbacksRef.current.releaseWakeLock();
       cleanupPlayerRef.current();
@@ -493,7 +549,10 @@ function PlayPageClient() {
   // ---------------------------------------------------------------------------
   // 集数切换
   // ---------------------------------------------------------------------------
-  const handleEpisodeChange = (episodeNumber: number) => {
+  const handleEpisodeChange = (
+    episodeNumber: number,
+    kind: PlaybackIntentKind = 'episode-change',
+  ) => {
     if (
       episodeNumber < 0 ||
       episodeNumber >= (detailRef.current?.episodes.length || 0) ||
@@ -501,9 +560,10 @@ function PlayPageClient() {
     )
       return;
     void saveCurrentPlayProgress();
-    progressReadyRef.current = false;
-    resumeTimeRef.current = null;
+    resetProgress(0, 0);
     pendingSwitch.current = null;
+    beginIntent(kind);
+    setError(null);
     setCurrentEpisodeIndex(episodeNumber);
   };
 
@@ -537,7 +597,10 @@ function PlayPageClient() {
     detailRef,
     playerRef,
     showToast,
-    onNextEpisode: handleNextEpisode,
+    onNextEpisode: () => {
+      if (ownsCurrentMedia())
+        handleEpisodeChange(currentEpisodeIndexRef.current + 1, 'auto-next');
+    },
   });
 
   // 处理换源
@@ -545,40 +608,59 @@ function PlayPageClient() {
     newSource: string,
     newId: string,
     newTitle: string,
-  ) => {
+    verifiedTarget?: SearchResult,
+    signal?: AbortSignal,
+    requestedPosition?: number,
+    verifiedEpisodeIndex?: number,
+  ): Promise<SourceSwitchResult> => {
+    if (signal?.aborted) return 'cancelled';
     try {
-      const newDetail = availableSources.find(
-        (item) => item.source === newSource && item.id === newId,
-      );
-      if (!newDetail || (currentSource === newSource && currentId === newId)) {
-        setIsVideoLoading(false);
-        return;
+      const newDetail =
+        verifiedTarget ||
+        availableSources.find(
+          (item) => item.source === newSource && item.id === newId,
+        );
+      if (
+        !newDetail ||
+        (currentSourceRef.current === newSource &&
+          currentIdRef.current === newId)
+      ) {
+        return 'rejected';
       }
-      const targetIndex = matchEpisode(
-        newDetail,
-        currentEpisodeIndexRef.current,
-        detailRef.current,
-      );
+      const targetIndex =
+        verifiedEpisodeIndex ??
+        matchEpisode(
+          newDetail,
+          currentEpisodeIndexRef.current,
+          detailRef.current,
+        );
       if (targetIndex < 0) {
-        setIsVideoLoading(false);
-        showToast('该源没有可确认的对应集，已保留当前播放', 'info');
-        return;
+        if (!signal)
+          showToast('该源没有可确认的对应集，已保留当前播放', 'info');
+        return 'rejected';
       }
-      const player = playerRef.current;
-      const position =
-        pendingSwitch.current?.position ??
-        (resumeTimeRef.current || player?.currentTime || 0);
-      const duration = pendingSwitch.current?.duration || player?.duration || 0;
+      const origin =
+        signal && recoveryRef.current
+          ? (recoveryRef.current.userSeek ?? {
+              position: recoveryRef.current.originalPosition,
+              duration: recoveryRef.current.originalDuration ?? 0,
+            })
+          : verifiedTarget
+            ? checkpoint.current
+            : getPlaybackPosition();
+      const position = requestedPosition ?? origin.position;
+      const duration = origin.duration;
       const measured = sourceVideoInfoMap.get(newSource + '-' + newId);
       if (!compatibleDuration(duration, measured?.durationSeconds, position)) {
-        setIsVideoLoading(false);
-        showToast('该源时长与当前集不符，已保留当前播放', 'info');
-        return;
+        if (!signal) showToast('该源时长与当前集不符，已保留当前播放', 'info');
+        return 'rejected';
       }
+      void saveCurrentPlayProgress();
+      if (!verifiedTarget) beginIntent('manual-source');
+      setError(null);
       setVideoLoadingStage('sourceChanging');
       setIsVideoLoading(true);
-      void saveCurrentPlayProgress();
-      progressReadyRef.current = false;
+      resetProgress(position, duration);
       pendingSwitch.current = {
         source: newSource,
         id: newId,
@@ -588,7 +670,6 @@ function PlayPageClient() {
         previousId: pendingSwitch.current?.previousId || currentId,
         started: false,
       };
-      resumeTimeRef.current = position;
       // 更新URL参数（不刷新页面）
       const newUrl = new URL(window.location.href);
       newUrl.searchParams.set('source', newSource);
@@ -605,10 +686,13 @@ function PlayPageClient() {
       setCurrentId(newId);
       setDetail(newDetail);
       setCurrentEpisodeIndex(targetIndex);
+      return 'success';
     } catch (err) {
-      // 隐藏换源加载状态
-      setIsVideoLoading(false);
-      setError(err instanceof Error ? err.message : '换源失败');
+      if (!signal) {
+        setIsVideoLoading(false);
+        setError(err instanceof Error ? err.message : '换源失败');
+      }
+      return 'failed';
     }
   };
 
@@ -626,10 +710,18 @@ function PlayPageClient() {
     autoSwitchToNextVerifiedSourceRef,
     handleManualSourceSpeedTest,
     searchMoreSources,
-    preferBestSource,
     retryCurrentSourceDirectly,
     clearPlaybackVisualWatchdog,
-    markPlaybackCanStart,
+    recoveryRef,
+    recoveryDiagnostic,
+    countReliableBackups,
+    sourceCounts,
+    recordPlaybackFragment,
+    playbackQuality,
+    markRecoveryPlaying,
+    ownsMediaCycle,
+    publishPrivateAudio,
+    mediaCycle,
     markPlaybackVisible,
     startPlaybackVisualWatchdog,
     cleanupPlayer,
@@ -657,33 +749,112 @@ function PlayPageClient() {
     setIsVideoLoading,
     setError,
     showToast,
+    getPlaybackPosition,
+    resetProgress,
     onSwitchSource: handleSourceChange,
+    optimizationEnabled,
+    intent: playbackIntent,
+    intentRef,
+    searchBudgetRef,
   });
   cleanupPlayerRef.current = cleanupPlayer;
+  const {
+    audioTracks,
+    isAudioTrackSwitching,
+    playerAudioTracks,
+    resetPendingPrivateAudioSwitch,
+    handlePlayerAudioTrackSelect,
+    handleHlsAudioTracksUpdated,
+    handleHlsAudioTrackSwitched,
+  } = useAudioTracks({
+    currentSource,
+    currentId,
+    currentEpisodeIndex,
+    detail,
+    videoUrl,
+    setVideoUrl: publishPrivateAudio,
+    playerRef,
+    resumeTimeRef,
+    privateProgressPausedRef,
+  });
+
+  // Direct → proxy loads also get a fresh instance, without renewing the
+  // page watchdog or the transaction deadline.
+  const proxyCycleRef = useRef<number | null>(null);
+  const [proxyCycle, setProxyCycle] = useState<number | null>(null);
+  const forceProxy = proxyCycle === mediaCycle;
+  const ownsCurrentMedia = () => {
+    if (
+      !ownsMediaCycle() ||
+      forceProxy !== (proxyCycleRef.current === mediaCycle)
+    )
+      return false;
+    const recovery = recoveryRef.current;
+    return (
+      !recovery ||
+      (recovery.activeTarget?.source === currentSourceRef.current &&
+        recovery.activeTarget.id === currentIdRef.current)
+    );
+  };
 
   // 进入页面时直接获取全部源信息
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
+    const initialization = new AbortController();
+    const budgetTimer = setTimeout(
+      () => initialization.abort(),
+      PLAYBACK_SEARCH_DEFAULTS.emergencySearchBudgetMs,
+    );
+    initialization.signal.addEventListener(
+      'abort',
+      () => {
+        if (!active) return;
+        active = false;
+        controller.abort();
+        setSourceSearchLoading(false);
+        setIsVideoLoading(false);
+        setLoading(false);
+        setError('搜索和播放初始化超时，请重试');
+      },
+      { once: true },
+    );
+    searchBudgetRef.current = new PlaybackSearchBudget();
+    const searchBudget = searchBudgetRef.current;
     const target = {
       title: videoTitle || searchTitle,
       year: videoYear,
       searchType,
     };
+    const discovered = new Map<string, SearchResult>();
+    const sourceKey = (item: SearchResult) =>
+      JSON.stringify([item.source, item.id]);
+    const usableEpisodes = (source?: SearchResult) =>
+      source?.episodes?.filter((url) => url?.trim()).length || 0;
+    let onInitialSearchUpdate: (() => void) | undefined;
+    let firstRoundPending = false;
     const appendSources = (sources: SearchResult[]) => {
       if (!active || !sources.length) return;
+      for (const source of sources) {
+        const key = sourceKey(source);
+        const previous = discovered.get(key);
+        if (!previous || usableEpisodes(source) > usableEpisodes(previous)) {
+          discovered.set(key, source);
+        }
+      }
+      onInitialSearchUpdate?.();
       setAvailableSources((previous) => {
-        const seen = new Set(
-          previous.map((item) => JSON.stringify([item.source, item.id])),
+        const merged = new Map(
+          previous.map((source) => [sourceKey(source), source]),
         );
-        return previous.concat(
-          sources.filter((item) => {
-            const key = JSON.stringify([item.source, item.id]);
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          }),
-        );
+        for (const source of sources) {
+          const key = sourceKey(source);
+          const existing = merged.get(key);
+          if (!existing || usableEpisodes(source) > usableEpisodes(existing)) {
+            merged.set(key, source);
+          }
+        }
+        return [...merged.values()];
       });
     };
     const fetchSourceDetail = async (
@@ -721,16 +892,19 @@ function PlayPageClient() {
       const collected = valid(cachedSources || []);
       appendSources(collected);
       if (!query.trim()) return collected;
+      firstRoundPending = true;
       setSourceSearchLoading(true);
 
       // 每个站点返回后立即追加；首批可播放结果短暂聚合，慢站点继续在后台搜索。
       return new Promise<SearchResult[]>((resolve) => {
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let roundTimer: ReturnType<typeof setTimeout> | undefined;
         const finish = () => {
           if (settled) return;
           settled = true;
           if (timer) clearTimeout(timer);
+          clearTimeout(roundTimer);
           resolve([...collected]);
         };
         const consider = async () => {
@@ -745,16 +919,17 @@ function PlayPageClient() {
           if (collected.length >= 3) finish();
           else if (!timer) timer = setTimeout(finish, 350);
         };
+        roundTimer = setTimeout(
+          finish,
+          PLAYBACK_SEARCH_DEFAULTS.preferredStartupMs,
+        );
         void consider();
         void (async () => {
           try {
-            const response = await fetch(
-              `/api/search/ws?q=${encodeURIComponent(query.trim())}`,
-              {
-                cache: 'no-store',
-                signal: controller.signal,
-              },
-            );
+            const response = await fetch(searchBudget.url(query.trim()), {
+              cache: 'no-store',
+              signal: controller.signal,
+            });
             if (!response.ok || !response.body) throw new Error('流式搜索失败');
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -773,6 +948,12 @@ function PlayPageClient() {
                 if (!data) continue;
                 try {
                   const message = JSON.parse(data);
+                  if (active && message.type === 'start')
+                    searchBudget.record(
+                      null,
+                      message.totalSources,
+                      message.sites,
+                    );
                   if (
                     message.type !== 'source_result' ||
                     !Array.isArray(message.results)
@@ -801,7 +982,9 @@ function PlayPageClient() {
             }
           } catch (err) {
             if (!controller.signal.aborted && active) {
-              if (!collected.length) {
+              if (!collected.length && searchBudget.firstRound === 0) {
+                searchBudget.firstRound =
+                  PLAYBACK_SEARCH_DEFAULTS.firstRoundSites;
                 try {
                   const fallback = await fetch(
                     '/api/search?q=' + encodeURIComponent(query.trim()),
@@ -820,6 +1003,8 @@ function PlayPageClient() {
               }
             }
           } finally {
+            firstRoundPending = false;
+            onInitialSearchUpdate?.();
             if (active) setSourceSearchLoading(false);
             finish();
           }
@@ -838,11 +1023,12 @@ function PlayPageClient() {
         currentSource && currentId ? '正在解析影片详情' : '正在搜索播放源',
       );
 
-      const recordsPromise = getAllPlayRecords().catch(
-        (): Record<string, PlayRecord> => ({}),
+      const recordsPromise = untilAborted(
+        getAllPlayRecords().catch((): Record<string, PlayRecord> => ({})),
+        initialization.signal,
       );
       const historyPromise = recordsPromise.then((records) =>
-        findLatestMatchingPlayRecord(records, {
+        findLatestMatchingPlayRecord(records || {}, {
           title: videoTitle || searchTitle,
           year: videoYear,
         }),
@@ -868,7 +1054,7 @@ function PlayPageClient() {
       );
       const exactRecord =
         currentSource && currentId
-          ? (await recordsPromise)[currentSource + '+' + currentId]
+          ? ((await recordsPromise) || {})[currentSource + '+' + currentId]
           : undefined;
       const matchedHistory =
         (await historyPromise) ??
@@ -882,16 +1068,28 @@ function PlayPageClient() {
         explicitEpisodeIndex === null
           ? matchedHistory?.episode_title
           : explicitEpisodeTitle;
+      const matchingReference = (items: SearchResult[]) =>
+        items.find(
+          (item) =>
+            item.source === (matchedHistory?.source || currentSource) &&
+            item.id === (matchedHistory?.id || currentId),
+        );
       const hasEpisode = (items: SearchResult[]) =>
         items.some(
-          (item) => matchEpisode(item, targetIndex, null, savedTitle) >= 0,
+          (item) =>
+            matchEpisode(
+              item,
+              targetIndex,
+              matchingReference(items),
+              savedTitle,
+            ) >= 0,
         );
       let sourcesInfo: SearchResult[];
       if (explicitPromise) {
         const explicitDetails = await explicitPromise;
-        sourcesInfo = explicitDetails.length
+        sourcesInfo = hasEpisode(explicitDetails)
           ? explicitDetails
-          : await searchPromise;
+          : explicitDetails.concat(await searchPromise);
       } else {
         // 历史详情和搜索同时进行，先有可用结果就短暂等待另一方，避免慢站点阻塞起播。
         const first = await Promise.race([
@@ -926,8 +1124,143 @@ function PlayPageClient() {
       }
       if (!active) return;
 
-      if (sourcesInfo.length === 0) {
-        setError('未找到匹配结果');
+      const mergeDiscovered = () => {
+        const merged = new Map(
+          sourcesInfo.map((source) => [sourceKey(source), source]),
+        );
+        for (const [key, source] of discovered) {
+          const previous = merged.get(key);
+          if (!previous || usableEpisodes(source) > usableEpisodes(previous)) {
+            merged.set(key, source);
+          }
+        }
+        sourcesInfo = [...merged.values()];
+      };
+      mergeDiscovered();
+      if (!hasEpisode(sourcesInfo)) {
+        const expansionController = new AbortController();
+        const expansionSignal = AbortSignal.any([
+          controller.signal,
+          expansionController.signal,
+        ]);
+        let settleFirstRound: () => void = () => undefined;
+        const firstRoundSettled = new Promise<void>((resolve) => {
+          settleFirstRound = resolve;
+        });
+        onInitialSearchUpdate = () => {
+          mergeDiscovered();
+          if (hasEpisode(sourcesInfo)) {
+            expansionController.abort();
+            settleFirstRound();
+          } else if (!firstRoundPending) {
+            settleFirstRound();
+          }
+        };
+        onInitialSearchUpdate();
+        // 首轮没有任何命中时仍沿用当前用户权限，继续从正式源剩余部分和
+        // 合格候选源读取第一批结果；不能在首轮空结果时直接终止播放会话。
+        let expansionOffset = searchBudget.offset;
+        try {
+          while (
+            active &&
+            !hasEpisode(sourcesInfo) &&
+            expansionOffset + searchBudget.firstRound <
+              PLAYBACK_SEARCH_DEFAULTS.maxSites
+          ) {
+            const expansion = await untilAborted(
+              fetch(
+                searchBudget.url(searchTitle || videoTitle, expansionOffset),
+                { cache: 'no-store', signal: expansionSignal },
+              ),
+              expansionSignal,
+            );
+            if (expansion?.ok && expansion.body) {
+              const reader = expansion.body.getReader();
+              const decoder = new TextDecoder();
+              let buffer = '';
+              const expanded: SearchResult[] = [];
+              let batchSites = 0;
+              while (true) {
+                const chunk = await untilAborted(
+                  reader.read(),
+                  expansionSignal,
+                );
+                if (!chunk || expansionSignal.aborted) break;
+                const { value, done } = chunk;
+                buffer += decoder.decode(value, { stream: !done });
+                const events = buffer.split(/\r?\n\r?\n/);
+                buffer = events.pop() || '';
+                for (const event of events) {
+                  const line = event
+                    .split(/\r?\n/)
+                    .find((part) => part.startsWith('data:'));
+                  if (!line) continue;
+                  const message = JSON.parse(line.slice(5).trim());
+                  if (active && message.type === 'start') {
+                    batchSites = message.totalSources;
+                    searchBudget.record(
+                      expansionOffset,
+                      batchSites,
+                      message.sites,
+                    );
+                  }
+                  if (!active || message.type !== 'source_result') continue;
+                  for (const result of message.results || []) {
+                    if (
+                      matchesPlayTarget(result, {
+                        title: videoTitle || searchTitle,
+                        year: videoYear,
+                        searchType,
+                      }) &&
+                      matchEpisode(
+                        result,
+                        targetIndex,
+                        matchingReference(sourcesInfo),
+                        savedTitle,
+                      ) >= 0
+                    ) {
+                      const key = `${result.source}-${result.id}`;
+                      if (
+                        !expanded.some(
+                          (item) => `${item.source}-${item.id}` === key,
+                        )
+                      )
+                        expanded.push(result);
+                    }
+                  }
+                }
+                if (done) break;
+                if (expanded.length) {
+                  void reader.cancel?.().catch(() => undefined);
+                  break;
+                }
+              }
+              if (!active) return;
+              sourcesInfo = sourcesInfo.concat(expanded);
+              if (expanded.length) appendSources(expanded);
+              if (
+                !batchSites ||
+                batchSites < PLAYBACK_SEARCH_DEFAULTS.batchSites
+              )
+                break;
+              expansionOffset += batchSites;
+            } else {
+              break;
+            }
+          }
+        } catch (err) {
+          if (!expansionSignal.aborted) console.warn('扩大搜索失败:', err);
+        }
+        if (!hasEpisode(sourcesInfo) && firstRoundPending) {
+          await untilAborted(firstRoundSettled, controller.signal);
+        }
+        onInitialSearchUpdate = undefined;
+        mergeDiscovered();
+      }
+
+      if (!active) return;
+      if (!hasEpisode(sourcesInfo)) {
+        setError('未找到匹配结果，搜索预算已耗尽或没有符合条件的播放源');
         setLoading(false);
         return;
       }
@@ -945,18 +1278,28 @@ function PlayPageClient() {
       const resolveIndex = (item: SearchResult) =>
         matchEpisode(item, targetIndex, reference, savedTitle);
       let detailData: SearchResult = sourcesInfo[0];
+      let preference: InitialPlaybackPreference | undefined;
       // 指定源和id且无需优选
       if (currentSource && currentId && !needPreferRef.current) {
         const target = sourcesInfo.find(
           (source) =>
             source.source === currentSource && source.id === currentId,
         );
-        if (target) {
+        if (target && resolveIndex(target) >= 0) {
+          startupReasonRef.current = '指定源具备目标剧集';
           detailData = target;
         } else {
-          setError('未找到匹配结果');
-          setLoading(false);
-          return;
+          const fallback = sourcesInfo.find(
+            (source) => resolveIndex(source) >= 0,
+          );
+          if (fallback) {
+            startupReasonRef.current = '指定源缺集，改用匹配剧集';
+            detailData = fallback;
+          } else {
+            setError('当前指定源缺少对应集，搜索后仍无可用线路');
+            setLoading(false);
+            return;
+          }
         }
       } else {
         const candidates = sourcesInfo.filter(
@@ -972,25 +1315,26 @@ function PlayPageClient() {
             source.source === matchedHistory?.source &&
             source.id === matchedHistory?.id,
         );
-        if (optimizationEnabled && candidates.length > 1) {
-          setLoadingMessage('正在优选最佳线路');
-          const position =
-            explicitEpisodeIndex === null ? matchedHistory?.play_time || 0 : 0;
-          detailData = await preferBestSource(
-            sourcesInfo,
-            candidates,
-            targetIndex,
-            position,
-            historyTarget,
+        detailData = historyTarget || sortByPlaybackHistory(candidates)[0];
+        if (optimizationEnabled && !isPrivateLibrarySource(detailData.source)) {
+          startupReasonRef.current = '按目标位置预检并排序';
+          preference = {
             reference,
-            savedTitle,
-            explicitEpisodeIndex === null
-              ? matchedHistory?.total_time
-              : undefined,
-          );
-          if (!active) return;
+            episodeIndex: targetIndex,
+            episodeTitle: savedTitle,
+            position:
+              explicitEpisodeIndex === null
+                ? (matchedHistory?.play_time ?? 0)
+                : 0,
+            expectedDuration:
+              explicitEpisodeIndex === null
+                ? matchedHistory?.total_time
+                : undefined,
+          };
         } else {
-          detailData = historyTarget || sortByPlaybackHistory(candidates)[0];
+          startupReasonRef.current = historyTarget
+            ? '匹配续播历史'
+            : '按可用候选顺序起播';
         }
       }
 
@@ -1000,8 +1344,16 @@ function PlayPageClient() {
         setLoading(false);
         return;
       }
-      resumeTimeRef.current =
-        explicitEpisodeIndex === null ? matchedHistory?.play_time || 0 : 0;
+      resetProgress(
+        explicitEpisodeIndex === null ? (matchedHistory?.play_time ?? 0) : 0,
+        explicitEpisodeIndex === null ? (matchedHistory?.total_time ?? 0) : 0,
+      );
+      beginIntent(
+        explicitEpisodeIndex === null && matchedHistory
+          ? 'history-resume'
+          : 'initial',
+        preference,
+      );
       setNeedPrefer(false);
       setCurrentSource(detailData.source);
       setCurrentId(detailData.id);
@@ -1029,13 +1381,16 @@ function PlayPageClient() {
       setLoading(false);
     };
 
-    void initAll().catch(() => {
-      if (active) {
-        setError('播放初始化失败，请重试');
-        setLoading(false);
-      }
-    });
+    void initAll()
+      .catch(() => {
+        if (active) {
+          setError('播放初始化失败，请重试');
+          setLoading(false);
+        }
+      })
+      .finally(() => clearTimeout(budgetTimer));
     return () => {
+      clearTimeout(budgetTimer);
       active = false;
       controller.abort();
     };
@@ -1045,7 +1400,7 @@ function PlayPageClient() {
   // 播放器回调（DecoPlayer）
   // ---------------------------------------------------------------------------
   const handlePlayerReady = () => {
-    setError(null);
+    if (!ownsCurrentMedia()) return;
     const player = playerRef.current;
     if (!player) return;
     // 恢复上次的音量，之后以 volumechange 持续记录
@@ -1056,11 +1411,13 @@ function PlayPageClient() {
   };
 
   const handlePlayerPlay = () => {
+    if (!ownsCurrentMedia()) return;
     requestWakeLock();
     startPlaybackVisualWatchdog();
   };
 
   const handlePlayerPause = () => {
+    if (!ownsCurrentMedia()) return;
     releaseWakeLock();
     clearPlaybackVisualWatchdog();
     // 换源/换集重置期间触发的暂停不保存，避免把旧进度写到新集上
@@ -1070,6 +1427,7 @@ function PlayPageClient() {
   };
 
   const handlePlayerEnded = () => {
+    if (!ownsCurrentMedia() || !progressReadyRef.current) return;
     releaseWakeLock();
     clearPlaybackVisualWatchdog();
     reportPrivateLibraryProgress('played', true);
@@ -1077,15 +1435,27 @@ function PlayPageClient() {
   };
 
   const handlePlayerLoadedData = () => {
-    markPlaybackVisible();
+    if (ownsCurrentMedia()) markPlaybackVisible();
   };
 
   const handlePlayerPlaying = () => {
+    if (!ownsCurrentMedia()) return;
+    playingRef.current = true;
+    markRecoveryPlaying();
     markPlaybackVisible();
-    if (!resumeTimeRef.current && !playerRef.current?.video?.seeking) {
+    if (!resumeTimeRef.current) {
       const pending = pendingSwitch.current;
-      if (!pending) progressReadyRef.current = true;
-      else if (
+      if (!pending && !playerRef.current?.video?.seeking) {
+        const time = playerRef.current?.currentTime ?? 0;
+        if (
+          seekTarget.current === null ||
+          Math.abs(time - seekTarget.current.position) <= 3
+        ) {
+          progressReadyRef.current = true;
+          seekTarget.current = null;
+        }
+      } else if (
+        pending &&
         pending.source === currentSourceRef.current &&
         pending.id === currentIdRef.current
       )
@@ -1096,6 +1466,7 @@ function PlayPageClient() {
 
   // 视频可播放时恢复播放进度更可靠
   const handlePlayerCanPlay = () => {
+    if (!ownsCurrentMedia()) return;
     markPlaybackVisible();
     const player = playerRef.current;
     if (!player) return;
@@ -1128,6 +1499,7 @@ function PlayPageClient() {
         if (duration && target >= duration - 2) {
           target = Math.max(0, duration - 5);
         }
+        seekTarget.current = { position: target, user: false };
         player.currentTime = target;
         if (target >= 5) {
           player.showResumeNotice(target);
@@ -1135,13 +1507,14 @@ function PlayPageClient() {
         console.log('成功恢复播放进度到:', resumeTimeRef.current);
       } catch (err) {
         console.warn('恢复播放进度失败:', err);
+        return;
       }
     }
     resumeTimeRef.current = null;
 
     setTimeout(() => {
       const current = playerRef.current;
-      if (!current) return;
+      if (!ownsCurrentMedia() || !current) return;
       if (Math.abs(current.volume - lastVolumeRef.current) > 0.01) {
         current.volume = lastVolumeRef.current;
       }
@@ -1153,10 +1526,11 @@ function PlayPageClient() {
     resetPendingPrivateAudioSwitch();
 
     // 隐藏换源加载状态
-    setIsVideoLoading(false);
+    if (!recoveryRef.current) setIsVideoLoading(false);
   };
 
   const handlePlayerVolumeChange = (volume: number) => {
+    if (!ownsCurrentMedia()) return;
     lastVolumeRef.current = volume;
     try {
       localStorage.setItem(PLAYER_VOLUME_KEY, String(volume));
@@ -1166,6 +1540,7 @@ function PlayPageClient() {
   };
 
   const handlePlayerRateChange = (rate: number) => {
+    if (!ownsCurrentMedia()) return;
     lastPlaybackRateRef.current = sanitizePlaybackRate(rate);
     try {
       localStorage.setItem(
@@ -1179,41 +1554,136 @@ function PlayPageClient() {
 
   const preloadedNextEpisodeUrlRef = useRef('');
 
+  const handleUserSeek = (position: number) => {
+    if (!ownsCurrentMedia() || !Number.isFinite(position)) return;
+    const duration = playerRef.current?.duration;
+    if (
+      !duration ||
+      !Number.isFinite(duration) ||
+      position < 0 ||
+      position > duration
+    )
+      return;
+    const pending = pendingSwitch.current;
+    if (pending) {
+      if (!compatibleDuration(pending.duration, duration, pending.position))
+        return;
+      pending.position = position;
+      pending.duration = duration;
+    }
+    const previous = seekTarget.current;
+    if (previous && !previous.user)
+      interruptedResume.current = { from: previous.position, to: position };
+    else if (interruptedResume.current) interruptedResume.current.to = position;
+    // The request owns the next seek, even at zero. No persistence until
+    // the current media actually reaches it.
+    checkpoint.current = { position, duration };
+    seekTarget.current = { position, user: true };
+    resumeTimeRef.current = null;
+    progressReadyRef.current = false;
+    if (recoveryRef.current)
+      recoveryRef.current.userSeek = { position, duration };
+  };
+
+  // Both timeupdate and a completed explicit seek can finish alignment.
+  // In particular, a paused seek may have no subsequent timeupdate.
+  const completeAlignment = (duration: number) => {
+    const pending = pendingSwitch.current;
+    if (pending) {
+      if (
+        !pending.started ||
+        pending.source !== currentSourceRef.current ||
+        pending.id !== currentIdRef.current ||
+        !compatibleDuration(pending.duration, duration, pending.position)
+      )
+        return false;
+      pendingSwitch.current = null;
+      void migrateSkipConfig(
+        pending.previousSource,
+        pending.previousId,
+        pending.source,
+        pending.id,
+      );
+    }
+    seekTarget.current = null;
+    progressReadyRef.current = true;
+    return true;
+  };
+
+  const handlePlayerSeeked = (time: number) => {
+    const player = playerRef.current;
+    if (
+      !ownsCurrentMedia() ||
+      !player ||
+      player.video?.seeking ||
+      !Number.isFinite(time) ||
+      Math.abs(time - (player.video?.currentTime ?? player.currentTime)) > 0.5
+    )
+      return;
+    // A delayed startup seek can move the actual video back even after
+    // playing. Correct that specific jump once, before accepting progress.
+    const interrupted = interruptedResume.current;
+    if (
+      interrupted &&
+      Math.abs(time - interrupted.from) <= 0.5 &&
+      Math.abs(time - interrupted.to) > 0.5
+    ) {
+      interruptedResume.current = null;
+      handleUserSeek(interrupted.to);
+      player.currentTime = interrupted.to;
+      return;
+    }
+    const target = seekTarget.current;
+    if (
+      target?.user &&
+      playingRef.current &&
+      !resumeTimeRef.current &&
+      player.duration > 0 &&
+      Math.abs(time - target.position) <= 0.5
+    ) {
+      if (!completeAlignment(player.duration)) return;
+      if (player.paused) void saveCurrentPlayProgress();
+    }
+    if (!progressReadyRef.current || time <= 0) return;
+    checkpoint.current = {
+      position: time,
+      duration: player.duration || checkpoint.current.duration,
+    };
+  };
+
   const handlePlayerTimeUpdate = (currentTime: number, duration: number) => {
+    if (!ownsCurrentMedia()) return;
     const player = playerRef.current;
     if (!player) return;
     const now = Date.now();
+    const interrupted = interruptedResume.current;
+    if (interrupted && !player.video?.seeking) {
+      const advance = currentTime - interrupted.to;
+      if (advance >= 0.75 && advance <= 3) interruptedResume.current = null;
+      else if (
+        Math.abs(advance) > 3 &&
+        Math.abs(currentTime - interrupted.from) <= 0.5
+      )
+        return; // timeupdate can precede the matching seeked
+    }
 
-    const pending = pendingSwitch.current;
     if (
       !progressReadyRef.current &&
+      playingRef.current &&
+      (seekTarget.current === null ||
+        Math.abs(currentTime - seekTarget.current.position) <= 3) &&
       !player.paused &&
       !player.video?.seeking &&
       !resumeTimeRef.current &&
       currentTime > 0 &&
       duration > 0
     ) {
-      if (pending) {
-        if (
-          !pending.started ||
-          pending.source !== currentSourceRef.current ||
-          pending.id !== currentIdRef.current ||
-          currentTime < Math.min(pending.position, duration - 5) - 2 ||
-          !compatibleDuration(pending.duration, duration, pending.position)
-        )
-          return;
-        pendingSwitch.current = null;
-        void migrateSkipConfig(
-          pending.previousSource,
-          pending.previousId,
-          pending.source,
-          pending.id,
-        );
-      }
-      progressReadyRef.current = true;
+      if (!completeAlignment(duration)) return;
       void saveCurrentPlayProgress();
     }
-    if (!progressReadyRef.current) return;
+    if (!progressReadyRef.current || player.video?.seeking) return;
+    if (currentTime > 0 && duration > 0)
+      checkpoint.current = { position: currentTime, duration };
     // 播放到片尾前 90 秒时，后台预热下一集 m3u8（建连 + 服务端去广告预热）
     if (duration > 0 && duration - currentTime <= 90) {
       const nextIndex = currentEpisodeIndexRef.current + 1;
@@ -1236,6 +1706,7 @@ function PlayPageClient() {
   };
 
   const handlePlayerError = ({ message }: { message: string }) => {
+    if (!ownsCurrentMedia()) return;
     console.error('播放器错误:', message);
     resetPendingPrivateAudioSwitch();
     // hls.js 的致命错误由 hls 事件处理器统一处理（含一次恢复重试），
@@ -1250,7 +1721,7 @@ function PlayPageClient() {
     autoSwitchToNextVerifiedSourceRef.current(reason);
   };
 
-  // hls.js 实例在换源时复用，所以事件处理器通过 ref 读取最新闭包
+  // 同一次媒体发布的 HLS 回调通过 ref 读取最新页面状态
   const handleHlsManifestParsed = (hls: Hls, data: any) => {
     const unsupportedCodec = findUnsupportedHlsVideoCodec(
       data?.levels || hls.levels,
@@ -1265,7 +1736,14 @@ function PlayPageClient() {
   };
 
   const handleHlsError = (hls: Hls, data: any) => {
+    if (!ownsCurrentMedia()) return;
     console.error('HLS Error:', data);
+    if (
+      data?.frag?.type === 'main' &&
+      /fragLoad/.test(String(data.details || ''))
+    ) {
+      recordPlaybackFragment(0, 0, 0, true);
+    }
     if (!data?.fatal) return;
 
     const {
@@ -1275,10 +1753,14 @@ function PlayPageClient() {
       slow,
     } = describeHlsError(String(data?.details || ''));
 
-    // 这里不能 destroy：实例由播放器持有，换源时还会复用，只停止加载即可
+    // 实例由播放器持有，这里只停止加载。
     switch (data.type) {
       case Hls.ErrorTypes.NETWORK_ERROR:
-        if (!failFast && hlsRecoveryRef.current.network < 1) {
+        if (
+          !recoveryRef.current &&
+          !failFast &&
+          hlsRecoveryRef.current.network < 1
+        ) {
           hlsRecoveryRef.current.network += 1;
           console.log('网络错误，尝试恢复...');
           hls.startLoad();
@@ -1299,7 +1781,7 @@ function PlayPageClient() {
         }
         break;
       case Hls.ErrorTypes.MEDIA_ERROR:
-        if (hlsRecoveryRef.current.media < 1) {
+        if (!recoveryRef.current && hlsRecoveryRef.current.media < 1) {
           hlsRecoveryRef.current.media += 1;
           console.log('媒体错误，尝试恢复...');
           hls.recoverMediaError();
@@ -1321,37 +1803,56 @@ function PlayPageClient() {
     audioTracksUpdated: handleHlsAudioTracksUpdated,
     audioTrackSwitched: handleHlsAudioTrackSwitched,
     error: handleHlsError,
+    recordFragment: recordPlaybackFragment,
   });
   hlsHandlersRef.current = {
     manifestParsed: handleHlsManifestParsed,
     audioTracksUpdated: handleHlsAudioTracksUpdated,
     audioTrackSwitched: handleHlsAudioTrackSwitched,
     error: handleHlsError,
+    recordFragment: recordPlaybackFragment,
   };
 
   const handleHlsInstance = (hls: Hls) => {
-    hls.on(Hls.Events.MANIFEST_PARSED, (_event: string, data: any) =>
-      hlsHandlersRef.current.manifestParsed(hls, data),
+    // Capture this publication before looking up the latest React handlers.
+    hls.on(
+      Hls.Events.MANIFEST_PARSED,
+      (_event: string, data: any) =>
+        ownsCurrentMedia() && hlsHandlersRef.current.manifestParsed(hls, data),
     );
     hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+      if (!ownsCurrentMedia()) return;
       addPlaybackBytes(data.payload.byteLength);
       // 记下本机实际下载速度，下次选源时参考
       const { loaded, loading } = data.frag.stats;
+      if (data.frag.type !== 'main' || data.frag.sn === 'initSegment') return;
+      hlsHandlersRef.current.recordFragment(
+        loaded,
+        loading.end - loading.start,
+        hls.levels[data.frag.level]?.bitrate || 0,
+      );
       recordSourceThroughput(
         currentSourceRef.current,
         loaded,
         loading.end - loading.start,
       );
     });
-    hls.on(Hls.Events.FRAG_BUFFERED, () => markPlaybackCanStart());
-    hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event: string, data: any) =>
-      hlsHandlersRef.current.audioTracksUpdated(hls, data),
+    hls.on(
+      Hls.Events.AUDIO_TRACKS_UPDATED,
+      (_event: string, data: any) =>
+        ownsCurrentMedia() &&
+        hlsHandlersRef.current.audioTracksUpdated(hls, data),
     );
-    hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event: string, data: any) =>
-      hlsHandlersRef.current.audioTrackSwitched(hls, data),
+    hls.on(
+      Hls.Events.AUDIO_TRACK_SWITCHED,
+      (_event: string, data: any) =>
+        ownsCurrentMedia() &&
+        hlsHandlersRef.current.audioTrackSwitched(hls, data),
     );
-    hls.on(Hls.Events.ERROR, (_event: string, data: any) =>
-      hlsHandlersRef.current.error(hls, data),
+    hls.on(
+      Hls.Events.ERROR,
+      (_event: string, data: any) =>
+        ownsCurrentMedia() && hlsHandlersRef.current.error(hls, data),
     );
   };
 
@@ -1670,6 +2171,12 @@ function PlayPageClient() {
               <div className='rounded-xl border border-red-500/30 bg-red-500/10 p-3.5'>
                 <p className='text-sm font-medium text-red-300'>{error}</p>
               </div>
+              {recoveryDiagnostic.phase === 'failed' && (
+                <div className='mt-2 text-xs text-[var(--ink-muted)]'>
+                  恢复耗时 {recoveryDiagnostic.elapsedMs} ms ·{' '}
+                  {recoveryDiagnostic.failure}
+                </div>
+              )}
               <p className='text-xs sm:text-sm text-[var(--ink-muted)]'>
                 请检查网络连接或尝试刷新页面
               </p>
@@ -1724,9 +2231,9 @@ function PlayPageClient() {
         onPick?.();
         handleEpisodeChange(index);
       }}
-      onSourceChange={(source, id, title) => {
+      onSourceChange={async (source, id, title) => {
         onPick?.();
-        return handleSourceChange(source, id, title);
+        await handleSourceChange(source, id, title);
       }}
       currentSource={currentSource}
       currentId={currentId}
@@ -1739,13 +2246,42 @@ function PlayPageClient() {
       sourceProbeProgress={sourceProbeProgress}
       onManualSpeedTest={handleManualSourceSpeedTest}
       moreSources={moreSources}
-      onSearchMoreSources={() => void searchMoreSources()}
+      onSearchMoreSources={() => void searchMoreSources(true)}
+      reliableBackups={countReliableBackups()}
+      sustainableSources={sourceCounts().sustainable}
     />
   );
 
+  const counts = sourceCounts();
   return (
     <PageLayout activePath='/play'>
       <div className='mx-auto flex w-full max-w-7xl flex-col gap-3.5 md:gap-5 px-4 sm:px-6 lg:px-8 pt-0 md:pt-4 pb-12'>
+        <details className='text-xs opacity-70'>
+          <summary>播放诊断</summary>
+          <div>
+            会话 {playbackIntent.generation} · {playbackIntent.kind} · 已搜索{' '}
+            {searchBudgetRef.current.searched} 站
+          </div>
+          <div>首播 {startupReasonRef.current}</div>
+          <div>
+            吞吐 {Math.round(playbackQuality.recentThroughputKBps || 0)} KiB/s ·
+            缓冲 {(playbackQuality.bufferSeconds || 0).toFixed(1)} s · 卡顿{' '}
+            {playbackQuality.stallCount || 0} 次 /
+            {(playbackQuality.stallDurationSeconds || 0).toFixed(1)} s
+          </div>
+          <div>
+            已发现 {availableSources.length} · 已验证 {counts.verified} · 独立{' '}
+            {counts.independent} · 流畅 {counts.sustainable} · 可靠备用{' '}
+            {countReliableBackups()}
+          </div>
+          {moreSources.reason && <div>补源 {moreSources.reason}</div>}
+          <div>
+            恢复 {recoveryDiagnostic.transactionId} · {recoveryDiagnostic.phase}{' '}
+            · {recoveryDiagnostic.elapsedMs} ms · 进度偏差{' '}
+            {recoveryDiagnostic.positionDelta.toFixed(2)} s
+            {recoveryDiagnostic.failure && <> · {recoveryDiagnostic.failure}</>}
+          </div>
+        </details>
         {/* 第一区域：播放器与选集/换源面板（切换宽屏时仅改外层布局 class，不重建播放器） */}
         <div
           className={`sticky top-[calc(3rem+env(safe-area-inset-top))] z-30 -mx-4 sm:-mx-6 pt-2 bg-[var(--bg-canvas)] md:static md:z-auto md:mx-0 md:pt-0 md:bg-transparent grid gap-4 transition-all duration-300 ease-in-out ${
@@ -1760,6 +2296,8 @@ function PlayPageClient() {
             >
               {videoUrl ? (
                 <DecoPlayer
+                  key={mediaCycle + (forceProxy ? '-proxy' : '-primary')}
+                  forceProxy={forceProxy}
                   ref={playerRef}
                   fill
                   videoFit={videoFit}
@@ -1775,6 +2313,14 @@ function PlayPageClient() {
                     `第 ${currentEpisodeIndex + 2} 集`
                   }
                   onNext={handleNextEpisode}
+                  onAutoNext={() =>
+                    ownsCurrentMedia() &&
+                    progressReadyRef.current &&
+                    handleEpisodeChange(
+                      currentEpisodeIndexRef.current + 1,
+                      'auto-next',
+                    )
+                  }
                   episodes={
                     totalEpisodes > 1
                       ? {
@@ -1838,14 +2384,21 @@ function PlayPageClient() {
                   onPause={handlePlayerPause}
                   onEnded={handlePlayerEnded}
                   onError={handlePlayerError}
+                  onUserSeek={handleUserSeek}
+                  onSeeked={handlePlayerSeeked}
                   onTimeUpdate={handlePlayerTimeUpdate}
                   onRateChange={handlePlayerRateChange}
                   onVolumeChange={handlePlayerVolumeChange}
                   onHlsInstance={handleHlsInstance}
-                  // 直连失败改走代理时重新计时，避免把直连耗掉的时间算进起播超时
-                  onDirectFallback={() =>
-                    armPlaybackStartupTimerRef.current?.()
-                  }
+                  // 代理回退沿用起播截止时间
+                  onDirectFallback={() => {
+                    if (!ownsCurrentMedia() || forceProxy) return;
+                    const origin = getPlaybackPosition();
+                    resetProgress(origin.position, origin.duration);
+                    proxyCycleRef.current = mediaCycle;
+                    setProxyCycle(mediaCycle);
+                    armPlaybackStartupTimerRef.current?.();
+                  }}
                 />
               ) : (
                 <div className='bg-black w-full h-full rounded-none md:rounded-2xl' />

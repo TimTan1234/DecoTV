@@ -141,7 +141,12 @@ interface EpisodeSelectorProps {
   moreSources?: {
     state: 'idle' | 'searching' | 'done' | 'error';
     added: number;
+    searched?: number;
+    budget?: number;
+    round?: number;
   };
+  reliableBackups?: number;
+  sustainableSources?: number;
   onSearchMoreSources?: () => void;
   /** 初始显示的标签页，未指定时多集默认选集、单集默认换源 */
   initialTab?: 'episodes' | 'sources';
@@ -172,6 +177,8 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     total: 0,
   },
   onManualSpeedTest,
+  reliableBackups,
+  sustainableSources = 0,
   moreSources = { state: 'idle', added: 0 },
   onSearchMoreSources,
   initialTab,
@@ -439,7 +446,11 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   }, [sourceItems, sourceSortMode]);
 
   const moreSourcesLabel = (() => {
-    if (moreSources.state === 'searching') return '正在搜索更多源…';
+    if (moreSources.state === 'searching') {
+      return moreSources.searched && moreSources.budget
+        ? `补源中 ${moreSources.searched}/${moreSources.budget}…`
+        : '正在搜索更多源…';
+    }
     if (moreSources.state === 'error') return '搜索失败，点击重试';
     if (moreSources.state === 'done') {
       return moreSources.added > 0
@@ -741,7 +752,9 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                           源检测
                         </div>
                         <div className='truncate tabular-nums text-[11px] text-[var(--ink-muted)]'>
-                          第 {value} 集 · {availableSources.length} 个源
+                          第 {value} 集 · 已发现 {availableSources.length} ·
+                          已验证 {rankedLatencyItems.length} · 流畅{' '}
+                          {sustainableSources} · 可靠备用 {reliableBackups ?? 0}
                         </div>
                       </div>
                     </div>

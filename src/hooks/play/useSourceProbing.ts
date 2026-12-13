@@ -1,4 +1,5 @@
 'use client';
+/* eslint-disable react-hooks/exhaustive-deps */
 
 import {
   type Dispatch,
@@ -18,21 +19,30 @@ import {
   isSamePlayerMedia,
   resolveDirectManifestUrl,
 } from '@/lib/player/direct-manifest';
-import { compatibleDuration, matchEpisode } from '@/lib/player/episode-match';
-import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import {
-  buildBetterSourceHintText,
-  hasPreferredResolutionSource,
-  pickNewMoreSources,
-  pickTopSources,
-  shouldRemindBetterSource,
-} from '@/lib/player/more-sources';
+  compatibleDuration,
+  mapResumePosition,
+  matchEpisode,
+} from '@/lib/player/episode-match';
+import { isLikelyHlsUrl } from '@/lib/player/hls-url';
+import { pickNewMoreSources, pickTopSources } from '@/lib/player/more-sources';
+import {
+  PLAYBACK_SEARCH_DEFAULTS,
+  type PlaybackIntentKind,
+  PlaybackProbeQueue,
+  type PlaybackSearchBudget,
+  playbackSessionKey,
+  type RecoveryTransaction,
+  shouldPauseSourceSearch,
+  type SourceSwitchResult,
+  untilAborted,
+  type VerifiedSwitchTarget,
+} from '@/lib/player/playback-session';
 import { selectImmediatePlaybackUrl } from '@/lib/player/playback-source';
 import {
   adjustedBufferLength,
   createPlaybackEfficiencyDetector,
   createStallDetector,
-  isSustainableBackup,
 } from '@/lib/player/playback-stall';
 import { preconnectManifest } from '@/lib/player/preconnect';
 import {
@@ -53,6 +63,7 @@ import {
   hasMeasuredMediaThroughput,
   isPlayableFallbackResult,
   isRetryableProbeResult,
+  isSustainableQuality,
   isVerifiedPlaybackResult,
   playbackPriority,
   rankBackupSources,
@@ -112,24 +123,26 @@ export interface BetterSourceHint {
 export interface MoreSourcesState {
   state: 'idle' | 'searching' | 'done' | 'error';
   added: number;
+  searched?: number;
+  budget?: number;
+  round?: number;
+  reason?: string;
 }
 
-const SOURCE_PROBE_AUTO_CONCURRENCY = 3;
+const SOURCE_PROBE_AUTO_CONCURRENCY = 2;
 const SOURCE_PROBE_MANUAL_CONCURRENCY = 2;
 const SOURCE_PROBE_TIMEOUT_MS = 5000;
 const SOURCE_PROBE_MANUAL_TIMEOUT_MS = 10000;
 // 首播优选：单个源的网络测速预算，以及首轮筛选最多等待多久。
 // 首轮结束时还没测完的源不取消，留在后台测完，结果用于后续换源。
 const INITIAL_PREFER_PROBE_TIMEOUT_MS = 6000;
-const INITIAL_PREFER_MAX_WAIT_MS = 6000;
+const INITIAL_PREFER_MAX_WAIT_MS = PLAYBACK_SEARCH_DEFAULTS.preferredStartupMs;
 const INITIAL_PREFER_ACCEPTABLE_STARTUP_MS = 4000;
 // 首个达标结果出来后，再等同一批并发候选这么久，按速度比较
 const INITIAL_PREFER_COMPARE_MS = 1500;
 // 服务端排队上限之外，再留一点地址解析的余量
 const PROBE_CLIENT_GRACE_MS = PROBE_QUEUE_WAIT_MS + 1000;
-const PLAYBACK_STARTUP_FAILOVER_MS = 12000;
-// 首片仍在下载时最多再等这么多轮（每轮 PLAYBACK_STARTUP_FAILOVER_MS）
-const PLAYBACK_STARTUP_SLOW_EXTENSIONS = 3;
+const PLAYBACK_STARTUP_FAILOVER_MS = PLAYBACK_SEARCH_DEFAULTS.startupBudgetMs;
 const PLAYBACK_VISUAL_WATCHDOG_PROGRESS_SECONDS = 5;
 const PLAYBACK_VISUAL_WATCHDOG_INTERVAL_MS = 1500;
 
@@ -249,8 +262,29 @@ function unwrapDirectUrlFromM3u8Proxy(url: string): string | null {
   }
 }
 
+export interface InitialPlaybackPreference {
+  reference?: SearchResult;
+  episodeIndex: number;
+  episodeTitle?: string;
+  position: number;
+  expectedDuration?: number;
+}
+
 interface UseSourceProbingOptions {
   loading: boolean;
+  intent?: {
+    generation: number;
+    kind: PlaybackIntentKind;
+    preference?: InitialPlaybackPreference;
+  };
+  intentRef?: MutableRefObject<{
+    generation: number;
+    kind: PlaybackIntentKind;
+  }>;
+  getPlaybackPosition?: () => { position: number; duration: number };
+  resetProgress?: (position: number, duration: number) => void;
+  optimizationEnabled?: boolean;
+  searchBudgetRef?: MutableRefObject<PlaybackSearchBudget>;
   detail: SearchResult | null;
   currentSource: string;
   currentId: string;
@@ -277,11 +311,21 @@ interface UseSourceProbingOptions {
     newSource: string,
     newId: string,
     newTitle: string,
-  ) => Promise<void>;
+    target?: SearchResult,
+    signal?: AbortSignal,
+    position?: number,
+    episodeIndex?: number,
+  ) => Promise<SourceSwitchResult>;
 }
 
 export function useSourceProbing({
   loading,
+  intent,
+  intentRef,
+  getPlaybackPosition,
+  resetProgress,
+  optimizationEnabled = true,
+  searchBudgetRef,
   detail,
   currentSource,
   currentId,
@@ -307,6 +351,39 @@ export function useSourceProbing({
   onSwitchSource,
 }: UseSourceProbingOptions) {
   const activity = usePlaybackActivity(playerRef, currentSource, videoUrl);
+  const [playbackQuality, setPlaybackQuality] = useState<
+    Partial<VideoSourceTestResult>
+  >({});
+  const fragments = useRef<
+    Array<{
+      bytes: number;
+      ms: number;
+      bitrate: number;
+      failed: boolean;
+      at: number;
+    }>
+  >([]);
+  const recordPlaybackFragment = (
+    bytes: number,
+    ms: number,
+    bitrate: number,
+    failed = false,
+  ) => {
+    if (!failed && (!(bytes > 0) || !(ms > 0))) return;
+    fragments.current.push({
+      bytes,
+      ms,
+      bitrate,
+      failed,
+      at: performance.now(),
+    });
+    if (fragments.current.length > 24) fragments.current.shift();
+  };
+  useEffect(() => {
+    fragments.current = [];
+    setPlaybackQuality({});
+  }, [videoUrl, currentSource, currentId]);
+
   // 当前页面累计收到的分片字节，起播超时据此区分「慢」和「断」
   const loadedBytesRef = useRef(0);
   const activityAddBytes = activity.addBytes;
@@ -325,12 +402,34 @@ export function useSourceProbing({
   const moreSourcesStateRef = useRef<'idle' | 'searching' | 'done' | 'error'>(
     'idle',
   );
-  const moreSourcesAutoTriedRef = useRef(false);
+  const moreSourcesControllerRef = useRef<AbortController | null>(null);
+  const moreSourcesGenerationRef = useRef(0);
+  const moreSourcesOffsetRef = useRef(0);
+  const searchedSiteCount = () =>
+    searchBudgetRef?.current.searched ?? moreSourcesOffsetRef.current;
+  const searchListeners = useRef(new Set<() => void>());
+  const sessionScope = intent?.generation ?? currentEpisodeIndex;
+  const moreSourcesExhaustedRef = useRef(false);
+  useEffect(() => {
+    moreSourcesGenerationRef.current += 1;
+    moreSourcesControllerRef.current?.abort();
+    probeQueueRef.current?.cancelAll();
+    moreSourcesStateRef.current = 'idle';
+    moreSourcesOffsetRef.current = searchBudgetRef?.current.offset || 0;
+    moreSourcesExhaustedRef.current = false;
+    setMoreSources({
+      state: 'idle',
+      added: 0,
+      searched: searchedSiteCount(),
+      budget: PLAYBACK_SEARCH_DEFAULTS.maxSites,
+      round: 0,
+    });
+    return () => moreSourcesControllerRef.current?.abort();
+  }, [sessionScope, searchTitle]);
 
   // 「发现更好的源」提示：每集每次进入页面最多一次
   const [betterSourceHint, setBetterSourceHint] =
     useState<BetterSourceHint | null>(null);
-  const betterSourceHintEpisodesRef = useRef<Set<number>>(new Set());
   const availableSourcesRef = useRef<SearchResult[]>([]);
 
   // 当前集各播放源的统一测速结果，由首播优选、后台测速和手动测速共同维护。
@@ -350,8 +449,13 @@ export function useSourceProbing({
       done: 0,
       total: 0,
     });
+  const probeQueueRef = useRef<PlaybackProbeQueue<SearchResult> | null>(null);
+  if (!probeQueueRef.current) {
+    probeQueueRef.current = new PlaybackProbeQueue<SearchResult>(
+      PLAYBACK_SEARCH_DEFAULTS.backgroundProbeConcurrency,
+    );
+  }
   const sourceProbeScopeRef = useRef('');
-  const sourceProbeControllerRef = useRef<AbortController | null>(null);
   // 首播优选留在后台的测速；换集或离开页面时取消
   const preferProbeControllerRef = useRef<AbortController | null>(null);
   const inflightProbesRef = useRef<Map<string, Promise<VideoSourceTestResult>>>(
@@ -380,15 +484,113 @@ export function useSourceProbing({
   >(() => false);
   const playbackUrlCacheRef = useRef<Map<string, string>>(new Map());
   const videoUrlResolveSeqRef = useRef(0);
+  const recoveryRef = useRef<RecoveryTransaction | null>(null);
+  const recoveryGenerationRef = useRef(0);
+  const terminalRecoveryGeneration = useRef(-1);
+  const transactionSequence = useRef(0);
+  const recoveryAttemptController = useRef<AbortController | null>(null);
+  const recoveryMediaRef = useRef<
+    { target?: VerifiedSwitchTarget; url: string; playing: boolean } | undefined
+  >(undefined);
+  const markRecoveryPlaying = () => {
+    const media = recoveryMediaRef.current;
+    if (
+      ownsPublishedMedia() &&
+      media &&
+      media.target === recoveryRef.current?.activeTarget &&
+      media.url === videoUrl
+    ) {
+      media.playing = true;
+    }
+  };
+  // A URL can repeat across generations (1 → 2 → 1). Bind callbacks to
+  // the actual publication, including retries within a single intent.
+  const publication = useRef(0);
+  const [mediaCycle, setMediaCycle] = useState(0);
+  const publishedMedia = useRef<
+    | {
+        generation: number;
+        source: string;
+        id: string;
+        index: number;
+        url: string;
+      }
+    | undefined
+  >(undefined);
+  const ownsPublishedMedia = () => {
+    if (!intentRef) return true;
+    const media = publishedMedia.current;
+    return (
+      !!media &&
+      media.generation === intentRef.current.generation &&
+      media.source === currentSourceRef.current &&
+      media.id === currentIdRef.current &&
+      media.index === currentEpisodeIndexRef.current &&
+      media.url === videoUrl
+    );
+  };
+  const publishPrivateAudio = useCallback(
+    (url: string) => {
+      const media = publishedMedia.current;
+      if (
+        media &&
+        isPrivateLibrarySource(media.source) &&
+        media.generation === intentRef?.current.generation &&
+        url !== media.url
+      ) {
+        publishedMedia.current = { ...media, url };
+        setMediaCycle(++publication.current);
+      }
+      setVideoUrl(url);
+    },
+    [intentRef, setVideoUrl],
+  );
+  const recoveryTargetFailure = useRef<(() => void) | null>(null);
+  const switchTargetRef = useRef<VerifiedSwitchTarget | null>(null);
+  const latestSwitch = useRef(onSwitchSource);
+  const episodePreferenceKeyRef = useRef<number | undefined>(undefined);
+  const [recoveryDiagnostic, setRecoveryDiagnostic] = useState({
+    transactionId: 0,
+    phase: 'idle',
+    elapsedMs: 0,
+    positionDelta: 0,
+    failure: '',
+  });
+  latestSwitch.current = onSwitchSource;
+  const closeRecovery = (transaction: RecoveryTransaction) => {
+    if (recoveryRef.current !== transaction) return;
+    recoveryRef.current = null;
+    switchTargetRef.current = null;
+    recoveryTargetFailure.current = null;
+    transaction.controller.abort();
+  };
 
   useEffect(() => {
-    sourceVideoInfoMapRef.current = sourceVideoInfoMap;
-  }, [sourceVideoInfoMap]);
+    recoveryGenerationRef.current += 1;
+    sourceProbeRunIdRef.current += 1;
+    setSourceTestingKeys(new Set());
+    sourceVideoInfoMapRef.current = new Map();
+    setSourceVideoInfoMap(new Map());
+    videoUrlResolveSeqRef.current += 1;
+    playbackFailureKeysRef.current.clear();
+    preferProbeControllerRef.current?.abort();
+    return () => {
+      recoveryGenerationRef.current += 1;
+      if (recoveryRef.current) closeRecovery(recoveryRef.current);
+    };
+  }, [sessionScope, searchTitle]);
 
-  useEffect(() => () => preferProbeControllerRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      publishedMedia.current = undefined;
+      preferProbeControllerRef.current?.abort();
+    },
+    [],
+  );
 
   useEffect(() => {
     availableSourcesRef.current = availableSources;
+    searchListeners.current.forEach((listener) => listener());
   }, [availableSources]);
 
   const resolvePlaybackSource = useCallback(
@@ -583,34 +785,26 @@ export function useSourceProbing({
       const sourceKey = getSourceProbeKey(source);
       const episodeUrl = options.episodeUrl ?? getSourceEpisodeUrl(source);
       if (episodeUrl) saveSourceProbeResult(source, episodeUrl, result);
-      setSourceVideoInfoMap((prev) => {
-        const next = new Map(prev);
-        // 缓存占位只是实测前的参考，实测结果一律覆盖它
-        const cachedPlaceholder = next.get(sourceKey)?.fromCache;
-        const previous = cachedPlaceholder ? undefined : next.get(sourceKey);
-        if (
-          !options.force &&
-          previous &&
-          isVerifiedPlaybackResult(previous) &&
-          result.hasError
-        ) {
-          sourceVideoInfoMapRef.current = next;
-          return next;
-        }
-        if (
-          !options.force &&
-          previous &&
-          hasMeasuredMediaThroughput(previous) &&
-          !hasMeasuredMediaThroughput(result) &&
-          result.status === 'partial'
-        ) {
-          sourceVideoInfoMapRef.current = next;
-          return next;
-        }
-        next.set(sourceKey, result);
-        sourceVideoInfoMapRef.current = next;
-        return next;
-      });
+      const next = new Map(sourceVideoInfoMapRef.current);
+      const previous = next.get(sourceKey);
+      const evidence = previous?.fromCache ? undefined : previous;
+      let selected = result;
+      if (evidence?.evidenceSource === 'browser' && !result.hasError) {
+        if (evidence.mediaFingerprint || !result.mediaFingerprint) return;
+        selected = { ...evidence, mediaFingerprint: result.mediaFingerprint };
+      } else if (
+        !options.force &&
+        evidence &&
+        ((isVerifiedPlaybackResult(evidence) && result.hasError) ||
+          (hasMeasuredMediaThroughput(evidence) &&
+            !hasMeasuredMediaThroughput(result) &&
+            result.status === 'partial'))
+      ) {
+        return;
+      }
+      next.set(sourceKey, selected);
+      sourceVideoInfoMapRef.current = next;
+      setSourceVideoInfoMap(next);
     },
     [getSourceEpisodeUrl],
   );
@@ -631,6 +825,14 @@ export function useSourceProbing({
       } = {},
     ): Promise<VideoSourceTestResult> => {
       const sourceKey = getSourceProbeKey(source);
+      const probeEpisodeIndex = currentEpisodeIndexRef.current;
+      const generation = recoveryGenerationRef.current;
+      const pageGeneration = intentRef?.current.generation;
+      const isCurrent = () =>
+        generation === recoveryGenerationRef.current &&
+        pageGeneration === intentRef?.current.generation &&
+        currentEpisodeIndexRef.current === probeEpisodeIndex;
+      const inflightKey = `${generation}|${probeEpisodeIndex}|${sourceKey}`;
       const {
         force = false,
         timeoutMs = SOURCE_PROBE_TIMEOUT_MS,
@@ -648,7 +850,7 @@ export function useSourceProbing({
       ) {
         return cached;
       }
-      const inflight = inflightProbesRef.current.get(sourceKey);
+      const inflight = inflightProbesRef.current.get(inflightKey);
       if (!force && inflight) return inflight;
 
       const run = async (): Promise<VideoSourceTestResult> => {
@@ -677,7 +879,8 @@ export function useSourceProbing({
         try {
           if (!episodeUrl) {
             const result = buildSourceProbeFailure('没有可用播放地址', 'empty');
-            mergeSourceProbeResult(source, result, { force, episodeUrl });
+            if (isCurrent())
+              mergeSourceProbeResult(source, result, { force, episodeUrl });
             return result;
           }
 
@@ -703,6 +906,11 @@ export function useSourceProbing({
           if (probeController.signal.aborted) {
             throw new DOMException('Aborted', 'AbortError');
           }
+
+          // A probe from a previous episode may finish after a fast seek. It
+          // can still resolve its own promise, but it must never mutate the
+          // new episode's evidence table or become a switch target.
+          if (!isCurrent()) throw new DOMException('Aborted', 'AbortError');
 
           const playbackUrl =
             serverProbe.playbackUrl || serverProbe.resolvedUrl || '';
@@ -734,7 +942,9 @@ export function useSourceProbing({
                       mediaType,
                     },
                   );
-            mergeSourceProbeResult(source, result, { force, episodeUrl });
+            if (isCurrent()) {
+              mergeSourceProbeResult(source, result, { force, episodeUrl });
+            }
             return result;
           }
 
@@ -742,6 +952,9 @@ export function useSourceProbing({
             source.resolution_level || source.resolution || source.quality_tag,
           );
           const measured = await browserProbe;
+          if (!isCurrent() || probeController.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
           const speedKBps = measured?.speedKBps ?? serverProbe.speedKBps;
           const throughput = applyThroughputHistory(
             {
@@ -766,8 +979,12 @@ export function useSourceProbing({
             resolvedUrl: playbackUrl,
             mediaType,
             failureKind: inferFailureKind(serverProbe),
+            evidenceAt: Date.now(),
+            verifiedPosition: options.position ?? 0,
           };
-          mergeSourceProbeResult(source, result, { force, episodeUrl });
+          if (isCurrent()) {
+            mergeSourceProbeResult(source, result, { force, episodeUrl });
+          }
           return result;
         } catch (error) {
           if (isAbortError(error) || signal?.aborted) {
@@ -776,7 +993,9 @@ export function useSourceProbing({
               '预检超时，播放时继续验证',
               'timeout',
             );
-            mergeSourceProbeResult(source, result, { force, episodeUrl });
+            if (isCurrent()) {
+              mergeSourceProbeResult(source, result, { force, episodeUrl });
+            }
             return result;
           }
 
@@ -784,12 +1003,14 @@ export function useSourceProbing({
             error instanceof Error ? error.message : '检测失败',
             'unknown',
           );
-          mergeSourceProbeResult(source, result, { force, episodeUrl });
+          if (isCurrent()) {
+            mergeSourceProbeResult(source, result, { force, episodeUrl });
+          }
           return result;
         } finally {
           clearTimeout(probeTimer);
           signal?.removeEventListener('abort', abortFromParent);
-          if (track) {
+          if (track && isCurrent()) {
             setSourceTestingKeys((prev) => {
               const next = new Set(prev);
               next.delete(sourceKey);
@@ -801,16 +1022,21 @@ export function useSourceProbing({
 
       // 同一个源只跑一个测速，非强制的请求直接复用进行中的结果
       const promise = run();
-      inflightProbesRef.current.set(sourceKey, promise);
+      inflightProbesRef.current.set(inflightKey, promise);
       const release = () => {
-        if (inflightProbesRef.current.get(sourceKey) === promise) {
-          inflightProbesRef.current.delete(sourceKey);
+        if (inflightProbesRef.current.get(inflightKey) === promise) {
+          inflightProbesRef.current.delete(inflightKey);
         }
       };
       promise.then(release, release);
       return promise;
     },
-    [getSourceEpisodeUrl, mergeSourceProbeResult, probePlaybackSourceOnServer],
+    [
+      currentEpisodeIndexRef,
+      getSourceEpisodeUrl,
+      mergeSourceProbeResult,
+      probePlaybackSourceOnServer,
+    ],
   );
 
   const runSourceProbeQueue = useCallback(
@@ -823,75 +1049,56 @@ export function useSourceProbing({
         timeoutMs?: number;
       },
     ) => {
-      sourceProbeControllerRef.current?.abort();
-
-      if (sources.length === 0) {
-        setSourceProbeProgress({
-          running: false,
-          mode: 'idle',
-          done: 0,
-          total: 0,
-        });
-        return;
-      }
-
-      const runId = ++sourceProbeRunIdRef.current;
-      const controller = new AbortController();
-      sourceProbeControllerRef.current = controller;
+      if (sources.length === 0) return;
+      const queue = probeQueueRef.current;
+      if (!queue) return;
+      if (options.mode === 'manual') queue.cancelAll();
+      const generation = queue.getGeneration();
       const total = sources.length;
+      const runId = ++sourceProbeRunIdRef.current;
       let done = 0;
-      let nextIndex = 0;
-      const concurrency = Math.max(
-        1,
-        Math.min(options.concurrency || 2, sources.length),
-      );
-
+      queue.setWorker(async (source, signal) => {
+        try {
+          await probePlaybackSource(source, {
+            force: options.force,
+            sample: options.mode === 'manual',
+            browser: options.mode === 'manual',
+            timeoutMs: options.timeoutMs,
+            signal,
+          });
+        } catch (error) {
+          if (!isAbortError(error) && !signal.aborted) {
+            // eslint-disable-next-line no-console
+            console.warn('Source probe failed:', error);
+          }
+        } finally {
+          done += 1;
+          if (sourceProbeRunIdRef.current === runId) {
+            setSourceProbeProgress({
+              running: true,
+              mode: options.mode,
+              done,
+              total,
+            });
+          }
+        }
+      });
       setSourceProbeProgress({
         running: true,
         mode: options.mode,
         done: 0,
         total,
       });
-
-      const updateProgress = () => {
-        if (sourceProbeRunIdRef.current !== runId) return;
-        setSourceProbeProgress({
-          running: done < total && !controller.signal.aborted,
-          mode: options.mode,
-          done,
-          total,
-        });
-      };
-
-      const worker = async () => {
-        while (!controller.signal.aborted) {
-          const sourceIndex = nextIndex++;
-          if (sourceIndex >= sources.length) return;
-
-          const source = sources[sourceIndex];
-          try {
-            await probePlaybackSource(source, {
-              force: options.force,
-              sample: options.mode === 'manual',
-              browser: options.mode === 'manual',
-              timeoutMs: options.timeoutMs,
-              signal: controller.signal,
-            });
-          } catch (error) {
-            if (!isAbortError(error) && !controller.signal.aborted) {
-              // eslint-disable-next-line no-console
-              console.warn('Source probe failed:', error);
-            }
-          } finally {
-            done += 1;
-            updateProgress();
-          }
-        }
-      };
-
-      await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-      if (sourceProbeRunIdRef.current === runId) {
+      queue.enqueue(
+        sources.map((source) => ({
+          key: `${currentEpisodeIndexRef.current}|${getSourceProbeKey(source)}`,
+          value: source,
+          priority: options.mode === 'manual' ? 10 : 0,
+        })),
+        generation,
+      );
+      await queue.waitForIdle();
+      if (sourceProbeRunIdRef.current === runId && !queue.aborted) {
         setSourceProbeProgress({
           running: false,
           mode: options.mode,
@@ -900,7 +1107,7 @@ export function useSourceProbing({
         });
       }
     },
-    [probePlaybackSource],
+    [currentEpisodeIndexRef, probePlaybackSource],
   );
 
   const handleManualSourceSpeedTest = useCallback(async () => {
@@ -912,63 +1119,350 @@ export function useSourceProbing({
     });
   }, [availableSources, runSourceProbeQueue]);
 
-  // 搜索更多源：只搜候选源，匹配的新源追加到换源列表（不改后台配置、不换当前源）
-  const searchMoreSources = useCallback(async () => {
+  const assessLine = (
+    source: SearchResult,
+    result: VideoSourceTestResult | undefined,
+    backup = true,
+    position = playerRef.current?.video?.currentTime || 0,
+    reference = detailRef.current,
+    index = currentEpisodeIndexRef.current,
+    duration = playerRef.current?.duration,
+    emergency = false,
+  ) => {
+    const key = getSourceProbeKey(source);
+    const active = getSourceProbeKey({
+      source: currentSourceRef.current,
+      id: currentIdRef.current,
+    });
     if (
-      moreSourcesStateRef.current === 'searching' ||
-      moreSourcesStateRef.current === 'done'
-    ) {
-      return;
-    }
-    const query = (searchTitle || videoTitleRef.current).trim();
-    if (!query) return;
-
-    const updateMoreSources = (
-      state: 'idle' | 'searching' | 'done' | 'error',
-      added = 0,
-    ) => {
-      moreSourcesStateRef.current = state;
-      setMoreSources({ state, added });
+      !result ||
+      result.fromCache ||
+      result.hasError ||
+      isSourceCoolingDown(source.source) ||
+      matchEpisode(source, index, reference) < 0 ||
+      playbackFailureKeysRef.current.has(
+        `${key}-${matchEpisode(source, index, reference)}`,
+      ) ||
+      !compatibleDuration(duration, result.durationSeconds, position) ||
+      Date.now() - (result.evidenceAt || result.testedAt || 0) > 120000 ||
+      !(emergency
+        ? isVerifiedPlaybackResult(result)
+        : isSustainableQuality(
+            result,
+            playerRef.current?.video?.playbackRate || 1,
+          ))
+    )
+      return false;
+    return (
+      !backup ||
+      (key !== active &&
+        Boolean(result.mediaFingerprint) &&
+        result.mediaFingerprint !==
+          sourceVideoInfoMapRef.current.get(active)?.mediaFingerprint &&
+        Math.abs((result.verifiedPosition ?? 0) - position) <= 15)
+    );
+  };
+  const reliableBackupKeys = () => {
+    const fingerprints = new Set<string>();
+    return new Set(
+      availableSourcesRef.current.flatMap((source) => {
+        const key = getSourceProbeKey(source);
+        const result = sourceVideoInfoMapRef.current.get(key);
+        const fingerprint = result?.mediaFingerprint;
+        if (
+          !assessLine(source, result) ||
+          !fingerprint ||
+          fingerprints.has(fingerprint)
+        )
+          return [];
+        fingerprints.add(fingerprint);
+        return [key];
+      }),
+    );
+  };
+  const countReliableBackups = () => reliableBackupKeys().size;
+  const sourceCounts = () => {
+    const verified = availableSourcesRef.current.filter((source) =>
+      isVerifiedPlaybackResult(
+        sourceVideoInfoMapRef.current.get(getSourceProbeKey(source)),
+      ),
+    );
+    const fingerprints = new Set(
+      verified
+        .map(
+          (source) =>
+            sourceVideoInfoMapRef.current.get(getSourceProbeKey(source))
+              ?.mediaFingerprint,
+        )
+        .filter(Boolean),
+    );
+    return {
+      verified: verified.length,
+      independent: fingerprints.size,
+      sustainable: verified.filter((source) =>
+        assessLine(
+          source,
+          sourceVideoInfoMapRef.current.get(getSourceProbeKey(source)),
+          false,
+        ),
+      ).length,
     };
-    updateMoreSources('searching');
+  };
+  const sustainableCurrent = () => {
+    const source = detailRef.current;
+    return (
+      !!source &&
+      assessLine(
+        source,
+        sourceVideoInfoMapRef.current.get(getSourceProbeKey(source)),
+        false,
+      )
+    );
+  };
 
-    try {
-      const response = await fetch(
-        `/api/search?q=${encodeURIComponent(query)}&expand=1`,
-      );
-      if (!response.ok) {
-        throw new Error('搜索失败');
+  // 单一按需补源调度器：每完成一批才决定是否继续，暂停不消费 offset。
+  const searchMoreSources = useCallback(
+    async (
+      manual = false,
+      maxBatches = Number.POSITIVE_INFINITY,
+      owner?: AbortSignal,
+    ) => {
+      if (
+        moreSourcesStateRef.current === 'searching' ||
+        moreSourcesExhaustedRef.current ||
+        searchedSiteCount() >= PLAYBACK_SEARCH_DEFAULTS.maxSites
+      ) {
+        return;
       }
-      const data = await response.json();
-      const newSources = pickNewMoreSources(
-        data.results || [],
-        availableSourcesRef.current,
-        {
-          title: videoTitleRef.current,
-          year: videoYearRef.current,
-          searchType,
-        },
-      );
-      if (newSources.length > 0) {
-        availableSourcesRef.current = [
-          ...availableSourcesRef.current,
-          ...newSources,
-        ];
-        setAvailableSources(availableSourcesRef.current);
+      if (
+        shouldPauseSourceSearch({
+          manual,
+          sustainableCurrent: sustainableCurrent(),
+          reliableBackups: countReliableBackups(),
+        })
+      ) {
+        setMoreSources((previous) => ({
+          ...previous,
+          state: 'idle',
+          reason: '当前线路流畅且已有可靠备用',
+          searched: searchedSiteCount(),
+          budget: PLAYBACK_SEARCH_DEFAULTS.maxSites,
+        }));
+        moreSourcesStateRef.current = 'idle';
+        return;
       }
-      updateMoreSources('done', newSources.length);
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error('搜索更多源失败:', err);
-      updateMoreSources('error');
-    }
-  }, [
-    searchTitle,
-    searchType,
-    setAvailableSources,
-    videoTitleRef,
-    videoYearRef,
-  ]);
+      const query = (searchTitle || videoTitleRef?.current || '').trim();
+      if (!query) return;
+
+      const updateMoreSources = (
+        state: 'idle' | 'searching' | 'done' | 'error',
+        added = 0,
+      ) => {
+        moreSourcesStateRef.current = state;
+        setMoreSources((previous) => ({
+          ...previous,
+          state,
+          reason:
+            state === 'searching'
+              ? manual
+                ? '手动搜索或当前集恢复'
+                : '当前线路或备用证据不足'
+              : state === 'done'
+                ? '站点预算或候选列表已耗尽'
+                : state === 'error'
+                  ? '搜索请求失败'
+                  : undefined,
+          added,
+          searched: searchedSiteCount(),
+          budget: PLAYBACK_SEARCH_DEFAULTS.maxSites,
+        }));
+      };
+      updateMoreSources('searching');
+
+      const controller = new AbortController();
+      const abortSearch = () => controller.abort();
+      if (owner?.aborted) abortSearch();
+      else owner?.addEventListener('abort', abortSearch, { once: true });
+      moreSourcesControllerRef.current = controller;
+      const generation = moreSourcesGenerationRef.current;
+      let added = 0;
+      let offset = Math.max(
+        moreSourcesOffsetRef.current,
+        searchBudgetRef?.current.offset || 0,
+      );
+      let searched = offset;
+      let batches = 0;
+      let pausedForQuality = false;
+      try {
+        while (
+          offset + (searchBudgetRef?.current.firstRound || 0) <
+            PLAYBACK_SEARCH_DEFAULTS.maxSites &&
+          !controller.signal.aborted &&
+          generation === moreSourcesGenerationRef.current
+        ) {
+          if (
+            shouldPauseSourceSearch({
+              manual,
+              sustainableCurrent: sustainableCurrent(),
+              reliableBackups: countReliableBackups(),
+            })
+          ) {
+            pausedForQuality = true;
+            break;
+          }
+          const response = await untilAborted(
+            fetch(
+              searchBudgetRef?.current.url(query, offset) ??
+                `/api/search/ws?q=${encodeURIComponent(query)}&expand=1&playback=1&offset=${offset}`,
+              { signal: controller.signal },
+            ),
+            controller.signal,
+          );
+          if (
+            controller.signal.aborted ||
+            generation !== moreSourcesGenerationRef.current
+          )
+            return;
+          if (!response?.ok || !response.body) throw new Error('搜索失败');
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let total = 0;
+          while (true) {
+            const chunk = await untilAborted(reader.read(), controller.signal);
+            if (
+              controller.signal.aborted ||
+              generation !== moreSourcesGenerationRef.current
+            )
+              return;
+            if (!chunk || chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            const events = buffer.split('\n\n');
+            buffer = events.pop() || '';
+            for (const event of events) {
+              const line = event
+                .split('\n')
+                .find((part) => part.startsWith('data: '));
+              if (!line) continue;
+              const data = JSON.parse(line.slice(6));
+              if (data.type === 'start') {
+                total = Math.max(
+                  0,
+                  Math.min(
+                    data.totalSources || 0,
+                    PLAYBACK_SEARCH_DEFAULTS.batchSites,
+                  ),
+                );
+                moreSourcesOffsetRef.current = offset + total;
+                searchBudgetRef?.current.record(offset, total, data.sites);
+              }
+              if (data.type !== 'source_result' || controller.signal.aborted)
+                continue;
+              const newSources = pickNewMoreSources(
+                data.results || [],
+                availableSourcesRef.current,
+                {
+                  title: videoTitleRef.current,
+                  year: videoYearRef.current,
+                  searchType,
+                },
+              );
+              if (newSources.length) {
+                added += newSources.length;
+                availableSourcesRef.current = [
+                  ...availableSourcesRef.current,
+                  ...newSources,
+                ];
+                setAvailableSources((previous) => {
+                  const keys = new Set(previous.map(getSourceProbeKey));
+                  return previous.concat(
+                    newSources.filter(
+                      (source) => !keys.has(getSourceProbeKey(source)),
+                    ),
+                  );
+                });
+                searchListeners.current.forEach((listener) => listener());
+              }
+            }
+          }
+          const batchSites = Math.max(
+            0,
+            Math.min(total, PLAYBACK_SEARCH_DEFAULTS.batchSites),
+          );
+          searched = Math.min(
+            PLAYBACK_SEARCH_DEFAULTS.maxSites,
+            searched + batchSites,
+          );
+          moreSourcesOffsetRef.current = offset + batchSites;
+          offset += batchSites;
+          setMoreSources((previous) => ({
+            ...previous,
+            state: 'searching',
+            added,
+            searched: searchedSiteCount(),
+            budget: PLAYBACK_SEARCH_DEFAULTS.maxSites,
+            round: Math.ceil(searched / PLAYBACK_SEARCH_DEFAULTS.batchSites),
+          }));
+          if (
+            total < PLAYBACK_SEARCH_DEFAULTS.batchSites ||
+            searchedSiteCount() >= PLAYBACK_SEARCH_DEFAULTS.maxSites
+          ) {
+            moreSourcesExhaustedRef.current = true;
+            break;
+          }
+          batches += 1;
+          if (batches >= maxBatches) break;
+        }
+        if (
+          !controller.signal.aborted &&
+          generation === moreSourcesGenerationRef.current
+        ) {
+          updateMoreSources(
+            moreSourcesExhaustedRef.current ? 'done' : 'idle',
+            added,
+          );
+          if (pausedForQuality) {
+            setMoreSources((previous) => ({
+              ...previous,
+              reason: '当前线路流畅且已有可靠备用',
+            }));
+          }
+        }
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          generation !== moreSourcesGenerationRef.current
+        )
+          return;
+        // eslint-disable-next-line no-console
+        console.error('搜索更多源失败:', err);
+        updateMoreSources('error');
+      } finally {
+        owner?.removeEventListener('abort', abortSearch);
+        if (moreSourcesControllerRef.current === controller) {
+          moreSourcesControllerRef.current = null;
+          if (
+            generation === moreSourcesGenerationRef.current &&
+            controller.signal.aborted
+          ) {
+            updateMoreSources('idle', added);
+          }
+          searchListeners.current.forEach((listener) => listener());
+        }
+      }
+    },
+    [
+      searchTitle,
+      searchBudgetRef,
+      searchType,
+      setAvailableSources,
+      videoTitleRef,
+      videoYearRef,
+      currentIdRef,
+      currentSourceRef,
+      playerRef,
+    ],
+  );
 
   // 把当前这集的新鲜测速缓存作为占位放进测速结果（不覆盖已有结果），实测后会被覆盖
   const seedCachedProbeResults = useCallback(
@@ -1002,6 +1496,7 @@ export function useSourceProbing({
     reference?: SearchResult,
     episodeTitle?: string,
     expectedDuration?: number,
+    readNewCandidates?: () => SearchResult[],
   ): Promise<SearchResult> => {
     sourceProbeScopeRef.current = getSourceProbeScopeKey(
       allSources,
@@ -1021,7 +1516,8 @@ export function useSourceProbing({
     // 首轮快速筛选：首个可播结果到达后再给并发候选 INITIAL_PREFER_COMPARE_MS 比较时间，
     // 最多等 INITIAL_PREFER_MAX_WAIT_MS。到点后不再派发新的源，
     // 已在测的慢源不取消，留在后台测完，结果写入测速表供换源使用。
-    const concurrency = Math.min(3, sources.length);
+    const concurrency = Math.min(3, readNewCandidates ? 3 : sources.length);
+    const generation = recoveryGenerationRef.current;
     preferProbeControllerRef.current?.abort();
     const controller = new AbortController();
     preferProbeControllerRef.current = controller;
@@ -1041,6 +1537,7 @@ export function useSourceProbing({
     });
     let comparisonTimer: ReturnType<typeof setTimeout> | undefined;
     const deadlineTimer = setTimeout(endRound, INITIAL_PREFER_MAX_WAIT_MS);
+    controller.signal.addEventListener('abort', endRound, { once: true });
 
     const incompatible = new Set<SearchResult>();
     const probeSource = async (source: SearchResult) => {
@@ -1076,10 +1573,20 @@ export function useSourceProbing({
       return { source, testResult };
     };
 
+    const appendCandidates = () => {
+      const known = new Set(sources.map(getSourceProbeKey));
+      for (const source of readNewCandidates?.() || []) {
+        const key = getSourceProbeKey(source);
+        if (known.has(key)) continue;
+        sources.push(source);
+        known.add(key);
+      }
+    };
     const runProbeWorker = async () => {
       while (!hasAcceptableResult && !roundOver && !controller.signal.aborted) {
+        appendCandidates();
+        if (nextSourceIndex >= sources.length) return;
         const sourceIndex = nextSourceIndex++;
-        if (sourceIndex >= sources.length) return;
 
         try {
           const result = await probeSource(sources[sourceIndex]);
@@ -1105,13 +1612,36 @@ export function useSourceProbing({
       }
     };
 
-    await Promise.race([
-      Promise.all(Array.from({ length: concurrency }, () => runProbeWorker())),
-      roundEnded,
-    ]);
+    let activeWorkers = 0;
+    const fillProbeSlots = () => {
+      if (roundOver || hasAcceptableResult || controller.signal.aborted) return;
+      appendCandidates();
+      const slots = Math.min(
+        concurrency - activeWorkers,
+        sources.length - nextSourceIndex,
+      );
+      for (let i = 0; i < slots; i += 1) {
+        activeWorkers += 1;
+        void runProbeWorker().finally(() => {
+          activeWorkers -= 1;
+          if (activeWorkers === 0) endRound();
+        });
+      }
+      if (activeWorkers === 0) endRound();
+    };
+    searchListeners.current.add(fillProbeSlots);
+    fillProbeSlots();
+    await roundEnded;
+    searchListeners.current.delete(fillProbeSlots);
     roundOver = true;
     clearTimeout(deadlineTimer);
     clearTimeout(comparisonTimer);
+    if (
+      controller.signal.aborted ||
+      generation !== recoveryGenerationRef.current
+    ) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
 
     // 优先使用取得媒体分片或明确进入可播状态的数据；没有强证据时，
     // 再使用清单/地址层面可达的候选，避免首片段慢导致盲退默认源。
@@ -1151,6 +1681,7 @@ export function useSourceProbing({
     )[0];
   };
 
+  const probeEvidenceGeneration = useRef(-1);
   const availableSourceSignature = useMemo(
     () => availableSources.map(getSourceProbeKey).join('|'),
     [availableSources],
@@ -1164,13 +1695,13 @@ export function useSourceProbing({
       currentEpisodeIndex,
     );
     const previousScope = sourceProbeScopeRef.current;
+    const isAppendOnly =
+      previousScope !== '' && scopeKey.startsWith(`${previousScope}|`);
     if (previousScope !== scopeKey) {
       sourceProbeScopeRef.current = scopeKey;
       // 只是在同一集后面追加了源（搜索更多源）时保留已有测速结果，只测新源
-      const isAppendOnly =
-        previousScope !== '' && scopeKey.startsWith(`${previousScope}|`);
-      if (!isAppendOnly) {
-        sourceProbeControllerRef.current?.abort();
+      if (probeEvidenceGeneration.current !== recoveryGenerationRef.current) {
+        probeEvidenceGeneration.current = recoveryGenerationRef.current;
         preferProbeControllerRef.current?.abort();
         sourceVideoInfoMapRef.current = new Map();
         setSourceVideoInfoMap(new Map());
@@ -1185,16 +1716,18 @@ export function useSourceProbing({
     }
 
     seedCachedProbeResults(availableSources);
-    void runSourceProbeQueue(availableSources, {
+    const sourcesToProbe = isAppendOnly
+      ? availableSources.filter(
+          (source) =>
+            !sourceVideoInfoMapRef.current.has(getSourceProbeKey(source)),
+        )
+      : availableSources;
+    void runSourceProbeQueue(sourcesToProbe, {
       mode: 'auto',
       force: false,
       concurrency: SOURCE_PROBE_AUTO_CONCURRENCY,
       timeoutMs: SOURCE_PROBE_TIMEOUT_MS,
     });
-
-    return () => {
-      sourceProbeControllerRef.current?.abort();
-    };
   }, [
     availableSourceSignature,
     availableSources,
@@ -1204,73 +1737,33 @@ export function useSourceProbing({
     seedCachedProbeResults,
   ]);
 
-  // 当前集所有源测完后（首轮、手动测速、搜索更多源后都会走到这里）：
-  // 1. 没有「1080p 且够快」的源时，自动搜索一次更多源；
-  // 2. 排名第一的源档位严格优于当前源时，提醒一次（不自动切换）。
+  // The append-only path above intentionally leaves existing probes running;
+  // this is the only lifetime cleanup for the queue.
+  useEffect(
+    () => () => {
+      probeQueueRef.current?.cancelAll();
+      preferProbeControllerRef.current?.abort();
+      moreSourcesControllerRef.current?.abort();
+    },
+    [],
+  );
+
+  // 只由质量状态驱动补源；不再等待整批测速完成，也不再设置一次性自动尝试锁。
   useEffect(() => {
-    const progress = sourceProbeProgress;
-    if (
-      loading ||
-      progress.running ||
-      progress.mode === 'idle' ||
-      progress.total === 0 ||
-      progress.done < progress.total ||
-      progress.total !== availableSources.length
-    ) {
-      return;
-    }
-
-    const topSource = rankByHistoryAndQuality(
-      pickTopSources(
-        availableSources,
-        sourceVideoInfoMap,
-        availableSources.length,
-      ),
-      sourceVideoInfoMap,
-    )[0];
-    const topResult = topSource
-      ? sourceVideoInfoMap.get(getSourceProbeKey(topSource))
-      : undefined;
-    const isCurrentTop =
-      topSource?.source === currentSource && topSource?.id === currentId;
-    if (
-      topSource &&
-      topResult &&
-      !isCurrentTop &&
-      shouldRemindBetterSource({
-        current: sourceVideoInfoMap.get(
-          getSourceProbeKey({ source: currentSource, id: currentId }),
-        ),
-        top: topResult,
-        alreadyHandled:
-          betterSourceHintEpisodesRef.current.has(currentEpisodeIndex),
-      })
-    ) {
-      betterSourceHintEpisodesRef.current.add(currentEpisodeIndex);
-      setBetterSourceHint({
-        source: topSource.source,
-        id: topSource.id,
-        title: topSource.title,
-        text: buildBetterSourceHintText(topSource, topResult),
-      });
-    }
-
-    if (
-      moreSourcesAutoTriedRef.current ||
-      hasPreferredResolutionSource(availableSources, sourceVideoInfoMap)
-    ) {
-      return;
-    }
-    moreSourcesAutoTriedRef.current = true;
-    void searchMoreSources();
+    if (loading || availableSources.length === 0) return;
+    const shouldSearch = !shouldPauseSourceSearch({
+      manual: false,
+      sustainableCurrent: sustainableCurrent(),
+      reliableBackups: countReliableBackups(),
+    });
+    if (shouldSearch && !recoveryRef.current) void searchMoreSources();
   }, [
     availableSources,
-    currentEpisodeIndex,
     currentId,
     currentSource,
     loading,
+    playerRef,
     searchMoreSources,
-    sourceProbeProgress,
     sourceVideoInfoMap,
   ]);
 
@@ -1292,47 +1785,184 @@ export function useSourceProbing({
   }, [currentEpisodeIndex, currentSource, currentId]);
 
   // 更新视频地址
-  const updateVideoUrl = async (
-    detailData: SearchResult | null,
-    episodeIndex: number,
-  ) => {
-    if (
-      !detailData ||
-      !detailData.episodes ||
-      episodeIndex >= detailData.episodes.length
-    ) {
-      setVideoUrl('');
-      return;
-    }
-    const rawUrl = detailData?.episodes[episodeIndex] || '';
-    if (!rawUrl) {
-      setVideoUrl('');
-      return;
-    }
-
-    const resolveSeq = ++videoUrlResolveSeqRef.current;
-    const newUrl = await resolvePlaybackUrl(rawUrl, detailData.source);
-    if (resolveSeq !== videoUrlResolveSeqRef.current) {
-      return;
-    }
-
-    if (newUrl !== videoUrl) {
-      setVideoUrl(newUrl);
-    }
-    // 换到的源和当前源是同一个媒体时，播放器不会重新加载，也就不会再触发
-    // canplay / playing，「切换播放源...」遮罩只能在这里收起。
-    if (isSamePlayerMedia(newUrl, videoUrl)) {
-      setIsVideoLoading(false);
-    }
-  };
-
-  // 当集数索引变化时自动更新视频地址
+  // The selected intent owns both preference and URL publication.
   useEffect(() => {
-    void updateVideoUrl(detail, currentEpisodeIndex);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail, currentEpisodeIndex]);
+    if (loading || !detail) return;
+    const generation = recoveryGenerationRef.current;
+    const pageGeneration = intentRef?.current.generation;
+    const sequence = ++videoUrlResolveSeqRef.current;
+    const controller = new AbortController();
+    const transaction = recoveryRef.current;
+    const signal =
+      recoveryAttemptController.current?.signal || controller.signal;
+    const target = transaction?.activeTarget;
+    const current = () =>
+      sequence === videoUrlResolveSeqRef.current &&
+      generation === recoveryGenerationRef.current &&
+      pageGeneration === intentRef?.current.generation &&
+      (!transaction ||
+        (recoveryRef.current === transaction &&
+          target === transaction.activeTarget &&
+          !transaction.controller.signal.aborted &&
+          !signal.aborted &&
+          performance.now() < transaction.deadline));
+    const commit = async () => {
+      const initialPreference = intent?.preference;
+      const selectionIndex =
+        initialPreference?.episodeIndex ?? currentEpisodeIndex;
+      const reference = initialPreference?.reference ?? detail;
+      const savedTitle = initialPreference?.episodeTitle;
+      const shouldPrefer =
+        optimizationEnabled &&
+        !transaction &&
+        !isPrivateLibrarySource(detail.source) &&
+        episodePreferenceKeyRef.current !== generation &&
+        (intent
+          ? !!initialPreference ||
+            intent.kind === 'episode-change' ||
+            intent.kind === 'auto-next'
+          : episodePreferenceKeyRef.current !== undefined);
+      episodePreferenceKeyRef.current = generation;
+      const candidatesForEpisode = () =>
+        [
+          detail,
+          ...availableSourcesRef.current.filter(
+            (source) => getSourceProbeKey(source) !== getSourceProbeKey(detail),
+          ),
+        ].filter(
+          (source) =>
+            matchEpisode(source, selectionIndex, reference, savedTitle) >= 0,
+        );
+      let candidates = candidatesForEpisode();
+      if (!candidates.length && !transaction) {
+        setIsVideoLoading(true);
+        const timer = setTimeout(
+          () => controller.abort(),
+          PLAYBACK_SEARCH_DEFAULTS.emergencySearchBudgetMs,
+        );
+        const search = moreSourcesControllerRef.current
+          ? undefined
+          : searchMoreSources(true, Infinity, controller.signal);
+        try {
+          while (
+            current() &&
+            !controller.signal.aborted &&
+            !candidates.length
+          ) {
+            let notify: () => void = () => undefined;
+            const update = new Promise<void>((resolve) => {
+              notify = resolve;
+            });
+            searchListeners.current.add(notify);
+            try {
+              await untilAborted(
+                search ? Promise.race([update, search]) : update,
+                controller.signal,
+              );
+              candidates = candidatesForEpisode();
+              if (!moreSourcesControllerRef.current) break;
+            } finally {
+              searchListeners.current.delete(notify);
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (!current()) return;
+      if (!candidates.length) {
+        if (transaction) recoveryTargetFailure.current?.();
+        else {
+          setVideoUrl('');
+          setIsVideoLoading(false);
+          setError('搜索结束，当前剧集没有可用播放地址');
+        }
+        return;
+      }
+      let best = candidates.includes(detail) ? detail : candidates[0];
+      if (shouldPrefer && candidates.length > 1) {
+        setIsVideoLoading(true);
+        best = await preferBestSource(
+          candidates,
+          initialPreference
+            ? candidates
+            : [
+                best,
+                ...rankByHistoryAndQuality(
+                  candidates.filter((candidate) => candidate !== best),
+                  sourceVideoInfoMapRef.current,
+                ).slice(0, 2),
+              ],
+          selectionIndex,
+          initialPreference?.position ?? 0,
+          best,
+          reference,
+          savedTitle,
+          initialPreference?.expectedDuration,
+          () =>
+            candidatesForEpisode().filter(
+              (candidate) =>
+                !candidates.some(
+                  (previous) =>
+                    getSourceProbeKey(previous) ===
+                    getSourceProbeKey(candidate),
+                ),
+            ),
+        ).catch(() => best);
+      }
+      if (!current()) return;
+      if (best !== detail) {
+        const result = await latestSwitch.current(
+          best.source,
+          best.id,
+          best.title,
+          best,
+          undefined,
+          initialPreference?.position ?? 0,
+          matchEpisode(best, selectionIndex, reference, savedTitle),
+        );
+        if (!current() || result === 'success') return;
+      }
+      const raw = detail.episodes?.[currentEpisodeIndex]?.trim();
+      const url = raw
+        ? await resolvePlaybackUrl(raw, detail.source, signal)
+        : '';
+      if (!current()) return;
+      if (!url) throw new Error('播放地址为空');
+      if (transaction && isSamePlayerMedia(url, videoUrl)) {
+        recoveryTargetFailure.current?.();
+        return;
+      }
+      setMediaCycle(++publication.current);
+      publishedMedia.current = {
+        generation: pageGeneration ?? generation,
+        source: detail.source,
+        id: detail.id,
+        index: currentEpisodeIndex,
+        url,
+      };
+      if (transaction)
+        recoveryMediaRef.current = { target, url, playing: false };
+      setVideoUrl((previous) => (previous === url ? previous : url));
+      if (isSamePlayerMedia(url, videoUrl) && !transaction)
+        setIsVideoLoading(false);
+    };
+    void commit().catch(() => {
+      if (!current()) return;
+      if (transaction) recoveryTargetFailure.current?.();
+      else {
+        setIsVideoLoading(false);
+        setError('无法加载当前剧集播放地址');
+      }
+    });
+    return () => {
+      controller.abort();
+      videoUrlResolveSeqRef.current += 1;
+    };
+  }, [detail, currentEpisodeIndex, loading, sessionScope, searchTitle]);
 
   const retryCurrentSourceDirectly = (reason: string) => {
+    if (recoveryRef.current || !ownsPublishedMedia()) return false;
     const activeSource = currentSourceRef.current;
     const activeId = currentIdRef.current;
     const episodeIndex = currentEpisodeIndexRef.current;
@@ -1360,11 +1990,17 @@ export function useSourceProbing({
       );
     }
 
-    resumeTimeRef.current =
-      playerRef.current?.currentTime || resumeTimeRef.current;
+    const origin = getPlaybackPosition?.();
+    if (origin && resetProgress)
+      resetProgress(origin.position, origin.duration);
+    else resumeTimeRef.current ??= playerRef.current?.currentTime ?? 0;
+    setMediaCycle(++publication.current);
     setVideoLoadingStage('sourceChanging');
     setIsVideoLoading(true);
     showToast(`${reason}，正在尝试直连播放`, 'info');
+    if (publishedMedia.current) {
+      publishedMedia.current = { ...publishedMedia.current, url: directUrl };
+    }
     setVideoUrl(directUrl);
     return true;
   };
@@ -1386,7 +2022,7 @@ export function useSourceProbing({
 
   const markPlaybackVisible = () => {
     markPlaybackCanStart();
-    setIsVideoLoading(false);
+    if (!recoveryRef.current) setIsVideoLoading(false);
     const video = playerRef.current?.video as HTMLVideoElement | undefined;
     if (video && video.videoWidth > 0 && video.videoHeight > 0) {
       clearPlaybackVisualWatchdog();
@@ -1401,7 +2037,8 @@ export function useSourceProbing({
 
     playbackVisualWatchdogTimerRef.current = setInterval(() => {
       const video = playerRef.current?.video as HTMLVideoElement | undefined;
-      if (!video || video.paused || video.ended) return;
+      if (!ownsPublishedMedia() || !video || video.paused || video.ended)
+        return;
 
       if (video.videoWidth > 0 && video.videoHeight > 0) {
         clearPlaybackVisualWatchdog();
@@ -1462,12 +2099,6 @@ export function useSourceProbing({
     playerRef,
   ]);
 
-  const retryCurrentSourceDirectlyRef = useRef(retryCurrentSourceDirectly);
-  retryCurrentSourceDirectlyRef.current = retryCurrentSourceDirectly;
-  // 回调可能随页面重渲染改变，检测窗口不应因此被重置。
-  const shortStallCallbacksRef = useRef({ onSwitchSource, showToast });
-  shortStallCallbacksRef.current = { onSwitchSource, showToast };
-
   useEffect(() => {
     if (playbackStartupTimerRef.current) {
       clearTimeout(playbackStartupTimerRef.current);
@@ -1485,51 +2116,46 @@ export function useSourceProbing({
       return;
     }
 
-    let slowExtensions = 0;
-    const loadedMark = () => {
-      const video = playerRef.current?.video;
-      const buffered = video?.buffered;
-      const bufferedEnd =
-        buffered && buffered.length ? buffered.end(buffered.length - 1) : 0;
-      return loadedBytesRef.current + bufferedEnd;
-    };
-    const arm = (resetExtensions = true) => {
+    const startupAt = performance.now();
+    const startupDeadline = startupAt + PLAYBACK_STARTUP_FAILOVER_MS;
+    const considerAt =
+      startupAt + PLAYBACK_SEARCH_DEFAULTS.failoverConsiderAfterMs;
+    const initialBytes = loadedBytesRef.current;
+    let considered = false;
+    const arm = () => {
       if (playbackStartupTimerRef.current) {
         clearTimeout(playbackStartupTimerRef.current);
       }
-      if (resetExtensions) slowExtensions = 0;
-      const markAtArm = loadedMark();
-      playbackStartupTimerRef.current = setTimeout(() => {
-        if (playbackCanPlayRef.current) return;
-        const player = playerRef.current;
-        // 解析清单即可得到时长，只有取得媒体数据才算起播成功。
-        if (!player?.video || player.video.readyState >= 2) return;
-
-        // 还在收数据只是慢：保留播放器继续缓冲，不急着换源。
-        if (
-          loadedMark() > markAtArm &&
-          slowExtensions < PLAYBACK_STARTUP_SLOW_EXTENSIONS
-        ) {
-          slowExtensions++;
-          if (slowExtensions === 1) {
-            shortStallCallbacksRef.current.showToast(
-              '网络较慢，首片仍在加载，继续缓冲中',
-              'info',
-            );
+      if (recoveryRef.current) return;
+      playbackStartupTimerRef.current = setTimeout(
+        () => {
+          if (
+            !ownsPublishedMedia() ||
+            playbackCanPlayRef.current ||
+            (playerRef.current?.video?.readyState ?? 0) >= 2
+          )
+            return;
+          const elapsed = Math.round(performance.now() - startupAt);
+          const receivedMedia = loadedBytesRef.current > initialBytes;
+          if (!considered && performance.now() < startupDeadline) {
+            considered = true;
+            if (receivedMedia || countReliableBackups() === 0) {
+              arm();
+              return;
+            }
           }
-          arm(false);
-          return;
-        }
-
-        const reason =
-          loadedMark() > markAtArm
-            ? '网络过慢，首片长时间未加载完成'
+          const reason = receivedMedia
+            ? `网络过慢，起播预算已用尽（${elapsed}ms）`
             : '首片加载超时，未收到媒体数据';
-        if (retryCurrentSourceDirectlyRef.current(reason)) return;
-        autoSwitchToNextVerifiedSourceRef.current(reason, 'timeout', true);
-      }, PLAYBACK_STARTUP_FAILOVER_MS);
+          autoSwitchToNextVerifiedSourceRef.current(reason, 'timeout', true);
+        },
+        Math.max(
+          0,
+          (considered ? startupDeadline : considerAt) - performance.now(),
+        ),
+      );
     };
-    armPlaybackStartupTimerRef.current = () => arm();
+    armPlaybackStartupTimerRef.current = arm;
     arm();
 
     const isStalled = createStallDetector();
@@ -1555,8 +2181,124 @@ export function useSourceProbing({
     }
     let nextCheck = 0;
     const checks = new AbortController();
+    const playbackSamples: Array<{
+      at: number;
+      position: number;
+      rate: number;
+      buffer: number;
+    }> = [];
     const stallTimer = setInterval(() => {
+      if (!ownsPublishedMedia()) return;
       const video = document.hidden ? undefined : playerRef.current?.video;
+      const at = performance.now();
+      if (
+        !video ||
+        video.paused ||
+        video.seeking ||
+        video.ended ||
+        !video.videoWidth
+      ) {
+        playbackSamples.length = 0;
+      } else {
+        let buffer = 0;
+        for (let i = 0; i < video.buffered.length; i += 1) {
+          if (
+            video.buffered.start(i) <= video.currentTime &&
+            video.buffered.end(i) >= video.currentTime
+          ) {
+            buffer = video.buffered.end(i) - video.currentTime;
+            break;
+          }
+        }
+        const previous = playbackSamples.at(-1);
+        if (
+          previous &&
+          (at - previous.at > 3000 ||
+            previous.rate !== video.playbackRate ||
+            video.currentTime < previous.position ||
+            video.currentTime - previous.position > 5 * video.playbackRate)
+        ) {
+          playbackSamples.length = 0;
+        }
+        playbackSamples.push({
+          at,
+          position: video.currentTime,
+          rate: video.playbackRate,
+          buffer,
+        });
+        if (playbackSamples.length > 31) playbackSamples.shift();
+        const first = playbackSamples[0];
+        const elapsed = (at - first.at) / 1000;
+        fragments.current = fragments.current.filter(
+          (fragment) => at - fragment.at <= 30000,
+        );
+        const successful = fragments.current.filter(
+          (fragment) => !fragment.failed,
+        );
+        if (elapsed >= 5) {
+          const speeds = successful
+            .map(({ bytes, ms }) => (bytes * 1000) / ms / 1024)
+            .sort((a, b) => a - b);
+          const bytes = successful.reduce((sum, item) => sum + item.bytes, 0);
+          const ms = successful.reduce((sum, item) => sum + item.ms, 0);
+          let stallCount = 0;
+          let stallDurationSeconds = 0;
+          let stalled = false;
+          for (let i = 1; i < playbackSamples.length; i += 1) {
+            const prior = playbackSamples[i - 1];
+            const sample = playbackSamples[i];
+            const stopped = sample.position - prior.position < 0.05;
+            if (stopped && !stalled) stallCount += 1;
+            if (stopped) stallDurationSeconds += (sample.at - prior.at) / 1000;
+            stalled = stopped;
+          }
+          const quality = {
+            recentThroughputKBps: ms ? (bytes * 1000) / ms / 1024 : undefined,
+            lowPercentileThroughputKBps:
+              speeds[Math.floor(speeds.length * 0.2)],
+            fragmentFailureRate: fragments.current.length
+              ? 1 - successful.length / fragments.current.length
+              : undefined,
+            bandwidthBps: successful.at(-1)?.bitrate || undefined,
+            bufferSeconds: buffer,
+            bufferGrowthSecondsPerSecond: (buffer - first.buffer) / elapsed,
+            playbackProgressRate:
+              (video.currentTime - first.position) /
+              (elapsed * video.playbackRate),
+            playbackRate: video.playbackRate,
+            stallCount,
+            stallDurationSeconds,
+            evidenceAt: Date.now(),
+            verifiedPosition: video.currentTime,
+            evidenceSource: 'browser' as const,
+          };
+          setPlaybackQuality(quality);
+          const key = getSourceProbeKey({
+            source: currentSource,
+            id: currentId,
+          });
+          const existing = sourceVideoInfoMapRef.current.get(key);
+          if (!existing?.hasError) {
+            const next = new Map(sourceVideoInfoMapRef.current);
+            next.set(key, {
+              quality: `${video.videoHeight}p`,
+              loadSpeed: '--',
+              pingTime: 0,
+              ...existing,
+              ...quality,
+              speedKBps: quality.recentThroughputKBps || existing?.speedKBps,
+              durationSeconds: video.duration,
+              observedHeight: video.videoHeight,
+              playable: true,
+              status: 'ok',
+              fromCache: false,
+              bandwidthBps: quality.bandwidthBps || existing?.bandwidthBps,
+            });
+            sourceVideoInfoMapRef.current = next;
+            setSourceVideoInfoMap(next);
+          }
+        }
+      }
       if (
         shortStallProbeRunning &&
         (!video || video.paused || video.ended || video.seeking)
@@ -1619,7 +2361,8 @@ export function useSourceProbing({
                 .then((result) => {
                   if (
                     !checks.signal.aborted &&
-                    isVerifiedPlaybackResult(result)
+                    ownsPublishedMedia() &&
+                    assessLine(source, result, true, video.currentTime)
                   )
                     verifiedBackup = getSourceProbeKey(source);
                 })
@@ -1640,6 +2383,7 @@ export function useSourceProbing({
           recordPlaybackOutcome(currentSource, false);
         }
         if (
+          !recoveryRef.current &&
           !shortStallProbeRunning &&
           !playbackFailureKeysRef.current.has(activeKey) &&
           Date.now() - lastShortStallSwitchRef.current >= 90000
@@ -1713,40 +2457,40 @@ export function useSourceProbing({
                   Date.now() - lastShortStallSwitchRef.current < 90000
                 )
                   return;
-                const currentFingerprint = sourceVideoInfoMapRef.current.get(
-                  getSourceProbeKey({ source: currentSource, id: currentId }),
-                )?.mediaFingerprint;
                 const best = results
-                  .filter(
-                    ({ result }) =>
-                      !(
-                        currentFingerprint &&
-                        result.mediaFingerprint === currentFingerprint
-                      ) &&
-                      isSustainableBackup(result, currentVideo.playbackRate) &&
-                      compatibleDuration(
-                        currentVideo.duration,
-                        result.durationSeconds,
-                        currentVideo.currentTime,
-                      ),
+                  .filter(({ source, result }) =>
+                    assessLine(source, result, true, currentVideo.currentTime),
                   )
                   .sort((a, b) =>
                     comparePlaybackMetrics(a.result, b.result),
                   )[0];
                 if (!best) return;
-                playbackFailureKeysRef.current.add(activeKey);
+                switchTargetRef.current = {
+                  sessionKey: playbackSessionKey({
+                    title: videoTitleRef?.current || '',
+                    year: videoYearRef?.current || '',
+                    episode: currentEpisodeIndex,
+                  }),
+                  generation: recoveryGenerationRef.current,
+                  episodeIndex: currentEpisodeIndex,
+                  source: best.source.source,
+                  id: best.source.id,
+                  mediaFingerprint: best.result.mediaFingerprint,
+                  position,
+                  verifiedAt: Date.now(),
+                  evidence: best.result.speedKBps ? 'throughput' : 'media',
+                  durationSeconds: best.result.durationSeconds,
+                };
                 lastShortStallSwitchRef.current = Date.now();
                 resumeTimeRef.current = currentVideo.currentTime;
                 setVideoLoadingStage('sourceChanging');
                 setIsVideoLoading(true);
-                shortStallCallbacksRef.current.showToast(
-                  `当前源反复卡顿，已切换到 ${best.source.source_name}`,
-                  'info',
-                );
-                void shortStallCallbacksRef.current.onSwitchSource(
-                  best.source.source,
-                  best.source.id,
-                  best.source.title,
+                // 所有短卡恢复都进入同一个位置验证/切换事务，避免验证目标
+                // 与最终调用 onSwitchSource 不一致。
+                void autoSwitchToNextVerifiedSourceRef.current(
+                  '当前源反复卡顿',
+                  'fragment',
+                  true,
                 );
               })
               .catch(() => undefined)
@@ -1809,6 +2553,7 @@ export function useSourceProbing({
     setVideoLoadingStage,
     getBackups,
     probePlaybackSource,
+    mediaCycle,
     videoUrl,
   ]);
 
@@ -1816,13 +2561,28 @@ export function useSourceProbing({
     autoSwitchToNextVerifiedSourceRef.current = (
       reason: string,
       failureKind: VideoSourceFailureKind = 'fragment',
-      stalled = false,
+      _stalled = false,
     ) => {
       const activeSource = currentSourceRef.current;
       const activeId = currentIdRef.current;
       const episodeIndex = currentEpisodeIndexRef.current;
       if (!activeSource || !activeId || isPrivateLibrarySource(activeSource)) {
         return false;
+      }
+      if (terminalRecoveryGeneration.current === recoveryGenerationRef.current)
+        return true;
+      if (!ownsPublishedMedia()) return true;
+      const existing = recoveryRef.current;
+      if (existing) {
+        if (
+          existing.activeTarget?.source === activeSource &&
+          existing.activeTarget.id === activeId &&
+          recoveryMediaRef.current?.target === existing.activeTarget &&
+          recoveryMediaRef.current.url === videoUrl
+        ) {
+          recoveryTargetFailure.current?.();
+        }
+        return true;
       }
 
       const currentFailureKey = `${activeSource}-${activeId}-${episodeIndex}`;
@@ -1854,36 +2614,395 @@ export function useSourceProbing({
         );
       }
 
-      const nextSource = getBackups()[0];
-      if (!nextSource) {
-        setIsVideoLoading(false);
-        if (stalled) {
-          // 保留播放器继续缓冲，也允许后续致命错误重新选择备用源。
-          playbackFailureKeysRef.current.delete(currentFailureKey);
-          showToast(`${reason}，暂无可用备用源，继续缓冲`, 'info');
-          return false;
-        }
-        setError(reason || '当前播放源不可用，暂无已验证可播放的备用源');
-        return false;
-      }
-
-      const currentPlayTime = playerRef.current?.currentTime || 0;
-      if (currentPlayTime > 1) {
-        resumeTimeRef.current = currentPlayTime;
-      }
+      const { position, duration: originalDuration } =
+        getPlaybackPosition?.() ?? {
+          position:
+            resumeTimeRef.current ?? playerRef.current?.currentTime ?? 0,
+          duration: playerRef.current?.duration,
+        };
+      resumeTimeRef.current = position;
       setVideoLoadingStage('sourceChanging');
       setIsVideoLoading(true);
-      showToast(
-        `当前源播放失败，已自动切换到 ${nextSource.source_name}`,
-        'info',
+      const generation = recoveryGenerationRef.current;
+      const sessionKey = playbackSessionKey({
+        title: videoTitleRef?.current || '',
+        year: videoYearRef?.current || '',
+        episode: episodeIndex,
+      });
+      const originalDetail = detailRef.current;
+      const startedAt = performance.now();
+      const transaction: RecoveryTransaction = {
+        transactionId: ++transactionSequence.current,
+        sessionId: sessionKey,
+        generation,
+        startedAt,
+        deadline: startedAt + PLAYBACK_SEARCH_DEFAULTS.emergencySearchBudgetMs,
+        controller: new AbortController(),
+        originalPosition: position,
+        originalDuration,
+        attemptedTargets: new Set([
+          getSourceProbeKey({ source: activeSource, id: activeId }),
+        ]),
+      };
+      const { signal } = transaction.controller;
+      const pageGeneration = intentRef?.current.generation;
+      const ownsState = () =>
+        recoveryRef.current === transaction &&
+        generation === recoveryGenerationRef.current &&
+        pageGeneration === intentRef?.current.generation;
+      const remaining = () => transaction.deadline - performance.now();
+      const valid = () => ownsState() && !signal.aborted && remaining() > 0;
+      let lastFailure = '';
+      const diagnostic = (phase: string, positionDelta = 0) => {
+        if (ownsState())
+          setRecoveryDiagnostic({
+            transactionId: transaction.transactionId,
+            phase,
+            elapsedMs: Math.round(performance.now() - startedAt),
+            positionDelta,
+            failure: lastFailure,
+          });
+      };
+      const finish = (failure?: string) => {
+        if (!ownsState()) return;
+        if (failure) {
+          lastFailure ||= '未找到可持续播放的已验证目标';
+          diagnostic('failed');
+          terminalRecoveryGeneration.current = generation;
+          publishedMedia.current = undefined;
+          if (transaction.activeTarget) {
+            playerRef.current?.hls?.stopLoad();
+            playerRef.current?.pause?.();
+            setVideoUrl('');
+          }
+          setError?.(failure);
+        }
+        closeRecovery(transaction);
+        setIsVideoLoading(false);
+      };
+      recoveryRef.current = transaction;
+      diagnostic('started');
+      const deadlineTimer = setTimeout(
+        () => finish(`${reason}，恢复预算已用尽，请重试或继续搜索`),
+        PLAYBACK_SEARCH_DEFAULTS.emergencySearchBudgetMs,
       );
-      void onSwitchSource(nextSource.source, nextSource.id, nextSource.title);
+      signal.addEventListener('abort', () => clearTimeout(deadlineTimer), {
+        once: true,
+      });
+
+      const tryTarget = async (
+        candidate: SearchResult,
+        candidateIndex: number,
+        target: VerifiedSwitchTarget,
+      ) => {
+        if (!valid()) return false;
+        transaction.activeTarget = target;
+        lastFailure = '';
+        diagnostic('switch-requested');
+        const attempt = new AbortController();
+        recoveryAttemptController.current = attempt;
+        const abortAttempt = () => attempt.abort();
+        signal.addEventListener('abort', abortAttempt, { once: true });
+        let fail: () => void = () => undefined;
+        const failure = new Promise<false>((resolve) => {
+          fail = () => {
+            attempt.abort();
+            resolve(false);
+          };
+        });
+        recoveryTargetFailure.current = fail;
+        const targetBudget = Math.min(
+          PLAYBACK_SEARCH_DEFAULTS.failoverConsiderAfterMs,
+          remaining(),
+        );
+        const targetTimer = setTimeout(fail, targetBudget);
+        let tick: ReturnType<typeof setInterval> | undefined;
+        try {
+          const switched = await untilAborted(
+            Promise.race([
+              latestSwitch.current(
+                target.source,
+                target.id,
+                candidate.title,
+                candidate,
+                attempt.signal,
+                target.position,
+                candidateIndex,
+              ),
+              failure,
+            ]),
+            signal,
+          );
+          if (!valid()) return false;
+          if (switched !== 'success') {
+            lastFailure =
+              switched === 'rejected'
+                ? '切换请求被拒绝'
+                : switched === 'failed'
+                  ? '切换执行失败'
+                  : '切换请求取消或超时';
+            return false;
+          }
+          let anchorSeek = transaction.userSeek;
+          let anchor: number | undefined;
+          let anchorFrames: number | undefined;
+          const advancing = new Promise<boolean>((resolve) => {
+            tick = setInterval(() => {
+              if (!valid()) return;
+              const userSeek = transaction.userSeek;
+              if (anchorSeek !== userSeek) {
+                // A jump is not evidence of playback. Sample a fresh frame
+                // and time baseline without restarting either timer.
+                anchorSeek = userSeek;
+                anchor = undefined;
+              }
+              const video = playerRef.current?.video;
+              if (
+                !recoveryMediaRef.current?.playing ||
+                recoveryMediaRef.current.target !== target ||
+                currentSourceRef.current !== target.source ||
+                currentIdRef.current !== target.id ||
+                !video ||
+                video.paused ||
+                video.seeking ||
+                video.ended ||
+                video.readyState < 2 ||
+                !video.videoWidth ||
+                !video.videoHeight ||
+                resumeTimeRef.current
+              ) {
+                anchor = undefined;
+                return;
+              }
+              const frameQuality = video.getVideoPlaybackQuality?.();
+              const frames =
+                frameQuality &&
+                frameQuality.totalVideoFrames -
+                  (frameQuality.droppedVideoFrames || 0);
+              const intended = userSeek?.position ?? position;
+              const drift = video.currentTime - intended;
+              const expected = Math.min(
+                Math.max(0, (video.duration || Infinity) - 5),
+                mapResumePosition(
+                  intended,
+                  userSeek?.duration ?? originalDuration,
+                  video.duration,
+                ),
+              );
+              const offset = video.currentTime - expected;
+              if (anchor === undefined) {
+                if (Math.abs(offset) <= 3) {
+                  anchor = video.currentTime;
+                  anchorFrames = frames;
+                  diagnostic('media-playing', drift);
+                }
+              } else if (
+                video.currentTime - anchor >= 0.75 &&
+                offset <= 6 &&
+                (anchorFrames === undefined || (frames ?? 0) > anchorFrames)
+              ) {
+                diagnostic('confirmed', drift);
+                resolve(true);
+              }
+            }, 250);
+          });
+          return (
+            (await untilAborted(Promise.race([advancing, failure]), signal)) ===
+            true
+          );
+        } catch {
+          return false;
+        } finally {
+          attempt.abort();
+          signal.removeEventListener('abort', abortAttempt);
+          if (recoveryAttemptController.current === attempt)
+            recoveryAttemptController.current = null;
+          clearTimeout(targetTimer);
+          clearInterval(tick);
+          if (valid()) {
+            recoveryTargetFailure.current = null;
+            transaction.activeTarget = undefined;
+          }
+        }
+      };
+
+      const validateTarget = async (
+        candidate: SearchResult,
+        candidateIndex: number,
+      ) => {
+        const userSeek = transaction.userSeek;
+        const probeTimeout = Math.min(5000, remaining());
+        const controller = new AbortController();
+        const abortProbe = () => controller.abort();
+        signal.addEventListener('abort', abortProbe, { once: true });
+        const probeTimer = setTimeout(abortProbe, probeTimeout);
+        let result: VideoSourceTestResult | undefined;
+        try {
+          result = await untilAborted(
+            probePlaybackSource(candidate, {
+              force: true,
+              position: userSeek?.position ?? position,
+              sample: true,
+              track: false,
+              episodeUrl: candidate.episodes[candidateIndex],
+              timeoutMs: probeTimeout,
+              signal: controller.signal,
+            }),
+            controller.signal,
+          );
+        } catch {
+          // A timed out or failed validation leaves the original deadline intact.
+        } finally {
+          clearTimeout(probeTimer);
+          signal.removeEventListener('abort', abortProbe);
+        }
+        return { candidate, candidateIndex, result, userSeek };
+      };
+
+      void (async () => {
+        let searchStarted = false;
+        const preferred = switchTargetRef.current;
+        switchTargetRef.current = null;
+        const reference = originalDetail;
+        // Reserve the next free validation slot for incremental results.
+        // Existing probes keep their original 5s timeout and are never penalized.
+        const initialKeys = new Set(
+          availableSourcesRef.current.map(getSourceProbeKey),
+        );
+        const priority = (candidate: SearchResult) =>
+          candidate.source === preferred?.source &&
+          candidate.id === preferred.id
+            ? 2
+            : Number(!initialKeys.has(getSourceProbeKey(candidate)));
+        const pending = new Map<string, ReturnType<typeof validateTarget>>();
+        while (valid()) {
+          const candidates = [
+            ...getBackups(),
+            ...availableSourcesRef.current,
+          ].sort((a, b) => priority(b) - priority(a));
+          for (const candidate of candidates) {
+            if (!valid() || pending.size >= 2) break;
+            const key = getSourceProbeKey(candidate);
+            if (
+              transaction.attemptedTargets.has(key) ||
+              isSourceCoolingDown(candidate.source)
+            )
+              continue;
+            const candidateIndex = matchEpisode(
+              candidate,
+              episodeIndex,
+              reference,
+            );
+            if (candidateIndex < 0) continue;
+            transaction.attemptedTargets.add(key);
+            diagnostic('validating');
+            pending.set(key, validateTarget(candidate, candidateIndex));
+          }
+          let wake: () => void = () => undefined;
+          const update = new Promise<undefined>((resolve) => {
+            wake = () => resolve(undefined);
+          });
+          searchListeners.current.add(wake);
+          let completed: Awaited<ReturnType<typeof validateTarget>> | undefined;
+          try {
+            if (
+              !moreSourcesExhaustedRef.current &&
+              !searchStarted &&
+              !moreSourcesControllerRef.current
+            ) {
+              searchStarted = true;
+              diagnostic('searching');
+              void searchMoreSources(true, Infinity, signal).finally(wake);
+            }
+            if (!pending.size && !moreSourcesControllerRef.current) break;
+            completed = await untilAborted(
+              Promise.race([...pending.values(), update]),
+              signal,
+            );
+          } finally {
+            searchListeners.current.delete(wake);
+          }
+          if (!completed) continue;
+          const { candidate, candidateIndex, result } = completed;
+          pending.delete(getSourceProbeKey(candidate));
+          if (!valid()) return;
+          // A parallel candidate may have sampled the old position while
+          // the current target was starting. Reuse its slot for a fresh check.
+          const userSeek = transaction.userSeek;
+          if (completed.userSeek !== userSeek) {
+            pending.set(
+              getSourceProbeKey(candidate),
+              validateTarget(candidate, candidateIndex),
+            );
+            continue;
+          }
+          const intended = userSeek?.position ?? position;
+          if (
+            !result ||
+            !assessLine(
+              candidate,
+              result,
+              true,
+              intended,
+              reference,
+              episodeIndex,
+              userSeek?.duration ?? originalDuration,
+              true,
+            ) ||
+            sourceVideoInfoMapRef.current.get(
+              getSourceProbeKey({ source: activeSource, id: activeId }),
+            )?.mediaFingerprint === result.mediaFingerprint
+          ) {
+            lastFailure = '当前位置验证未通过';
+            diagnostic('validation-failed');
+            continue;
+          }
+          diagnostic('verified');
+          const confirmed = await tryTarget(candidate, candidateIndex, {
+            sessionKey,
+            generation,
+            episodeIndex,
+            source: candidate.source,
+            id: candidate.id,
+            mediaFingerprint: result.mediaFingerprint,
+            position: intended,
+            verifiedAt: Date.now(),
+            evidence: result.speedKBps ? 'throughput' : 'media',
+            durationSeconds: result.durationSeconds,
+          });
+          if (!valid()) return;
+          if (confirmed) {
+            showToast(`已恢复播放：${candidate.source_name}`, 'info');
+            finish();
+            return;
+          }
+          playerRef.current?.hls?.stopLoad();
+          lastFailure ||= '目标起播或进度确认失败';
+          diagnostic('target-failed');
+          playbackFailureKeysRef.current.add(
+            `${getSourceProbeKey(candidate)}-${candidateIndex}`,
+          );
+        }
+        if (valid()) finish(`${reason}，没有可恢复的播放线路`);
+      })().catch(() => finish(`${reason}，恢复失败`));
       return true;
     };
   });
 
   return {
     addPlaybackBytes,
+    recoveryDiagnostic,
+    recoveryRef,
+    markRecoveryPlaying,
+    ownsPublishedMedia,
+    publishPrivateAudio,
+    mediaCycle,
+    ownsMediaCycle: () =>
+      mediaCycle === publication.current && ownsPublishedMedia(),
+    sourceCounts,
+    countReliableBackups,
+    recordPlaybackFragment,
+    playbackQuality,
     moreSources,
     betterSourceHint,
     setBetterSourceHint,

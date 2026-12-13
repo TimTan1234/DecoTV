@@ -28,6 +28,7 @@ export interface PlayerUi {
   toggleTheater: (force?: boolean) => void;
   toggleFullscreen: () => void;
   togglePlay: () => void;
+  seekByUser: (time: number) => void;
   hud: React.RefObject<PlayerHudHandle | null>;
   shortcutsOpen: boolean;
   setShortcutsOpen: (open: boolean) => void;

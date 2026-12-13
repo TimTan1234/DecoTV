@@ -89,6 +89,7 @@ it.each([
         mediaType: 'hls',
         playbackUrl: params.get('url'),
         quality: '1080p',
+        mediaFingerprint: params.get('source'),
         bandwidthBps: 2185000,
         durationSeconds: 2801,
         speedKBps: backup ? (pos ? measured : 1500) : 120,
@@ -139,6 +140,10 @@ it.each([
         'backup',
         '1',
         'test',
+        sources[1],
+        expect.any(AbortSignal),
+        expect.any(Number),
+        1,
       );
       expect(options.resumeTimeRef.current).toBeGreaterThanOrEqual(1574);
       expect(options.resumeTimeRef.current).toBeLessThanOrEqual(

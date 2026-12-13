@@ -142,7 +142,8 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
     // 回退只换播放器的地址，不经过页面的换源逻辑，对用户透明。
     const directUrl = useMemo(() => resolveDirectManifestUrl(src), [src]);
     const [proxiedSrc, setProxiedSrc] = useState<string | null>(null);
-    const directActive = Boolean(directUrl) && proxiedSrc !== src;
+    const directActive =
+      !props.forceProxy && Boolean(directUrl) && proxiedSrc !== src;
     const directState = useRef({ active: false, url: '' });
     directState.current = { active: directActive, url: directUrl || '' };
     const effectiveSrc = directActive && directUrl ? directUrl : src;
@@ -152,7 +153,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         effectiveSrc
           ? {
               src: effectiveSrc,
-              // 类型始终按原始地址判断，直连和回退时才会复用同一个 hls 实例
+              // 直连和代理均使用原始地址判断媒体类型
               type: isLikelyHlsUrl(src)
                 ? ('application/x-mpegurl' as const)
                 : ('video/mp4' as const),
@@ -266,6 +267,17 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
       else player.pause();
     }, []);
 
+    // Only explicit controls use this path. Resume and automatic skips use
+    // the imperative handle and produce the same native seeking/seeked events.
+    const seekByUser = useCallback((time: number) => {
+      const player = playerRef.current;
+      if (!player || !Number.isFinite(time) || !(player.duration > 0)) return;
+      const target = Math.max(0, Math.min(time, player.duration));
+      latest.current.onUserSeek?.(target);
+      setResumeText(null);
+      player.currentTime = target;
+    }, []);
+
     // ---------- 换源时重置每集状态 ----------
     useEffect(() => {
       nextFlow.current = { shown: false, dismissed: false };
@@ -310,17 +322,11 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
           ' ': togglePlay,
           k: togglePlay,
           ArrowLeft: () => {
-            player.currentTime = Math.max(
-              0,
-              player.currentTime - KEY_SEEK_STEP,
-            );
+            seekByUser(player.currentTime - KEY_SEEK_STEP);
             hudRef.current?.show(`« ${KEY_SEEK_STEP} 秒`);
           },
           ArrowRight: () => {
-            player.currentTime = Math.min(
-              player.duration || Infinity,
-              player.currentTime + KEY_SEEK_STEP,
-            );
+            seekByUser(player.currentTime + KEY_SEEK_STEP);
             hudRef.current?.show(`${KEY_SEEK_STEP} 秒 »`);
           },
           ArrowUp: () => adjustVolume(KEY_VOLUME_STEP),
@@ -371,7 +377,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         document.removeEventListener('keydown', onKeyDown);
         document.removeEventListener('keyup', onKeyUp);
       };
-    }, [showUI, toggleFullscreen, togglePlay, toggleTheater]);
+    }, [seekByUser, showUI, toggleFullscreen, togglePlay, toggleTheater]);
 
     const isFullNow = useCallback(
       () => Boolean(playerRef.current?.state.fullscreen) || theaterRef.current,
@@ -458,6 +464,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         toggleTheater,
         toggleFullscreen,
         togglePlay,
+        seekByUser,
         hud: hudRef,
         shortcutsOpen,
         setShortcutsOpen,
@@ -474,6 +481,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         toggleTheater,
         toggleFullscreen,
         togglePlay,
+        seekByUser,
         shortcutsOpen,
       ],
     );
@@ -496,6 +504,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
           () => latest.current.getBlockAd?.() ?? true,
           {
             isDirectActive: () => directState.current.active,
+            getDirectAttempt: () => latest.current.src,
             onDirectFailure: () => {
               const { active, url } = directState.current;
               if (!active) return;
@@ -524,7 +533,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
         nextFlow.current.shown &&
         !nextFlow.current.dismissed
       ) {
-        current.onNext?.();
+        (current.onAutoNext || current.onNext)?.();
       }
     };
 
@@ -611,6 +620,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
                 code: detail?.code,
               })
             }
+            onSeeked={(time) => latest.current.onSeeked?.(time)}
             onTimeUpdate={(detail) =>
               latest.current.onTimeUpdate?.(
                 detail.currentTime,
@@ -632,13 +642,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
             <LoadingOverlay forcedText={loadingText} />
             <CenterPlay />
             {resumeText ? (
-              <ResumeToast
-                text={resumeText}
-                onRestart={() => {
-                  if (playerRef.current) playerRef.current.currentTime = 0;
-                  setResumeText(null);
-                }}
-              />
+              <ResumeToast text={resumeText} onRestart={() => seekByUser(0)} />
             ) : null}
             {sourceHint ? (
               <SourceHintToast
