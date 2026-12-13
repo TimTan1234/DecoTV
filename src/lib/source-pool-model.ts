@@ -7,27 +7,43 @@ import type {
   SourcePoolSubscription,
 } from './admin.types';
 import { SOURCE_POOL_POLICY } from './source-pool-policy';
+import { tvboxAdmissionCurrent } from './tvbox/playback-evidence';
 
 /** Stable, browser-safe identity; full canonical address remains the equality check. */
 export function stableId(value: string): string {
   return SHA256(value).toString();
 }
 
-export function endpointId(api: string): string {
+export function endpointId(api: string, exact = false): string {
   let u: URL;
   try {
     u = new URL(api);
   } catch {
     return `invalid_${stableId(api)}`;
   }
-  return `ep_${stableId(`${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`)}`;
+  u.hash = '';
+  return `ep_${stableId(exact ? u.href : poolEvictionKey(api))}`;
 }
+export function poolEvictionKey(api: string, tvboxManaged?: boolean): string {
+  if (tvboxManaged) return endpointId(api, true);
+  try {
+    const url = new URL(api.trim());
+    return `${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+  } catch {
+    return api.trim().toLowerCase();
+  }
+}
+
 function resetRequest(source: SourceConfigEntry, api: string): void {
   Object.assign(source, {
     api,
     endpointRevision: (source.endpointRevision || 1) + 1,
     playbackStatus: 'unverified',
     lastPlaybackAt: undefined,
+    tvboxPlaybackVerifiedAt: undefined,
+    tvboxPlaybackEvidence: undefined,
+    lastHeartbeatMessage: undefined,
+    lastHeartbeatLatencyMs: undefined,
     playbackHistory: [],
     lastHeartbeatAt: undefined,
     lastHeartbeatStatus: undefined,
@@ -60,7 +76,9 @@ export function sourcesFor(
 ) {
   if (c.sources?.length) return c.sources;
   if (c.legacyUnresolved !== undefined) return [];
-  const matches = subs.filter((s) => s.name === c.origin);
+  const matches = subs.filter(
+    (s) => s.format !== 'tvbox' && s.name === c.origin,
+  );
   return matches.length === 1
     ? [
         {
@@ -73,27 +91,162 @@ export function sourcesFor(
       ]
     : [];
 }
+function hasExactBinding(
+  c: SourceConfigEntry,
+  subscriptions: SourcePoolSubscription[],
+) {
+  return (
+    c.tvboxBinding ||
+    c.tvboxManaged ||
+    c.sources?.some((ref) =>
+      subscriptions.some(
+        (sub) =>
+          sub.format === 'tvbox' && sub.subscriptionId === ref.subscriptionId,
+      ),
+    )
+  );
+}
+
+function sameEndpoint(
+  a: SourceConfigEntry,
+  b: SourceConfigEntry,
+  subscriptions: SourcePoolSubscription[],
+) {
+  const exact =
+    hasExactBinding(a, subscriptions) || hasExactBinding(b, subscriptions);
+  return endpointId(a.api, exact) === endpointId(b.api, exact);
+}
+
+export function activeSourceOwners(
+  c: SourceConfigEntry & { origin?: string },
+  cfg: SourcePoolConfig,
+  requireListing = false,
+) {
+  return sourcesFor(c, cfg.subscriptions).flatMap((ref) => {
+    const owner = cfg.subscriptions.find(
+      (sub) =>
+        sub.enabled &&
+        sub.subscriptionId === ref.subscriptionId &&
+        sub.revision === ref.revision,
+    );
+    if (!owner) return [];
+    if (
+      (requireListing || owner.format === 'tvbox') &&
+      !owner.lastListing?.some(
+        (site) =>
+          site.key === ref.upstreamKey &&
+          site.api === ref.api &&
+          endpointId(site.api, owner.format === 'tvbox') ===
+            endpointId(c.api, owner.format === 'tvbox'),
+      )
+    )
+      return [];
+    return [owner];
+  });
+}
+
 export function sourceEnabled(
   c: PoolCandidate,
   cfg: SourcePoolConfig,
   requireListing = false,
 ): boolean {
-  if (c.demoted || c.origin === 'demoted') return true;
-  if (c.legacyUnresolved) return false;
-  return sourcesFor(c, cfg.subscriptions).some((ref) =>
-    cfg.subscriptions.some(
-      (s) =>
-        s.enabled &&
-        s.subscriptionId === ref.subscriptionId &&
-        s.revision === ref.revision &&
-        (!requireListing ||
-          s.lastListing?.some(
-            (x) =>
-              x.key === ref.upstreamKey &&
-              x.api === ref.api &&
-              endpointId(x.api) === endpointId(c.api),
-          )),
-    ),
+  if (c.demoted || c.origin === 'demoted')
+    return (
+      !c.tvboxBinding || activeSourceOwners(c, cfg, requireListing).length > 0
+    );
+  return (
+    !c.legacyUnresolved && activeSourceOwners(c, cfg, requireListing).length > 0
+  );
+}
+
+/** Ownership may change without changing the canonical request address. */
+export function reconcileSourceOwnership<
+  T extends SourceConfigEntry & { origin?: string },
+>(source: T, cfg: SourcePoolConfig, formal = false): T {
+  if (!hasExactBinding(source, cfg.subscriptions)) return source;
+  if (
+    formal &&
+    !source.subscriptionManaged &&
+    !source.addedByPool &&
+    !source.tvboxManaged
+  )
+    return source; // Independent, manually configured source.
+  const owners = activeSourceOwners(source, cfg);
+  const tvbox = !owners.some((owner) => owner.format !== 'tvbox');
+  const hasTvboxOwner = owners.some((owner) => owner.format === 'tvbox');
+  const next = {
+    ...source,
+    tvboxBinding: true,
+    subscriptionManaged: true,
+    tvboxManaged: tvbox,
+    subscriptionSuspended:
+      formal &&
+      (!owners.length ||
+        (tvbox && (!source.tvboxManaged || source.subscriptionSuspended))),
+    endpointId: endpointId(source.api, true),
+  };
+  if (
+    (!source.tvboxManaged &&
+      tvbox &&
+      !tvboxAdmissionCurrent(source, Date.now())) ||
+    (tvbox && !owners.length && source.tvboxPlaybackEvidence)
+  ) {
+    resetRequest(next, source.api);
+  }
+  if (!hasTvboxOwner) {
+    next.tvboxPlaybackEvidence = undefined;
+    next.tvboxPlaybackVerifiedAt = undefined;
+  }
+  return next;
+}
+
+export function reconcileOwnedFormal(
+  formal: SourceConfigEntry[],
+  pool: PoolCandidate[],
+  cfg: SourcePoolConfig,
+) {
+  return formal.flatMap((source) => {
+    const next = reconcileSourceOwnership(source, cfg, true);
+    if (
+      next.subscriptionSuspended &&
+      next.tvboxManaged &&
+      activeSourceOwners(next, cfg).length &&
+      !tvboxAdmissionCurrent(next, Date.now())
+    ) {
+      pool.push({ ...next, subscriptionSuspended: false, origin: 'TVBox' });
+      return [];
+    }
+    return [
+      next.subscriptionSuspended && activeSourceOwners(next, cfg).length
+        ? { ...next, subscriptionSuspended: false }
+        : next,
+    ];
+  });
+}
+
+export function reconcileCoolingOwners(cfg: SourcePoolConfig) {
+  const entries = cfg.evictions || {};
+  cfg.evictions = Object.fromEntries(
+    Object.entries(entries).map(([key, record]) => {
+      if (!record.candidate) return [key, record];
+      const candidate = {
+        ...record.candidate,
+        sources: sourcesFor(record.candidate, cfg.subscriptions).filter((ref) =>
+          cfg.subscriptions.some(
+            (sub) => sub.subscriptionId === ref.subscriptionId,
+          ),
+        ),
+      };
+      const next = reconcileSourceOwnership(candidate, cfg);
+      return [
+        poolEvictionKey(next.api, next.tvboxBinding || next.tvboxManaged),
+        {
+          ...record,
+          candidate:
+            next.tvboxBinding && !next.sources?.length ? undefined : next,
+        },
+      ];
+    }),
   );
 }
 
@@ -106,17 +259,14 @@ export function allocateCandidates(
 ) {
   const unique = new Map<string, PoolCandidate>();
   for (const c of input) {
-    let u: URL;
-    try {
-      u = new URL(c.api);
-    } catch {
-      continue;
-    }
-    const address = `${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`;
-    const eviction = cfg.evictions?.[address];
+    const id = endpointId(c.api, hasExactBinding(c, cfg.subscriptions));
+    if (id.startsWith('invalid_')) continue;
+    const eviction =
+      cfg.evictions?.[
+        poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged)
+      ] ?? cfg.evictions?.[poolEvictionKey(c.api, c.tvboxManaged)];
     if (eviction && (eviction.ignored || Date.parse(eviction.retryAt) > nowMs))
       continue;
-    const id = endpointId(c.api);
     const old = unique.get(id);
     if (!old)
       unique.set(id, {
@@ -142,7 +292,9 @@ export function allocateCandidates(
         ],
       });
   }
-  const all = [...unique.values()];
+  const all = [...unique.values()].map((source) =>
+    reconcileSourceOwnership(source, cfg),
+  );
   const protectedItems = all.filter(
     (c) =>
       c.demoted ||
@@ -159,6 +311,7 @@ export function allocateCandidates(
       .filter(
         (c) =>
           !used.has(c.endpointId) &&
+          sourceEnabled(c, cfg) &&
           sourcesFor(c, cfg.subscriptions).some(
             (r) =>
               r.subscriptionId === s.subscriptionId &&
@@ -279,7 +432,7 @@ export function reconcileSources(
     });
     return {
       ...c,
-      endpointId: endpointId(c.api),
+      endpointId: endpointId(c.api, hasExactBinding(c, cfg.subscriptions)),
       endpointRevision: c.endpointRevision || 1,
       sources,
       legacyUnresolved:
@@ -287,7 +440,7 @@ export function reconcileSources(
         (!c.sources?.length && !sourcesFor(c, cfg.subscriptions).length),
     };
   };
-  const nextFormal = formal.map(refresh);
+  const nextFormal: SourceConfigEntry[] = formal.map(refresh);
   for (const c of pool) {
     const updated = refresh(c) as PoolCandidate;
     updated.missingSyncCount = updated.sources?.some((r) => r.missing) ? 1 : 0;
@@ -300,25 +453,47 @@ export function reconcileSources(
       next.push(updated);
   }
   for (let i = next.length - 1; i >= 0; i--)
-    if (nextFormal.some((s) => s.endpointId === next[i].endpointId)) {
-      const f = nextFormal.find((s) => s.endpointId === next[i].endpointId);
+    if (nextFormal.some((s) => sameEndpoint(s, next[i], cfg.subscriptions))) {
+      const f = nextFormal.find((s) =>
+        sameEndpoint(s, next[i], cfg.subscriptions),
+      );
       if (f) f.sources = [...(f.sources || []), ...(next[i].sources || [])];
       next.splice(i, 1);
     }
+  const cooled = Object.values(cfg.evictions || {}).flatMap((record) => {
+    if (!record.candidate) return [];
+    record.candidate = refresh(record.candidate) as PoolCandidate;
+    return [record.candidate];
+  });
   const sorted = [...cfg.subscriptions].sort(
     (a, b) => (a.priority || 0) - (b.priority || 0),
   );
-  const occupiedKeys = new Set([...nextFormal, ...next].map((c) => c.key));
+  const occupiedKeys = new Set(
+    [...cooled, ...nextFormal, ...next].map((c) => c.key),
+  );
   const endpointIndex = new Map<string, SourceConfigEntry>(
-    [...nextFormal, ...next].map((c) => [c.endpointId || endpointId(c.api), c]),
+    [...cooled, ...next, ...nextFormal].map((c) => [
+      c.endpointId || endpointId(c.api),
+      c,
+    ]),
+  );
+  const exactIndex = new Map(
+    [...cooled, ...next, ...nextFormal].map((c) => [
+      endpointId(c.api, true),
+      c,
+    ]),
   );
   const previousEndpoints = new Map(
-    pool.map((c) => [c.endpointId || endpointId(c.api), c]),
+    pool.map((c) => [
+      endpointId(c.api, hasExactBinding(c, cfg.subscriptions)),
+      c,
+    ]),
   );
   for (const sub of sorted)
     for (const site of listings.get(sub.subscriptionId || '') || []) {
       if (!acceptable(site)) continue;
-      const id = endpointId(site.api);
+      const exact = sub.format === 'tvbox';
+      const id = endpointId(site.api, exact);
       const ref = {
         subscriptionId: sub.subscriptionId || '',
         revision: sub.revision || 1,
@@ -326,8 +501,14 @@ export function reconcileSources(
         name: site.name,
         api: site.api,
       };
-      const existing = endpointIndex.get(id);
-      if (existing) {
+      const existing =
+        exactIndex.get(endpointId(site.api, true)) ||
+        (!exact ? endpointIndex.get(id) : undefined);
+      const compatible =
+        existing &&
+        (!hasExactBinding(existing, cfg.subscriptions) ||
+          endpointId(existing.api, true) === endpointId(site.api, true));
+      if (compatible && existing) {
         existing.legacyUnresolved = false;
         existing.sources = [
           ...(existing.sources || []).filter(
@@ -357,7 +538,9 @@ export function reconcileSources(
         if (
           preferred &&
           existing.api !== preferred.api &&
-          !nextFormal.some((s) => s === existing)
+          !hasExactBinding(existing, cfg.subscriptions) &&
+          !nextFormal.includes(existing) &&
+          !cooled.includes(existing as PoolCandidate)
         ) {
           resetRequest(existing, preferred.api);
         }
@@ -377,6 +560,10 @@ export function reconcileSources(
       const candidate: PoolCandidate = {
         ...site,
         key,
+        ...(sub.format === 'tvbox' && {
+          tvboxManaged: true,
+          playbackStatus: 'unverified' as const,
+        }),
         endpointId: id,
         endpointRevision: previous ? (previous.endpointRevision || 1) + 1 : 1,
         from: 'custom',
@@ -388,6 +575,7 @@ export function reconcileSources(
       };
       next.push(candidate);
       endpointIndex.set(id, candidate);
+      exactIndex.set(endpointId(site.api, true), candidate);
     }
   const groups = new Map<string, Set<string>>();
   for (const c of [...nextFormal, ...next])
@@ -418,6 +606,7 @@ export function reconcileSources(
     if (ref) {
       if (
         c.api !== ref.api &&
+        !hasExactBinding(c, cfg.subscriptions) &&
         cfg.subscriptions.some(
           (s) =>
             s.enabled &&
@@ -455,7 +644,12 @@ export function reconcileSources(
       ).length,
     };
   }
-  return { pool: next, formal: nextFormal };
+  reconcileCoolingOwners(cfg);
+  const ownedFormal = reconcileOwnedFormal(nextFormal, next, cfg);
+  return {
+    pool: next.map((source) => reconcileSourceOwnership(source, cfg)),
+    formal: ownedFormal,
+  };
 }
 
 /** Logical inventory includes waiting/paused endpoints; capacity moves are not sync changes. */
@@ -464,12 +658,16 @@ export function sourceInventoryChanges(
   after: SourceConfigEntry[],
 ) {
   const inventory = (items: SourceConfigEntry[]) =>
-    new Set(items.map((c) => endpointId(c.api)));
+    new Set(items.map((c) => endpointId(c.api, c.tvboxManaged)));
   const bindings = (items: SourceConfigEntry[]) =>
     new Set(
       items.flatMap((c) =>
         (c.sources || []).map((r) =>
-          JSON.stringify([endpointId(c.api), r.subscriptionId, r.upstreamKey]),
+          JSON.stringify([
+            endpointId(c.api, c.tvboxManaged),
+            r.subscriptionId,
+            r.upstreamKey,
+          ]),
         ),
       ),
     );

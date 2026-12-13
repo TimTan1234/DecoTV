@@ -5,13 +5,14 @@ import type {
   SourcePoolSubscription,
   SourcePoolSummary,
 } from './admin.types';
+import { fetchPublicHttp } from './public-http';
+import { isLocalHttpFailure } from './public-http-queue';
 import {
   countActiveValidSources,
   getEffectiveSpeedMbps,
   HEARTBEAT_CONCURRENCY,
   normalizeSourceHeartbeatConfig,
   normalizeSourcePoolConfig,
-  probeVideoSource,
   rankSourcesByQuality,
   recordPlaybackEvidence,
   recordQualitySamples,
@@ -21,9 +22,11 @@ import {
   sourceQualityTier,
   type VideoSourceEntry,
 } from './source-heartbeat';
+import { createServerSourceProbe } from './source-heartbeat-server';
 import {
   allocateCandidates,
   endpointId,
+  poolEvictionKey,
   reconcileSources,
   sourceEnabled,
   sourceInventoryChanges,
@@ -34,11 +37,8 @@ import {
 import { recentEvidence, SOURCE_POOL_POLICY } from './source-pool-policy';
 import { qualityEvidence } from './source-pool-quality';
 import { enqueueSourceTask } from './source-task-queue';
-import {
-  BLOCKED_URL_MESSAGE,
-  guardedFetch,
-  isPublicHttpUrl,
-} from './url-guard';
+import { tvboxAdmissionCurrent } from './tvbox/playback-evidence';
+import { BLOCKED_URL_MESSAGE, isPublicHttpUrl } from './url-guard';
 import { yellowWords } from './yellow';
 
 export const POOL_MAX_SIZE = SOURCE_POOL_POLICY.maxCandidates;
@@ -83,6 +83,19 @@ export interface SubscriptionSite {
 export async function decodeBase58Config(content: string): Promise<string> {
   const bs58 = (await import('bs58')).default;
   return new TextDecoder().decode(bs58.decode(content.trim()));
+}
+
+/** Reject TVBox roots before a legacy whole-site subscription can write them. */
+export function assertDecotvConfig(decoded: string): void {
+  const root = JSON.parse(decoded);
+  if (
+    !root ||
+    typeof root !== 'object' ||
+    Array.isArray(root) ||
+    Object.hasOwn(root, 'sites') ||
+    Object.hasOwn(root, 'urls')
+  )
+    throw new Error('不是 DecoTV 整站配置，请在影视源管理使用 TVBox 订阅入口');
 }
 
 /** 解析订阅内容：JSON（{ api_site: {...} }）或 base58 编码的同结构文本。 */
@@ -150,21 +163,23 @@ export function isAcceptableSite(site: SubscriptionSite): boolean {
 
 /** 规范化 API 地址用于去重：忽略协议、大小写、末尾斜杠。 */
 export function normalizeApiUrl(api: string): string {
-  try {
-    const url = new URL(api.trim());
-    return `${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`;
-  } catch {
-    return api.trim().toLowerCase();
-  }
+  return poolEvictionKey(api);
 }
 
 export function collidesWithSources(
-  candidate: Pick<PoolCandidate, 'key' | 'api'>,
+  candidate: Pick<
+    PoolCandidate,
+    'key' | 'api' | 'tvboxManaged' | 'tvboxBinding'
+  >,
   sources: Pick<VideoSourceEntry, 'key' | 'api'>[],
 ): boolean {
   const api = normalizeApiUrl(candidate.api);
   return sources.some(
-    (s) => s.key === candidate.key || normalizeApiUrl(s.api) === api,
+    (s) =>
+      s.key === candidate.key ||
+      (candidate.tvboxManaged || candidate.tvboxBinding
+        ? endpointId(s.api, true) === endpointId(candidate.api, true)
+        : normalizeApiUrl(s.api) === api),
   );
 }
 
@@ -212,7 +227,19 @@ export function applySubscriptionSync(
           : s.name === f.name,
       );
       return matches.length === 1
-        ? [{ subscriptionId: matches[0].subscriptionId || '', sites: f.sites }]
+        ? [
+            {
+              subscriptionId: matches[0].subscriptionId || '',
+              sites: f.sites.map((site) => {
+                // The legacy adapter keeps its historical formal-source duplicate matching.
+                const existing = formal.find(
+                  (source) =>
+                    normalizeApiUrl(source.api) === normalizeApiUrl(site.api),
+                );
+                return existing ? { ...site, api: existing.api } : site;
+              }),
+            },
+          ]
         : [];
     }),
     Date.now(),
@@ -254,6 +281,7 @@ export function isUsableCandidate(
 ): boolean {
   return (
     !candidate.disabled &&
+    (!candidate.tvboxManaged || tvboxAdmissionCurrent(candidate, nowMs)) &&
     (!candidate.legacyUnresolved ||
       candidate.demoted ||
       candidate.origin === DEMOTED_ORIGIN) &&
@@ -270,11 +298,13 @@ function candidateToSource(candidate: PoolCandidate): VideoSourceEntry {
   const source: Partial<PoolCandidate> = { ...candidate };
   delete source.origin;
   delete source.consecutiveValid;
+  delete source.subscriptionSuspended;
   return {
     ...(source as VideoSourceEntry),
     disabled: false,
     disabledByHeartbeat: false,
     addedByPool: true,
+    subscriptionManaged: Boolean(candidate.sources?.length),
   };
 }
 
@@ -441,11 +471,11 @@ export function fillFromPool(
     .filter((c) => {
       if (
         c.conflictGroups?.some((g) => occupiedGroups.has(g)) ||
-        seenApis.has(normalizeApiUrl(c.api))
+        seenApis.has(poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged))
       )
         return false;
       for (const g of c.conflictGroups || []) occupiedGroups.add(g);
-      seenApis.add(normalizeApiUrl(c.api));
+      seenApis.add(poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged));
       return true;
     })
     .slice(0, Math.min(need, SOURCE_POOL_POLICY.maxPromotions, room));
@@ -607,7 +637,8 @@ export function pickProbeTargets(
     Date.parse(c.lastProbeAttemptAt || c.lastHeartbeatAt || '') || 0;
   return pool
     .filter((c) => {
-      const record = evictions[normalizeApiUrl(c.api)];
+      const record =
+        evictions[poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged)];
       return (
         !c.disabled &&
         (!record || (!record.ignored && Date.parse(record.retryAt) <= nowMs))
@@ -678,6 +709,7 @@ export function isSourcePoolSyncDue(
 ): boolean {
   return poolConfig.subscriptions.some(
     (sub) =>
+      sub.format !== 'tvbox' &&
       sub.enabled &&
       (!sub.lastAttemptAt || (Date.parse(sub.nextRetryAt || '') || 0) <= nowMs),
   );
@@ -779,13 +811,21 @@ async function executeSourcePool(
   const wallStartMs = Date.now();
   const now = options.now || new Date();
   const nowIso = now.toISOString();
-  const rawProbe = options.probeFn || probeVideoSource;
+  const rawProbe = options.probeFn || createServerSourceProbe(false);
   // 探测前再检查一次，防止进池之后地址被改成内网
   const probeFn: SourceProbeFn = async (source, timeoutMs) =>
     isPublicHttpUrl(source.api)
       ? rawProbe(source, timeoutMs)
       : blockedProbeResult(source);
-  const fetchFn: SubscriptionFetch = options.fetchFn || guardedFetch;
+  const fetchFn: SubscriptionFetch =
+    options.fetchFn ||
+    ((url, init) =>
+      fetchPublicHttp(url, {
+        lane: 'subscription',
+        signal: init?.signal ?? undefined,
+        timeoutMs: SUBSCRIPTION_TIMEOUT_MS,
+        maxBytes: SUBSCRIPTION_MAX_CHARS,
+      }));
 
   const snapshotPoolConfig = normalizeSourcePoolConfig(config.SourcePoolConfig);
   const syncDue =
@@ -799,10 +839,12 @@ async function executeSourcePool(
     sites?: SubscriptionSite[];
     error?: string;
     suspicious?: SubscriptionSite[];
+    localSkip?: boolean;
   }[] = [];
   if (syncDue) {
     const subscriptions = snapshotPoolConfig.subscriptions.filter(
       (s) =>
+        s.format !== 'tvbox' &&
         s.enabled &&
         (!options.subscriptionId ||
           s.subscriptionId === options.subscriptionId) &&
@@ -834,7 +876,11 @@ async function executeSourcePool(
             error instanceof Error && /^HTTP \d+$/.test(error.message)
               ? error.message
               : '订阅拉取或解析失败';
-          results[index] = { sub, error: message };
+          results[index] = {
+            sub,
+            error: message,
+            localSkip: isLocalHttpFailure(error),
+          };
         }
       },
     );
@@ -912,19 +958,30 @@ async function executeSourcePool(
     syncBindingsAdded: 0,
     syncBindingsRemoved: 0,
   };
-  const initialActive = new Set(pool.map((c) => endpointId(c.api)));
+  const initialActive = new Set(
+    pool.map((c) => endpointId(c.api, c.tvboxBinding || c.tvboxManaged)),
+  );
   const initialWaiting = new Map(
-    (poolConfig.waiting || []).map((c) => [endpointId(c.api), c.capacityState]),
+    (poolConfig.waiting || []).map((c) => [
+      endpointId(c.api, c.tvboxBinding || c.tvboxManaged),
+      c.capacityState,
+    ]),
   );
   const trackedIds = new Set(
     [...pool, ...(poolConfig.waiting || []), ...formal].map((c) =>
-      endpointId(c.api),
+      endpointId(c.api, c.tvboxBinding || c.tvboxManaged),
     ),
   );
   // Past eviction penalties may coexist with an active endpoint. They are not
   // a second live source mapping and must not hide a later unbinding/removal.
   const cooled = Object.values(poolConfig.evictions || {}).flatMap((r) =>
-    r.candidate && !trackedIds.has(endpointId(r.candidate.api))
+    r.candidate &&
+    !trackedIds.has(
+      endpointId(
+        r.candidate.api,
+        r.candidate.tvboxBinding || r.candidate.tvboxManaged,
+      ),
+    )
       ? [r.candidate]
       : [],
   );
@@ -944,7 +1001,7 @@ async function executeSourcePool(
           sub.revision === attempt.sub.revision &&
           sub.url === attempt.sub.url,
       );
-      if (!latest) continue;
+      if (!latest || attempt.localSkip) continue;
       latest.lastAttemptAt = nowIso;
       if (attempt.sites) {
         latest.lastValidCount = attempt.sites.length;
@@ -1008,7 +1065,9 @@ async function executeSourcePool(
       ...cooled.filter(
         (c) =>
           ![...pool, ...formal].some(
-            (s) => endpointId(s.api) === endpointId(c.api),
+            (s) =>
+              endpointId(s.api, c.tvboxBinding || c.tvboxManaged) ===
+              endpointId(c.api, c.tvboxBinding || c.tvboxManaged),
           ),
       ),
     ]);
@@ -1019,7 +1078,13 @@ async function executeSourcePool(
 
   const evictions = poolConfig.evictions || {};
   for (const candidate of pool) {
-    const record = evictions[normalizeApiUrl(candidate.api)];
+    const record =
+      evictions[
+        poolEvictionKey(
+          candidate.api,
+          candidate.tvboxBinding || candidate.tvboxManaged,
+        )
+      ];
     if (record && !record.candidate) record.candidate = { ...candidate };
   }
   const recoveryConfig = {
@@ -1050,7 +1115,9 @@ async function executeSourcePool(
         ...(poolConfig.waiting || []),
       ])
     ) {
-      recoveredCooling.add(endpointId(saved.api));
+      recoveredCooling.add(
+        endpointId(saved.api, saved.tvboxBinding || saved.tvboxManaged),
+      );
       pool = [
         ...pool,
         {
@@ -1063,7 +1130,8 @@ async function executeSourcePool(
     }
   }
   pool = pool.filter((c) => {
-    const record = evictions[normalizeApiUrl(c.api)];
+    const record =
+      evictions[poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged)];
     if (!record) return true;
     if (record.ignored || Date.parse(record.retryAt) > now.getTime())
       return false;
@@ -1107,19 +1175,36 @@ async function executeSourcePool(
             now.getTime() + SOURCE_POOL_POLICY.evidenceMs,
           ).toISOString();
         if ((candidate.consecutiveValid || 0) >= 3)
-          delete evictions[normalizeApiUrl(candidate.api)];
+          delete evictions[
+            poolEvictionKey(
+              candidate.api,
+              candidate.tvboxBinding || candidate.tvboxManaged,
+            )
+          ];
       }
     } else discarded += 1;
   }
 
+  const deferredProbes = new Set(
+    probeResults
+      .filter(({ result }) => result.skipped)
+      .map(({ result }) => result.key),
+  );
   const prunedKeys = options.syncOnly
     ? []
     : pool
-        .filter((c) => (c.heartbeatFailCount || 0) >= PRUNE_AFTER_FAILURES)
+        .filter(
+          (c) =>
+            !deferredProbes.has(c.key) &&
+            (c.heartbeatFailCount || 0) >= PRUNE_AFTER_FAILURES,
+        )
         .map((c) => c.key);
   if (prunedKeys.length > 0) {
     for (const candidate of pool.filter((c) => prunedKeys.includes(c.key))) {
-      const id = normalizeApiUrl(candidate.api);
+      const id = poolEvictionKey(
+        candidate.api,
+        candidate.tvboxBinding || candidate.tvboxManaged,
+      );
       const count = (evictions[id]?.count || 0) + 1;
       evictions[id] = {
         candidate: { ...candidate },
@@ -1150,7 +1235,9 @@ async function executeSourcePool(
   const heartbeatEnabled = normalizeSourceHeartbeatConfig(
     target.SourceHeartbeatConfig,
   ).enabled;
-  const enabledFormal = formal.filter((s) => !s.disabled);
+  const enabledFormal = formal.filter(
+    (s) => !s.disabled && !s.subscriptionSuspended,
+  );
   const allStale =
     enabledFormal.length > 0 &&
     countActiveValidSources(formal, now.getTime()) === 0 &&
@@ -1219,8 +1306,7 @@ async function executeSourcePool(
 
   const allocation = allocateCandidates(
     [...pool, ...(poolConfig.waiting || [])].filter(
-      (c) =>
-        !formal.some((s) => normalizeApiUrl(s.api) === normalizeApiUrl(c.api)),
+      (c) => !collidesWithSources(c, formal),
     ),
     poolConfig,
     now.getTime(),
@@ -1235,14 +1321,21 @@ async function executeSourcePool(
   summary.poolSize = pool.length;
   summary.waitingActivated = pool.filter(
     (c) =>
-      initialWaiting.has(endpointId(c.api)) &&
-      initialWaiting.get(endpointId(c.api)) !== 'paused',
+      initialWaiting.has(endpointId(c.api, c.tvboxBinding || c.tvboxManaged)) &&
+      initialWaiting.get(
+        endpointId(c.api, c.tvboxBinding || c.tvboxManaged),
+      ) !== 'paused',
   ).length;
   summary.pausedRestored = pool.filter(
-    (c) => initialWaiting.get(endpointId(c.api)) === 'paused',
+    (c) =>
+      initialWaiting.get(
+        endpointId(c.api, c.tvboxBinding || c.tvboxManaged),
+      ) === 'paused',
   ).length;
   summary.activeWaiting = poolConfig.waiting.filter(
-    (c) => c.capacityState !== 'paused' && initialActive.has(endpointId(c.api)),
+    (c) =>
+      c.capacityState !== 'paused' &&
+      initialActive.has(endpointId(c.api, c.tvboxBinding || c.tvboxManaged)),
   ).length;
   summary.coolingRestored = recoveredCooling.size;
   for (const [id, record] of Object.entries(evictions)) {
@@ -1297,7 +1390,10 @@ async function executeSourcePool(
             );
             if (prunedKeys.includes(c.key)) {
               d.reason = 'consecutive_failures_evicted';
-              d.cooldownUntil = evictions[normalizeApiUrl(c.api)]?.retryAt;
+              d.cooldownUntil =
+                evictions[
+                  poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged)
+                ]?.retryAt;
             } else if (actions.some((x) => x.key === c.key))
               d.reason = 'replenish_playable_deficit';
             else if (pair) {
@@ -1364,8 +1460,21 @@ export function promoteCandidate(
   const candidate = pool.find((c) => c.key === key);
   if (!candidate) return { ok: false, error: '候选源不存在' };
   if (
-    config.SourcePoolConfig?.evictions?.[normalizeApiUrl(candidate.api)]
-      ?.ignored
+    candidate.tvboxManaged &&
+    (!isUsableCandidate(candidate) ||
+      !sourceEnabled(
+        candidate,
+        normalizeSourcePoolConfig(config.SourcePoolConfig),
+      ))
+  )
+    return { ok: false, error: 'TVBox 候选尚无实际播放证据，不能晋升' };
+  if (
+    config.SourcePoolConfig?.evictions?.[
+      poolEvictionKey(
+        candidate.api,
+        candidate.tvboxBinding || candidate.tvboxManaged,
+      )
+    ]?.ignored
   )
     return { ok: false, error: '此地址已永久忽略，请先解除忽略' };
   if (!isPublicHttpUrl(candidate.api)) {
@@ -1444,7 +1553,10 @@ export function managePoolRecord(
     return { ok: true };
   }
   if (!candidate) return { ok: false, error: '候选记录不存在' };
-  const id = normalizeApiUrl(candidate.api);
+  const id = poolEvictionKey(
+    candidate.api,
+    candidate.tvboxBinding || candidate.tvboxManaged,
+  );
   if (action === 'split_conflict' || action === 'merge_conflict') {
     if (
       action === 'merge_conflict' &&
@@ -1465,10 +1577,10 @@ export function managePoolRecord(
       reason: 'manual_ignore',
     };
     config.SourcePool = (config.SourcePool || []).filter(
-      (c) => normalizeApiUrl(c.api) !== id,
+      (c) => poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged) !== id,
     );
     cfg.waiting = (cfg.waiting || []).filter(
-      (c) => normalizeApiUrl(c.api) !== id,
+      (c) => poolEvictionKey(c.api, c.tvboxBinding || c.tvboxManaged) !== id,
     );
   } else {
     if (action === 'restore' && evictions[id]?.ignored)
@@ -1514,7 +1626,8 @@ export function confirmSubscriptionSnapshot(
 ): ActionResult {
   const cfg = normalizeSourcePoolConfig(config.SourcePoolConfig);
   const sub = cfg.subscriptions.find(
-    (s) => s.subscriptionId === subscriptionId && s.enabled,
+    (s) =>
+      s.format !== 'tvbox' && s.subscriptionId === subscriptionId && s.enabled,
   );
   if (!sub?.pendingSnapshot || sub.pendingSnapshot.id !== snapshotId)
     return { ok: false, error: '快照已变更，请刷新后重新确认' };
@@ -1562,7 +1675,7 @@ export function resolveLegacyCandidate(
     (c) => c.key === key,
   );
   const sub = cfg.subscriptions.find(
-    (s) => s.subscriptionId === subscriptionId,
+    (s) => s.format !== 'tvbox' && s.subscriptionId === subscriptionId,
   );
   const sites = sub?.lastListing?.filter(
     (s) => candidate && endpointId(s.api) === endpointId(candidate.api),

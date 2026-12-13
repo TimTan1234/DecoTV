@@ -87,3 +87,82 @@ it('心跳与后台测速共用限额，播放优先，拥堵时丢弃过期任�
     jest.useRealTimers();
   }
 });
+
+test('shared probe cancellation detaches a single waiter and aborts only after the last waiter leaves', async () => {
+  const runtime = new PlaybackRuntime();
+  const a = new AbortController();
+  const b = new AbortController();
+  let upstream;
+  const run = (_ms, signal) => {
+    upstream = signal;
+    return new Promise((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
+      }),
+    );
+  };
+  const first = runtime.probe(
+    'shared-a',
+    true,
+    1000,
+    run,
+    false,
+    500,
+    a.signal,
+  );
+  const second = runtime.probe(
+    'shared-a',
+    true,
+    1000,
+    run,
+    false,
+    500,
+    b.signal,
+  );
+  await Promise.resolve();
+  const cancelledFirst = expect(first).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  const cancelledSecond = expect(second).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  a.abort();
+  expect(upstream.aborted).toBe(false);
+  b.abort();
+  await Promise.all([cancelledFirst, cancelledSecond]);
+  expect(upstream.aborted).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(runtime.snapshot().running).toBe(0);
+});
+
+test('queued recovery is removed when the owning deadline aborts', async () => {
+  const runtime = new PlaybackRuntime();
+  let unblock;
+  const held = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  const running = [0, 1, 2].map(() =>
+    runtime.probe('', true, 1000, () => held),
+  );
+  const wait = new AbortController();
+  const network = jest.fn();
+  const pending = runtime.probe(
+    '',
+    true,
+    5000,
+    network,
+    false,
+    4000,
+    wait.signal,
+  );
+  expect(runtime.snapshot().queued).toBe(1);
+  const cancelled = expect(pending).rejects.toMatchObject({
+    name: 'TimeoutError',
+  });
+  wait.abort(new DOMException('18 second recovery deadline', 'TimeoutError'));
+  await cancelled;
+  expect(runtime.snapshot().queued).toBe(0);
+  unblock({ status: 'ok' });
+  await Promise.all(running);
+  expect(network).not.toHaveBeenCalled();
+});

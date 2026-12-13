@@ -31,12 +31,24 @@ export function createConfigCommit(
               s.endpointId === source.endpointId &&
               s.api === source.api,
           );
-          return previous && previous.api !== source.api && !existingEndpoint
+          const candidateDisabled =
+            field === 'SourcePool' &&
+            previous?.disabled !== source.disabled &&
+            (source.tvboxManaged || source.tvboxBinding);
+          return previous &&
+            ((previous.api !== source.api && !existingEndpoint) ||
+              candidateDisabled)
             ? {
                 ...source,
                 endpointRevision: (previous.endpointRevision || 1) + 1,
                 playbackStatus: 'unverified' as const,
                 lastPlaybackAt: undefined,
+                tvboxPlaybackVerifiedAt: undefined,
+                tvboxPlaybackEvidence: undefined,
+                lastHeartbeatAt: undefined,
+                heartbeatFailCount: 0,
+                lastHeartbeatMessage: undefined,
+                lastHeartbeatLatencyMs: undefined,
                 playbackHistory: [],
                 verificationStartedAt: undefined,
                 lastHeartbeatStatus: undefined,

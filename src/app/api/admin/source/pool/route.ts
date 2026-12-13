@@ -136,33 +136,53 @@ export async function POST(request: NextRequest) {
         ...(enabled !== undefined && { enabled }),
         ...(observationOnly !== undefined && { observationOnly }),
         ...(subscriptions !== undefined && {
-          subscriptions: subscriptions.map((sub) => {
-            const existing = previous.subscriptions.find((item) =>
-              sub.subscriptionId
-                ? item.subscriptionId === sub.subscriptionId
-                : item.url === sub.url,
-            );
-            return existing
-              ? {
-                  ...existing,
-                  name: sub.name,
-                  url: sub.url,
-                  enabled: sub.enabled,
-                  priority: sub.priority,
-                  ...(existing.url !== sub.url && {
-                    lastListing: undefined,
-                    pendingSnapshot: undefined,
-                    lastAttemptAt: undefined,
-                    nextRetryAt: undefined,
-                    lastValidCount: undefined,
-                    lastSuccessAt: undefined,
-                  }),
-                  revision:
-                    (existing.revision || 1) +
-                    (existing.url !== sub.url ? 1 : 0),
-                }
-              : sub;
-          }),
+          subscriptions: [
+            ...previous.subscriptions.filter((sub) => sub.format === 'tvbox'),
+            ...subscriptions
+              .filter(
+                (sub) =>
+                  sub.format !== 'tvbox' &&
+                  !previous.subscriptions.some(
+                    (item) =>
+                      item.format === 'tvbox' &&
+                      item.subscriptionId === sub.subscriptionId,
+                  ),
+              )
+              .map((sub) => {
+                const existing = previous.subscriptions.find(
+                  (item) =>
+                    item.format !== 'tvbox' &&
+                    (sub.subscriptionId
+                      ? item.subscriptionId === sub.subscriptionId
+                      : item.url === sub.url),
+                );
+                return existing
+                  ? {
+                      ...existing,
+                      name: sub.name,
+                      url: sub.url,
+                      enabled: sub.enabled,
+                      priority: sub.priority,
+                      ...(existing.url !== sub.url && {
+                        lastListing: undefined,
+                        pendingSnapshot: undefined,
+                        lastAttemptAt: undefined,
+                        nextRetryAt: undefined,
+                        lastValidCount: undefined,
+                        lastSuccessAt: undefined,
+                      }),
+                      revision:
+                        (existing.revision || 1) +
+                        (existing.url !== sub.url ? 1 : 0),
+                    }
+                  : {
+                      name: sub.name,
+                      url: sub.url,
+                      enabled: sub.enabled,
+                      priority: sub.priority,
+                    };
+              }),
+          ],
         }),
         ...(targetActive !== undefined && { targetActive }),
         ...(syncIntervalHours !== undefined && { syncIntervalHours }),

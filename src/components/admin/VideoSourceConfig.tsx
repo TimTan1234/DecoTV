@@ -47,6 +47,9 @@ import {
   normalizeSourcePoolConfig,
   rankSourcesByQuality,
 } from '@/lib/source-heartbeat';
+import { activeSourceOwners } from '@/lib/source-pool-model';
+import { recentEvidence } from '@/lib/source-pool-policy';
+import { tvboxAdmissionCurrent } from '@/lib/tvbox/playback-evidence';
 
 import type { ImportExportModalProps } from '@/components/ImportExportModal';
 
@@ -54,6 +57,8 @@ import { AlertModal, showError, useAlertModal } from './AlertModal';
 import PlaybackActivity from './PlaybackActivity';
 import SourcePoolDetails from './SourcePoolDetails';
 import { buttonStyles } from './styles';
+import TvboxSubscriptions from './TvboxSubscriptions';
+import TvboxTrial from './TvboxTrial';
 import type { DataSource } from './types';
 import { useLoadingState } from './useLoadingState';
 
@@ -67,11 +72,13 @@ const VideoSourceConfig = ({
   config,
   refreshConfig,
   storageMode,
+  isOwner,
   updateConfig,
 }: {
   config: AdminConfig | null;
   refreshConfig: () => Promise<void>;
   storageMode: 'cloud' | 'local';
+  isOwner: boolean;
   updateConfig: (
     updater: (prev: AdminConfig | null) => AdminConfig | null,
   ) => void;
@@ -889,7 +896,9 @@ const VideoSourceConfig = ({
         config: {
           enabled: normalized.enabled,
           observationOnly: normalized.observationOnly,
-          subscriptions: normalized.subscriptions,
+          subscriptions: normalized.subscriptions.filter(
+            (sub) => sub.format !== 'tvbox',
+          ),
           targetActive: normalized.targetActive,
           syncIntervalHours: normalized.syncIntervalHours,
         },
@@ -1706,8 +1715,50 @@ const VideoSourceConfig = ({
     );
   }
 
+  const trialPoolConfig = config.SourcePoolConfig;
   return (
     <div className='space-y-6'>
+      <TvboxSubscriptions
+        storageMode={storageMode}
+        cloud={(config.SourcePoolConfig?.subscriptions || []).filter(
+          (sub) => sub.format === 'tvbox',
+        )}
+        refreshConfig={refreshConfig}
+      />
+      {isOwner &&
+        storageMode === 'cloud' &&
+        trialPoolConfig?.subscriptions.some(
+          (sub) => sub.format === 'tvbox',
+        ) && (
+          <TvboxTrial
+            candidates={(config.SourcePool || [])
+              .filter(
+                (candidate) =>
+                  !candidate.disabled &&
+                  activeSourceOwners(candidate, trialPoolConfig, true).some(
+                    (owner) => owner.format === 'tvbox',
+                  ),
+              )
+              .map((candidate) => ({
+                ...candidate,
+                canPromote:
+                  tvboxAdmissionCurrent(candidate, Date.now()) &&
+                  candidate.lastHeartbeatStatus === 'valid' &&
+                  candidate.playbackStatus === 'passed' &&
+                  recentEvidence(candidate.lastPlaybackAt, Date.now()) &&
+                  (candidate.consecutiveValid || 0) >= 2 &&
+                  !(Date.parse(candidate.swapCooldownUntil || '') > Date.now()),
+              }))}
+            enabledSources={config.SourceConfig.filter(
+              (source) =>
+                source.tvboxBinding &&
+                source.subscriptionManaged &&
+                !source.disabled &&
+                !source.subscriptionSuspended,
+            ).map(({ key, name }) => ({ key, name }))}
+            refreshConfig={refreshConfig}
+          />
+        )}
       {/* 说明提示区域 */}
       {sources.some((s) => s.from === 'config') && (
         <div className='bg-[var(--accent-soft)] border border-[var(--accent)]/25 rounded-lg p-4'>
@@ -2014,74 +2065,79 @@ const VideoSourceConfig = ({
               <div className='text-xs font-medium text-[var(--ink-primary)]'>
                 订阅列表（修改后点「保存源池设置」生效）
               </div>
-              {poolConfig.subscriptions.map((sub, index) => (
-                <div
-                  key={`${sub.url}-${index}`}
-                  className='flex flex-wrap items-center gap-2 text-xs text-[var(--ink-primary)]'
-                >
-                  <input
-                    type='checkbox'
-                    checked={sub.enabled}
-                    onChange={(e) =>
-                      setPoolConfig((prev) => ({
-                        ...prev,
-                        subscriptions: prev.subscriptions.map((s, i) =>
-                          i === index ? { ...s, enabled: e.target.checked } : s,
-                        ),
-                      }))
-                    }
-                    className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
-                  />
-                  <input
-                    aria-label='订阅名称'
-                    value={sub.name}
-                    className='w-24 bg-[var(--bg-canvas)] rounded'
-                    onChange={(e) =>
-                      setPoolConfig((prev) => ({
-                        ...prev,
-                        subscriptions: prev.subscriptions.map((s, i) =>
-                          i === index ? { ...s, name: e.target.value } : s,
-                        ),
-                      }))
-                    }
-                  />
-                  <input
-                    aria-label='订阅优先级'
-                    type='number'
-                    value={sub.priority ?? index}
-                    className='w-14 bg-[var(--bg-canvas)] rounded'
-                    onChange={(e) =>
-                      setPoolConfig((prev) => ({
-                        ...prev,
-                        subscriptions: prev.subscriptions.map((s, i) =>
-                          i === index
-                            ? { ...s, priority: Number(e.target.value) }
-                            : s,
-                        ),
-                      }))
-                    }
-                  />
-                  <span
-                    className='truncate text-[var(--ink-secondary)]'
-                    title={sub.url}
-                  >
-                    {sub.url}
-                  </span>
-                  <button
-                    onClick={() =>
-                      setPoolConfig((prev) => ({
-                        ...prev,
-                        subscriptions: prev.subscriptions.filter(
-                          (_, i) => i !== index,
-                        ),
-                      }))
-                    }
-                    className='shrink-0 text-red-400 hover:underline'
-                  >
-                    删除
-                  </button>
-                </div>
-              ))}
+              {poolConfig.subscriptions.map(
+                (sub, index) =>
+                  sub.format !== 'tvbox' && (
+                    <div
+                      key={`${sub.url}-${index}`}
+                      className='flex flex-wrap items-center gap-2 text-xs text-[var(--ink-primary)]'
+                    >
+                      <input
+                        type='checkbox'
+                        checked={sub.enabled}
+                        onChange={(e) =>
+                          setPoolConfig((prev) => ({
+                            ...prev,
+                            subscriptions: prev.subscriptions.map((s, i) =>
+                              i === index
+                                ? { ...s, enabled: e.target.checked }
+                                : s,
+                            ),
+                          }))
+                        }
+                        className='rounded accent-[var(--accent)] border-[var(--border-strong)] bg-[var(--bg-canvas)]'
+                      />
+                      <input
+                        aria-label='订阅名称'
+                        value={sub.name}
+                        className='w-24 bg-[var(--bg-canvas)] rounded'
+                        onChange={(e) =>
+                          setPoolConfig((prev) => ({
+                            ...prev,
+                            subscriptions: prev.subscriptions.map((s, i) =>
+                              i === index ? { ...s, name: e.target.value } : s,
+                            ),
+                          }))
+                        }
+                      />
+                      <input
+                        aria-label='订阅优先级'
+                        type='number'
+                        value={sub.priority ?? index}
+                        className='w-14 bg-[var(--bg-canvas)] rounded'
+                        onChange={(e) =>
+                          setPoolConfig((prev) => ({
+                            ...prev,
+                            subscriptions: prev.subscriptions.map((s, i) =>
+                              i === index
+                                ? { ...s, priority: Number(e.target.value) }
+                                : s,
+                            ),
+                          }))
+                        }
+                      />
+                      <span
+                        className='truncate text-[var(--ink-secondary)]'
+                        title={sub.url}
+                      >
+                        {sub.url}
+                      </span>
+                      <button
+                        onClick={() =>
+                          setPoolConfig((prev) => ({
+                            ...prev,
+                            subscriptions: prev.subscriptions.filter(
+                              (_, i) => i !== index,
+                            ),
+                          }))
+                        }
+                        className='shrink-0 text-red-400 hover:underline'
+                      >
+                        删除
+                      </button>
+                    </div>
+                  ),
+              )}
               <div className='flex flex-wrap items-center gap-2 text-xs'>
                 <input
                   type='text'

@@ -6,6 +6,7 @@ import { persistAdminConfigMutation } from '@/lib/admin-config-mutation';
 import { getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
+import { fetchPublicHttp } from '@/lib/public-http';
 import {
   isHeartbeatDue,
   isPeakProbeDue,
@@ -13,7 +14,9 @@ import {
   normalizeSourcePoolConfig,
   runSourceHeartbeat,
 } from '@/lib/source-heartbeat';
+import { createServerSourceProbe } from '@/lib/source-heartbeat-server';
 import {
+  assertDecotvConfig,
   decodeBase58Config,
   isSourcePoolRunDue,
   isSourcePoolSyncDue,
@@ -91,6 +94,7 @@ async function checkVideoSourcesHeartbeat(options: { peak?: boolean } = {}) {
     }
 
     const result = await runSourceHeartbeat(config, {
+      probeFn: createServerSourceProbe(true),
       getLatestConfig: getConfig,
       persistConfig: persistAdminConfigMutation,
       scheduled: true,
@@ -152,7 +156,13 @@ async function refreshConfig() {
     config.ConfigSubscribtion.AutoUpdate
   ) {
     try {
-      const response = await fetch(config.ConfigSubscribtion.URL);
+      const subscriptionUrl = config.ConfigSubscribtion.URL;
+      const response = await fetchPublicHttp(subscriptionUrl, {
+        lane: 'subscription',
+        trustedOrigin: new URL(subscriptionUrl).origin,
+        timeoutMs: 15000,
+        maxBytes: 5 * 1024 * 1024,
+      });
 
       if (!response.ok) {
         throw new Error(`请求失败: ${response.status} ${response.statusText}`);
@@ -160,26 +170,14 @@ async function refreshConfig() {
 
       const configContent = await response.text();
 
-      // 对 configContent 进行 base58 解码
-      let decodedContent;
-      try {
-        decodedContent = await decodeBase58Config(configContent);
-      } catch (decodeError) {
-        console.warn('Base58 解码失败:', decodeError);
-        throw decodeError;
-      }
-
-      try {
-        JSON.parse(decodedContent);
-      } catch {
-        throw new Error('配置文件格式错误，请检查 JSON 语法');
-      }
+      const decodedContent = await decodeBase58Config(configContent);
+      assertDecotvConfig(decodedContent);
       config.ConfigFile = decodedContent;
       config.ConfigSubscribtion.LastCheck = new Date().toISOString();
       config = refineConfig(config);
       await persistAdminConfigMutation(config);
-    } catch (e) {
-      console.error('刷新配置失败:', e);
+    } catch {
+      console.error('刷新配置失败：网络或配置格式异常');
     }
   } else {
     console.log('跳过刷新：未配置订阅地址或自动更新');

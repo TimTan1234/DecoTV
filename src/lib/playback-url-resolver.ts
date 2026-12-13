@@ -3,6 +3,8 @@ import {
   validateProxyTargetUrl,
 } from '@/lib/proxy-security';
 
+import type { HttpLane } from './public-http-queue';
+
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
@@ -380,14 +382,18 @@ export function extractPlaybackUrlFromHtml(
 async function extractPlaybackUrlFromExternalScripts(
   html: string,
   pageUrl: string,
+  signal?: AbortSignal,
+  lane?: HttpLane,
 ): Promise<string | null> {
   const scriptUrls = extractExternalScriptUrlsFromHtml(html, pageUrl);
   for (const scriptUrl of scriptUrls) {
+    signal?.throwIfAborted();
     try {
       const response = await fetchWithValidatedRedirects(
         scriptUrl,
         {
           cache: 'no-store',
+          signal,
           headers: {
             Accept:
               'application/javascript,text/javascript,text/plain,*/*;q=0.5',
@@ -396,7 +402,7 @@ async function extractPlaybackUrlFromExternalScripts(
             'User-Agent': DEFAULT_UA,
           },
         },
-        { timeoutMs: RESOLVE_TIMEOUT_MS, maxRedirects: MAX_REDIRECTS },
+        { timeoutMs: RESOLVE_TIMEOUT_MS, maxRedirects: MAX_REDIRECTS, lane },
       );
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
@@ -467,7 +473,9 @@ async function readTextWithLimit(
 
 export async function resolveExternalPlaybackUrl(
   rawUrl: string,
+  { signal, lane }: { signal?: AbortSignal; lane?: HttpLane } = {},
 ): Promise<PlaybackUrlResolution> {
+  signal?.throwIfAborted();
   const originalUrl = rawUrl.trim();
   if (!originalUrl) {
     return {
@@ -483,7 +491,7 @@ export async function resolveExternalPlaybackUrl(
   if (cached) return cached;
 
   try {
-    await validateProxyTargetUrl(originalUrl);
+    await validateProxyTargetUrl(originalUrl, signal);
   } catch (error) {
     return {
       originalUrl,
@@ -514,6 +522,7 @@ export async function resolveExternalPlaybackUrl(
       originalUrl,
       {
         cache: 'no-store',
+        signal,
         headers: {
           Accept:
             'text/html,application/vnd.apple.mpegurl,application/x-mpegURL,video/*;q=0.8,*/*;q=0.5',
@@ -521,7 +530,7 @@ export async function resolveExternalPlaybackUrl(
           'User-Agent': DEFAULT_UA,
         },
       },
-      { timeoutMs: RESOLVE_TIMEOUT_MS, maxRedirects: MAX_REDIRECTS },
+      { timeoutMs: RESOLVE_TIMEOUT_MS, maxRedirects: MAX_REDIRECTS, lane },
     );
 
     const finalUrl = response.url || originalUrl;
@@ -575,6 +584,8 @@ export async function resolveExternalPlaybackUrl(
     const scriptExtractedUrl = await extractPlaybackUrlFromExternalScripts(
       html,
       finalUrl,
+      signal,
+      lane,
     );
     if (scriptExtractedUrl) {
       const result = {
@@ -596,6 +607,7 @@ export async function resolveExternalPlaybackUrl(
           nestedPageUrl,
           {
             cache: 'no-store',
+            signal,
             headers: {
               Accept:
                 'text/html,application/vnd.apple.mpegurl,application/x-mpegURL,video/*;q=0.8,*/*;q=0.5',
@@ -604,7 +616,7 @@ export async function resolveExternalPlaybackUrl(
               'User-Agent': DEFAULT_UA,
             },
           },
-          { timeoutMs: RESOLVE_TIMEOUT_MS, maxRedirects: MAX_REDIRECTS },
+          { timeoutMs: RESOLVE_TIMEOUT_MS, maxRedirects: MAX_REDIRECTS, lane },
         );
         const nestedFinalUrl = nestedResponse.url || nestedPageUrl;
         const nestedContentType =
@@ -663,6 +675,8 @@ export async function resolveExternalPlaybackUrl(
           await extractPlaybackUrlFromExternalScripts(
             nestedHtml,
             nestedFinalUrl,
+            signal,
+            lane,
           );
         if (nestedScriptExtractedUrl) {
           const result = {

@@ -1,13 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-
 import { NextResponse } from 'next/server';
 
 import { verifyM3U8ProxySignature } from '@/lib/m3u8-proxy';
 import {
   fetchWithValidatedRedirects,
   normalizeHeaderUrl,
-  validateProxyTargetUrl,
 } from '@/lib/proxy-security';
+import { isLocalHttpFailure, PublicHttpError } from '@/lib/public-http-queue';
 
 export const runtime = 'nodejs';
 
@@ -38,6 +37,8 @@ function withCorsHeaders(headers: Headers) {
 function jsonError(error: string, status: number, details?: string) {
   const headers = new Headers();
   withCorsHeaders(headers);
+  if (status === 503 && error === 'Local media request unavailable')
+    headers.set('X-DecoTV-Local-Overload', '1');
   return NextResponse.json({ error, details }, { status, headers });
 }
 
@@ -126,12 +127,6 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
 
   if (!verifyM3U8ProxySignature(decodedUrl, referer, searchParams.get('sig'))) {
     return jsonError('Invalid signature', 403);
-  }
-
-  try {
-    await validateProxyTargetUrl(decodedUrl);
-  } catch (e: any) {
-    return jsonError(e?.message || 'Invalid url', 400);
   }
 
   const refererToSend = resolveReferer(decodedUrl, request, referer);
@@ -228,6 +223,7 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
         decodedUrl,
         {
           cache: 'no-store',
+          signal: request.signal,
           headers: buildRequestHeaders(
             attempt.referer,
             attempt.userAgent,
@@ -236,8 +232,10 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
           method,
         },
         {
+          lane: 'media',
           timeoutMs: index === 0 ? FETCH_TIMEOUT_MS : FETCH_RETRY_TIMEOUT_MS,
           maxRedirects: MAX_REDIRECTS,
+          maxBytes: 64 * 1024 * 1024,
         },
       );
       upstream = response;
@@ -251,6 +249,10 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
       lastErrorMessage = `HTTP ${response.status}`;
       await response.body?.cancel().catch(() => undefined);
     } catch (e: any) {
+      if (e instanceof PublicHttpError && e.code === 'unsafe')
+        return jsonError('Invalid URL', 400);
+      if (isLocalHttpFailure(e))
+        return jsonError('Local media request unavailable', 503);
       lastErrorMessage = e?.message || 'unknown';
       continue;
     }

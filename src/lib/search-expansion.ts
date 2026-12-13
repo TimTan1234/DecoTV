@@ -8,12 +8,16 @@ import {
   toApiSite,
 } from './config';
 import { dedupeSearchSites } from './player/playback-session';
-import { rankSourcesByQuality } from './source-heartbeat';
+import {
+  normalizeSourcePoolConfig,
+  rankSourcesByQuality,
+} from './source-heartbeat';
 import {
   collidesWithSources,
   isAdultSite,
   isUsableCandidate,
 } from './source-pool';
+import { sourceEnabled } from './source-pool-model';
 
 /** 正式源 + 候选源，搜索时最多用到的源数。 */
 export const MAX_EXPANDED_SEARCH_SOURCES = Math.max(
@@ -72,7 +76,12 @@ export function selectExpansionSources(
 async function getUserPool(username?: string): Promise<PoolCandidate[]> {
   const config = await getConfig();
   if (getUserEnabledApiKeys(config, username)) return [];
-  return config.SourcePool || [];
+  const policy = normalizeSourcePoolConfig(config.SourcePoolConfig);
+  return (config.SourcePool || []).filter(
+    (source) =>
+      !(source.tvboxBinding || source.tvboxManaged) ||
+      sourceEnabled(source, policy),
+  );
 }
 
 export async function getExpansionSources(

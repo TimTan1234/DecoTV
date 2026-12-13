@@ -13,6 +13,9 @@ import {
 } from './source-heartbeat';
 
 export interface ApiSite {
+  tvboxManaged?: boolean;
+  requestPolicy?: 'public' | 'configured';
+  endpointRevision?: number;
   key: string;
   api: string;
   name: string;
@@ -64,9 +67,22 @@ export const API_CONFIG = {
 };
 
 // 在模块加载时根据环境决定配置来源
-let cachedConfig: AdminConfig | undefined;
-let cachedConfigExpiresAt = 0;
-let inFlightConfigPromise: Promise<AdminConfig> | null = null;
+interface ConfigRuntime {
+  cachedConfig?: AdminConfig;
+  expiresAt: number;
+  inFlight: Promise<AdminConfig> | null;
+  generation: number;
+  commit?: ReturnType<typeof createConfigCommit>;
+}
+
+const configGlobals = globalThis as typeof globalThis & {
+  decoConfigRuntime?: ConfigRuntime;
+};
+const runtime: ConfigRuntime = (configGlobals.decoConfigRuntime ??= {
+  expiresAt: 0,
+  inFlight: null,
+  generation: 0,
+});
 const CONFIG_CACHE_TTL_MS = 15_000;
 
 function getDefaultSearchResultLoadMode(): SearchResultLoadMode {
@@ -112,17 +128,19 @@ function isConfigConsistent(
 
 // 清除配置缓存，强制下次 getConfig() 重新从存储读取
 export function invalidateConfigCache(): void {
-  cachedConfig = undefined;
-  cachedConfigExpiresAt = 0;
-  inFlightConfigPromise = null;
+  runtime.cachedConfig = undefined;
+  runtime.expiresAt = 0;
+  runtime.inFlight = null;
+  runtime.generation += 1;
 }
 
 // All existing save callers share the same single-instance compare-and-save gate.
-export const saveAdminConfigWithVerification = createConfigCommit(
-  () => db.getAdminConfig(),
-  saveVerifiedConfig,
-  invalidateConfigCache,
-);
+export const saveAdminConfigWithVerification = (runtime.commit ??=
+  createConfigCommit(
+    () => db.getAdminConfig(),
+    saveVerifiedConfig,
+    invalidateConfigCache,
+  ));
 
 async function saveVerifiedConfig(config: AdminConfig): Promise<AdminConfig> {
   await db.saveAdminConfig(config);
@@ -147,13 +165,13 @@ async function saveVerifiedConfig(config: AdminConfig): Promise<AdminConfig> {
     ) {
       throw new Error('配置自检回写失败：写入后校验不一致');
     }
-    cachedConfig = checkedPersisted;
-    cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
+    runtime.cachedConfig = checkedPersisted;
+    runtime.expiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
     return checkedPersisted;
   }
 
-  cachedConfig = persistedConfig;
-  cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
+  runtime.cachedConfig = persistedConfig;
+  runtime.expiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
   return persistedConfig;
 }
 
@@ -437,16 +455,18 @@ export function getLocalModeConfig(): AdminConfig {
   return adminConfig;
 }
 
-async function loadConfigFromStorage(): Promise<AdminConfig> {
+async function loadConfigFromStorage(generation: number): Promise<AdminConfig> {
   let adminConfig: AdminConfig | null = null;
   try {
     adminConfig = await db.getAdminConfig();
   } catch (e) {
     console.error('获取管理员配置失败:', e);
-    if (cachedConfig) {
-      return cachedConfig;
+    if (runtime.cachedConfig) {
+      return runtime.cachedConfig;
     }
   }
+
+  if (generation !== runtime.generation) return getConfig();
 
   // db 中无配置，执行一次初始化
   if (!adminConfig) {
@@ -465,8 +485,8 @@ async function loadConfigFromStorage(): Promise<AdminConfig> {
     return saveAdminConfigWithVerification(checkedConfig);
   }
 
-  cachedConfig = checkedConfig;
-  cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
+  runtime.cachedConfig = checkedConfig;
+  runtime.expiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
   return checkedConfig;
 }
 
@@ -479,20 +499,20 @@ function cloneConfig(config: AdminConfig): AdminConfig {
 // Callers (admin routes in particular) mutate the returned config in place
 // before saving, so every caller gets its own copy of the cached object.
 export async function getConfig(): Promise<AdminConfig> {
-  if (cachedConfig && Date.now() < cachedConfigExpiresAt) {
-    return cloneConfig(cachedConfig);
+  if (runtime.cachedConfig && Date.now() < runtime.expiresAt) {
+    return cloneConfig(runtime.cachedConfig);
   }
 
-  if (!inFlightConfigPromise) {
-    const promise = loadConfigFromStorage().finally(() => {
-      if (inFlightConfigPromise === promise) {
-        inFlightConfigPromise = null;
+  if (!runtime.inFlight) {
+    const promise = loadConfigFromStorage(runtime.generation).finally(() => {
+      if (runtime.inFlight === promise) {
+        runtime.inFlight = null;
       }
     });
-    inFlightConfigPromise = promise;
+    runtime.inFlight = promise;
   }
 
-  return cloneConfig(await inFlightConfigPromise);
+  return cloneConfig(await runtime.inFlight);
 }
 
 export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
@@ -695,6 +715,10 @@ export function toApiSite(
   s: Pick<
     AdminConfig['SourceConfig'][number],
     | 'key'
+    | 'tvboxManaged'
+    | 'subscriptionManaged'
+    | 'addedByPool'
+    | 'endpointRevision'
     | 'name'
     | 'api'
     | 'detail'
@@ -711,6 +735,12 @@ export function toApiSite(
 ): ApiSite {
   return {
     key: s.key,
+    tvboxManaged: s.tvboxManaged,
+    requestPolicy:
+      s.tvboxManaged || s.subscriptionManaged || s.addedByPool
+        ? 'public'
+        : 'configured',
+    endpointRevision: s.endpointRevision,
     name: s.name,
     api: s.api,
     detail: s.detail,
@@ -766,7 +796,9 @@ export function getUserEnabledApiKeys(
 export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
   const config = await getConfig();
   const allApiSites = rankSourcesByQuality(
-    config.SourceConfig.filter((s) => !s.disabled).map((source) => ({
+    config.SourceConfig.filter(
+      (s) => !s.disabled && !s.subscriptionSuspended,
+    ).map((source) => ({
       ...toApiSite(source),
       preferredMinHeight: config.SiteConfig.PreferredMinHeight ?? 720,
     })),
@@ -777,6 +809,6 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
 }
 
 export async function setCachedConfig(config: AdminConfig) {
-  cachedConfig = config;
-  cachedConfigExpiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
+  runtime.cachedConfig = config;
+  runtime.expiresAt = Date.now() + CONFIG_CACHE_TTL_MS;
 }

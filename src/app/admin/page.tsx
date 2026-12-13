@@ -482,6 +482,7 @@ function AdminPageClient() {
                 config={config}
                 refreshConfig={refreshConfigAfterMutation}
                 storageMode={storageMode}
+                isOwner={role === 'owner'}
                 updateConfig={updateConfig}
               />
             </CollapsibleTab>

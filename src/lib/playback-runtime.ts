@@ -1,6 +1,12 @@
 import type { PlaybackProbeResult } from './playback-probe';
 
 type Job = { foreground: boolean; start: () => void };
+type SharedProbe = {
+  promise: Promise<PlaybackProbeResult>;
+  job: Job;
+  lifetime: AbortController;
+  waiters: number;
+};
 
 /** 测速请求最多排队这么久；客户端的等待时间要包含这一段。 */
 export const PROBE_QUEUE_WAIT_MS = 4000;
@@ -14,10 +20,7 @@ export class PlaybackRuntime {
     string,
     { expires: number; value: PlaybackProbeResult }
   >();
-  private pending = new Map<
-    string,
-    { promise: Promise<PlaybackProbeResult>; job: Job }
-  >();
+  private pending = new Map<string, SharedProbe>();
   private queue: Job[] = [];
   private sessions = new Map<string, Session>();
   private observations = new Map<string, Observation>();
@@ -95,10 +98,15 @@ export class PlaybackRuntime {
     key: string,
     foreground: boolean,
     timeout: number,
-    run: (timeoutMs: number) => Promise<PlaybackProbeResult>,
+    run: (
+      timeoutMs: number,
+      signal: AbortSignal,
+    ) => Promise<PlaybackProbeResult>,
     refresh = false,
     queueTimeout = timeout,
+    signal?: AbortSignal,
   ): Promise<PlaybackProbeResult> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const start = Date.now();
     const cached = this.cache.get(key);
     if (!refresh && cached && cached.expires > start) {
@@ -107,34 +115,72 @@ export class PlaybackRuntime {
     }
     if (refresh) this.cache.delete(key);
     const existing = this.pending.get(key);
-    if (existing) {
+    if (existing && !existing.lifetime.signal.aborted) {
       this.merged++;
       if (foreground && this.queue.includes(existing.job)) {
         existing.job.foreground = true;
         this.drain();
       }
-      return existing.promise;
+      return this.waitForProbe(existing, signal);
     }
+    const lifetime = new AbortController();
     const { promise, job } = this.schedule(
       foreground,
       timeout,
-      run,
+      (remaining) => run(remaining, lifetime.signal),
       queueTimeout,
+      lifetime.signal,
     );
+    const probe = { promise, job, lifetime, waiters: 0 };
     if (key) {
-      this.pending.set(key, { promise, job });
-      void promise.then(
-        (value) => {
-          this.pending.delete(key);
-          if (value.status !== 'ok') return;
-          if (this.cache.size >= 256)
-            this.cache.delete(this.cache.keys().next().value as string);
-          this.cache.set(key, { expires: Date.now() + 45000, value });
-        },
-        () => this.pending.delete(key),
-      );
+      this.pending.set(key, probe);
+      const forget = () => {
+        if (this.pending.get(key) === probe) this.pending.delete(key);
+      };
+      void promise.then((value) => {
+        forget();
+        if (lifetime.signal.aborted || value.status !== 'ok') return;
+        if (this.cache.size >= 256)
+          this.cache.delete(this.cache.keys().next().value as string);
+        this.cache.set(key, { expires: Date.now() + 45000, value });
+      }, forget);
     }
-    return promise;
+    return this.waitForProbe(probe, signal);
+  }
+
+  private waitForProbe(probe: SharedProbe, signal?: AbortSignal) {
+    probe.waiters += 1;
+    if (!signal) {
+      const release = () => {
+        probe.waiters -= 1;
+      };
+      void probe.promise.then(release, release);
+      return probe.promise;
+    }
+    return new Promise<PlaybackProbeResult>((resolve, reject) => {
+      const cleanup = () => {
+        if (signal) signal.removeEventListener('abort', cancel);
+        probe.waiters -= 1;
+      };
+      const cancel = () => {
+        cleanup();
+        if (!probe.waiters) probe.lifetime.abort();
+        reject(signal?.reason);
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      void probe.promise.then(
+        (value) => {
+          if (signal?.aborted) return;
+          cleanup();
+          resolve(value);
+        },
+        (error) => {
+          if (signal?.aborted) return;
+          cleanup();
+          reject(error);
+        },
+      );
+    });
   }
 
   backgroundCheck<T>(run: () => Promise<T>) {
@@ -146,6 +192,7 @@ export class PlaybackRuntime {
     timeout: number,
     run: (timeoutMs: number) => Promise<T>,
     queueTimeout = timeout,
+    signal?: AbortSignal,
   ) {
     const job: Job = { foreground, start: () => undefined };
     const promise = new Promise<T>((resolve, reject) => {
@@ -153,14 +200,23 @@ export class PlaybackRuntime {
         reject(new Error('测速队列已满'));
         return;
       }
-      const timer = setTimeout(() => {
+      const remove = (error: unknown) => {
         const index = this.queue.indexOf(job);
         if (index < 0) return;
         this.queue.splice(index, 1);
-        reject(new Error('等待测速超时'));
-      }, queueTimeout);
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        reject(error);
+      };
+      const cancel = () => remove(signal?.reason);
+      const timer = setTimeout(
+        () => remove(new Error('等待测速超时')),
+        queueTimeout,
+      );
+      signal?.addEventListener('abort', cancel, { once: true });
       job.start = () => {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
         Promise.resolve()
           .then(() => run(timeout))
           .finally(() => {

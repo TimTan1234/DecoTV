@@ -8,6 +8,7 @@ import {
   shouldUseServerSideEpisodeProxy,
 } from '@/lib/episode-rewriter';
 import {
+  isInternalPlaybackPath,
   probePlaybackUrl,
   selectEffectivePlaybackTarget,
 } from '@/lib/playback-probe';
@@ -101,20 +102,10 @@ function resolveInternalPlaybackUrl(
   try {
     const origin = getEffectiveRequestOrigin(request);
     const parsed = new URL(rawUrl, origin);
-    if (parsed.origin !== origin) return null;
-
-    if (
-      parsed.pathname.startsWith('/api/private-library/') ||
-      parsed.pathname.startsWith('/api/proxy/m3u8-filter') ||
-      parsed.pathname.startsWith('/api/proxy/m3u8-asset') ||
-      parsed.pathname.startsWith('/api/proxy/m3u8')
-    ) {
+    if (parsed.origin === origin && isInternalPlaybackPath(parsed.pathname))
       return parsed.toString();
-    }
   } catch {
-    if (!/^https?:\/\//i.test(rawUrl)) {
-      return new URL(rawUrl, getEffectiveRequestOrigin(request)).toString();
-    }
+    return null;
   }
 
   return null;
@@ -133,6 +124,10 @@ export async function GET(request: NextRequest) {
   const rawUrl = (searchParams.get('url') || '').trim();
   const source = (searchParams.get('source') || '').trim();
   const timeoutMs = clampProbeTimeout(searchParams.get('timeoutMs'));
+  const deadline = AbortSignal.any([
+    request.signal,
+    AbortSignal.timeout(timeoutMs + PROBE_QUEUE_WAIT_MS),
+  ]);
 
   if (!rawUrl) {
     return NextResponse.json(
@@ -165,7 +160,7 @@ export async function GET(request: NextRequest) {
         referer: undefined,
         contentType: undefined,
       }
-    : await resolveExternalPlaybackUrl(rawUrl);
+    : await resolveExternalPlaybackUrl(rawUrl, { signal: deadline });
   let playbackUrl = resolution.resolvedUrl || rawUrl;
   let proxied = false;
 
@@ -253,9 +248,10 @@ export async function GET(request: NextRequest) {
       key,
       searchParams.get('priority') === 'play',
       timeoutMs,
-      (networkTimeoutMs) =>
+      (networkTimeoutMs, signal) =>
         probePlaybackUrl(playbackUrl, {
           request,
+          signal,
           timeoutMs: networkTimeoutMs,
           sample,
           position: seconds,
@@ -264,6 +260,7 @@ export async function GET(request: NextRequest) {
         }),
       searchParams.get('refresh') === '1',
       PROBE_QUEUE_WAIT_MS,
+      deadline,
     )
     .catch(() =>
       buildProbePartial({

@@ -211,6 +211,7 @@ export async function GET(request: NextRequest) {
 
       // 为每个源创建搜索 Promise
       const searchPromises = apiSites.map(async (site) => {
+        let overloaded = false;
         try {
           // 对每个站点，尝试搜索所有关键词
           const siteSignal = AbortSignal.any([
@@ -218,7 +219,13 @@ export async function GET(request: NextRequest) {
             AbortSignal.timeout(20000),
           ]);
           const siteResultsPromises = searchQueries.map((q) =>
-            searchFromApi(site, q, { signal: siteSignal }),
+            searchFromApi(site, q, {
+              signal: siteSignal,
+              lane: playbackRequest ? 'recovery' : 'interactive',
+              onLocalOverload: () => {
+                overloaded = true;
+              },
+            }),
           );
 
           const resultsArrays = await Promise.all(siteResultsPromises);
@@ -281,6 +288,7 @@ export async function GET(request: NextRequest) {
               source: site.key,
               sourceName: site.name,
               results: rewrittenResults,
+              ...(overloaded ? { partialReason: 'local-overload' } : {}),
               timestamp: Date.now(),
             })}\n\n`;
 
@@ -352,7 +360,7 @@ export async function GET(request: NextRequest) {
   return new Response(stream, {
     headers: {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'private, no-store',
       Connection: 'keep-alive',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET',

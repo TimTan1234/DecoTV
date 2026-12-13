@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
 import { toSimplified } from '@/lib/chinese';
-import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
+import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
 import { getExpansionSources, hasTitleMatch } from '@/lib/search-expansion';
@@ -41,17 +41,9 @@ export async function GET(request: NextRequest) {
   const expand = searchParams.get('expand') === '1';
 
   if (!query) {
-    const cacheTime = await getCacheTime();
     return NextResponse.json(
       { results: [] },
-      {
-        headers: {
-          'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
-          'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-          'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-          'Netlify-Vary': 'query',
-        },
-      },
+      { headers: { 'Cache-Control': 'private, no-store' } },
     );
   }
 
@@ -105,14 +97,16 @@ export async function GET(request: NextRequest) {
 
   // 添加超时控制和错误处理，避免慢接口拖累整体响应
   // 对每个站点，尝试搜索所有关键词
+  let overloaded = false;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)]);
   const searchPromises = apiSites.flatMap((site) =>
     searchQueries.map((q) =>
-      Promise.race([
-        searchFromApi(site, q),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`${site.name} timeout`)), 20000),
-        ),
-      ]).catch((err) => {
+      searchFromApi(site, q, {
+        signal,
+        onLocalOverload: () => {
+          overloaded = true;
+        },
+      }).catch((err) => {
         console.warn(`搜索失败 ${site.name} (query: ${q}):`, err.message);
         return []; // 返回空数组而不是抛出错误
       }),
@@ -166,8 +160,6 @@ export async function GET(request: NextRequest) {
       resolutionFilter,
     );
 
-    const cacheTime = await getCacheTime();
-
     // 第一轮结果里没有片名包含关键词时，建议前端自动扩大搜索
     const expansion = expand
       ? undefined
@@ -178,11 +170,12 @@ export async function GET(request: NextRequest) {
             !hasTitleMatch(flattenedResults, normalizedQuery || query),
         };
 
+    const partial = overloaded ? { partialReason: 'local-overload' } : {};
     if (flattenedResults.length === 0) {
       // no cache if empty
       return NextResponse.json(
-        { results: [], normalizedQuery, expansion },
-        { status: 200 },
+        { results: [], normalizedQuery, expansion, ...partial },
+        { status: 200, headers: { 'Cache-Control': 'private, no-store' } },
       );
     }
 
@@ -192,13 +185,10 @@ export async function GET(request: NextRequest) {
     );
 
     return NextResponse.json(
-      { results: rewrittenResults, normalizedQuery, expansion },
+      { results: rewrittenResults, normalizedQuery, expansion, ...partial },
       {
         headers: {
-          'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
-          'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-          'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-          'Netlify-Vary': 'query',
+          'Cache-Control': 'private, no-store',
           'X-Adult-Filter': shouldFilterAdult ? 'enabled' : 'disabled', // 调试信息
           'X-Min-Resolution': resolutionFilter.minLevel
             ? formatResolutionLabel(resolutionFilter.minLevel)

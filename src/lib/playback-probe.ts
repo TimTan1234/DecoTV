@@ -1,8 +1,6 @@
 import { isClientDirectConfigured } from './player/direct-manifest';
-import {
-  fetchWithValidatedRedirects,
-  validateProxyTargetUrl,
-} from './proxy-security';
+import { fetchWithValidatedRedirects } from './proxy-security';
+import { isLocalHttpFailure, PublicHttpError } from './public-http-queue';
 import { getEffectiveRequestOrigin } from './request-protocol';
 
 type PlaybackProbeStatus = 'ok' | 'partial' | 'failed';
@@ -82,6 +80,7 @@ interface ProbeFetchOptions {
   position?: number;
   sample?: boolean;
   request: Request;
+  signal?: AbortSignal;
   timeoutMs: number;
   referer?: string;
 }
@@ -175,6 +174,17 @@ function resolveFetchUrl(rawUrl: string, request: Request): URL {
 
 function isSameOriginUrl(url: URL, request: Request): boolean {
   return url.origin === getEffectiveRequestOrigin(request);
+}
+
+export function isInternalPlaybackPath(path: string) {
+  return (
+    path.startsWith('/api/private-library/') ||
+    [
+      '/api/proxy/m3u8',
+      '/api/proxy/m3u8-filter',
+      '/api/proxy/m3u8-asset',
+    ].includes(path)
+  );
 }
 
 function unwrapSameOriginM3u8ProxyUrl(
@@ -280,7 +290,10 @@ async function fetchSameOriginWithTimeout(
   try {
     return await fetch(url, {
       ...init,
-      signal: controller.signal,
+      redirect: 'manual',
+      signal: init.signal
+        ? AbortSignal.any([controller.signal, init.signal])
+        : controller.signal,
     });
   } finally {
     clearTimeout(timer);
@@ -292,20 +305,41 @@ async function fetchProbeUrl(
   init: RequestInit,
   options: ProbeFetchOptions,
 ): Promise<ProbeFetchResponse> {
+  options.signal?.throwIfAborted();
+  const signal =
+    options.signal && init.signal
+      ? AbortSignal.any([options.signal, init.signal])
+      : (options.signal ?? init.signal);
   const targetUrl = resolveFetchUrl(rawUrl, options.request);
   const headers = createProbeHeaders(options, init.headers);
   const startedAt = Date.now();
 
   if (isSameOriginUrl(targetUrl, options.request)) {
-    withRequestCookie(headers, options.request);
+    if (isInternalPlaybackPath(targetUrl.pathname)) {
+      withRequestCookie(headers, options.request);
+    } else if (
+      !/\.(?:m3u8|ts|m4s|mp4|m4v|aac|mp3|webm|mov|mkv)$/i.test(
+        targetUrl.pathname,
+      )
+    ) {
+      throw new Error('Unsupported internal playback path');
+    }
     const response = await fetchSameOriginWithTimeout(
       targetUrl.toString(),
       {
         ...init,
+        signal,
         headers,
       },
       options.timeoutMs,
     );
+    if (
+      isInternalPlaybackPath(targetUrl.pathname) &&
+      response.headers.get('x-decotv-local-overload') === '1'
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new PublicHttpError('overloaded');
+    }
     return {
       response,
       elapsedMs: Date.now() - startedAt,
@@ -313,14 +347,19 @@ async function fetchProbeUrl(
     };
   }
 
-  const validatedUrl = await validateProxyTargetUrl(targetUrl.toString());
+  const validatedUrl = targetUrl.toString();
   const response = await fetchWithValidatedRedirects(
     validatedUrl,
     {
       ...init,
+      signal,
       headers,
     },
-    { timeoutMs: options.timeoutMs, maxRedirects: MAX_REDIRECTS },
+    {
+      timeoutMs: options.timeoutMs,
+      maxRedirects: MAX_REDIRECTS,
+      maxBytes: 32 * 1024 * 1024,
+    },
   );
 
   return {
@@ -685,6 +724,7 @@ async function probeHlsPlaybackUrl(
       manifestProbeOptions,
     );
   } catch (error) {
+    if (isLocalHttpFailure(error)) throw error;
     if (proxyFallbackTarget) {
       const directFallback = await probeDirectHlsFallback(url, {
         ...options,
@@ -897,6 +937,7 @@ async function probeHlsPlaybackUrl(
       mediaType: 'hls',
     });
   } catch (error) {
+    if (isLocalHttpFailure(error)) throw error;
     const directFallback = await probeDirectHlsFallback(url, options);
     if (directFallback) return directFallback;
 
@@ -1032,10 +1073,15 @@ export async function probePlaybackUrl(
       mediaType: 'unknown',
     });
   } catch (error) {
-    const isTimeout = isAbortLikeError(error);
+    const local = isLocalHttpFailure(error);
+    const isTimeout = local || isAbortLikeError(error);
     return buildResult({
       status: isTimeout ? 'partial' : 'failed',
-      message: isTimeout ? '预检超时，播放时继续尝试' : '播放源预检失败',
+      message: local
+        ? '本地预检暂不可用，播放时继续验证'
+        : isTimeout
+          ? '预检超时，播放时继续尝试'
+          : '播放源预检失败',
       playable: false,
       failureKind: isTimeout ? 'timeout' : 'network',
       resolvedUrl: playbackUrl,

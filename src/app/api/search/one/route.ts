@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { resolveAdultFilter } from '@/lib/adult-filter';
 import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
-import { getCacheTime, getConfig } from '@/lib/config';
+import { getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
 import { findApiSite } from '@/lib/search-expansion';
@@ -34,15 +34,11 @@ export async function GET(request: NextRequest) {
   const resolutionFilter = buildResolutionFilterFromSearchParams(searchParams);
 
   if (!query || !resourceId) {
-    const cacheTime = await getCacheTime();
     return NextResponse.json(
       { result: null, error: '缺少必要参数: q 或 resourceId' },
       {
         headers: {
-          'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
-          'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-          'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-          'Netlify-Vary': 'query',
+          'Cache-Control': 'private, no-store',
         },
       },
     );
@@ -79,7 +75,13 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const results = await searchFromApi(targetSite, query);
+    let overloaded = false;
+    const results = await searchFromApi(targetSite, query, {
+      signal: request.signal,
+      onLocalOverload: () => {
+        overloaded = true;
+      },
+    });
     let result = results.filter((r) => r.title === query);
 
     if (shouldFilterAdult) {
@@ -92,7 +94,6 @@ export async function GET(request: NextRequest) {
       });
     }
     result = filterSearchResultsByResolution(result, resolutionFilter);
-    const cacheTime = await getCacheTime();
 
     if (result.length === 0) {
       return NextResponse.json(
@@ -120,10 +121,10 @@ export async function GET(request: NextRequest) {
         { results: rewritten },
         {
           headers: {
-            'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
-            'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-            'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
-            'Netlify-Vary': 'query',
+            'Cache-Control': 'private, no-store',
+            ...(overloaded
+              ? { 'X-DecoTV-Search-Partial': 'local-overload' }
+              : {}),
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Methods': 'GET, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type, Cookie',

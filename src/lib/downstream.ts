@@ -1,6 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { buildCmsUrl, parseVodPlayUrl } from '@/lib/cms-protocol';
 import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
+import { fetchPublicHttp, PublicHttpError } from '@/lib/public-http';
+import type { HttpLane } from '@/lib/public-http-queue';
 import { getCachedSearchPage, setCachedSearchPage } from '@/lib/search-cache';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
@@ -24,6 +27,31 @@ interface SearchFromApiOptions {
   signal?: AbortSignal;
   includeUnplayable?: boolean;
   skipCache?: boolean;
+  lane?: HttpLane;
+  firstPageOnly?: boolean;
+  onLocalOverload?: () => void;
+}
+
+function fetchCms(
+  apiSite: ApiSite,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  configuredAddress = apiSite.api,
+  lane?: HttpLane,
+) {
+  if (!apiSite.requestPolicy && !apiSite.tvboxManaged) return fetch(url, init);
+  return fetchPublicHttp(url, {
+    headers: init.headers,
+    lane,
+    signal: init.signal ?? undefined,
+    timeoutMs,
+    maxBytes: 4 * 1024 * 1024,
+    trustedOrigin:
+      apiSite.requestPolicy === 'configured'
+        ? new URL(configuredAddress).origin
+        : undefined,
+  });
 }
 
 function normalizeNumericId(value: unknown): number | undefined {
@@ -31,67 +59,17 @@ function normalizeNumericId(value: unknown): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-function isPlayableUrl(url?: string): boolean {
-  if (!url) return false;
-  return /^https?:\/\//i.test(url.trim());
-}
-
-// 直链媒体地址（m3u8/mp4 等）；/share/ 之类的网页播放器地址不算。
-const MEDIA_URL_PATTERN = /\.(m3u8|mp4|flv|m4v|mkv|webm|mov)(?:[?#]|$)/i;
-
-function parseVodPlayUrl(value?: string): {
-  episodes: string[];
-  titles: string[];
-} {
-  let episodes: string[] = [];
-  let titles: string[] = [];
-  let mediaCount = 0;
-
-  if (!value) {
-    return { episodes, titles };
-  }
-
-  const playGroups = value.split('$$$');
-  playGroups.forEach((group: string) => {
-    const matchEpisodes: string[] = [];
-    const matchTitles: string[] = [];
-    const entries = group.split('#');
-    entries.forEach((entry: string) => {
-      const separatorIndex = entry.indexOf('$');
-      if (separatorIndex === -1) return;
-
-      const title = entry.slice(0, separatorIndex).trim();
-      const url = entry.slice(separatorIndex + 1).trim();
-      if (!isPlayableUrl(url)) return;
-
-      matchTitles.push(title);
-      matchEpisodes.push(url);
-    });
-
-    // 优先直链媒体地址多的线路，其次集数多的。同一部片常有一条网页播放器线路（如非凡 feifan）
-    // 和一条 m3u8 线路集数相同，按集数选会选中第一条网页线路，播放器取不到分片。
-    const groupMediaCount = matchEpisodes.filter((url) =>
-      MEDIA_URL_PATTERN.test(url),
-    ).length;
-    if (
-      groupMediaCount > mediaCount ||
-      (groupMediaCount === mediaCount && matchEpisodes.length > episodes.length)
-    ) {
-      episodes = matchEpisodes;
-      titles = matchTitles;
-      mediaCount = groupMediaCount;
-    }
-  });
-
-  return { episodes, titles };
-}
-
 function toSearchResultFromApiItem(
   item: ApiSearchItem,
   apiSite: ApiSite,
   fallbackId?: string,
 ): SearchResult | null {
-  if (!item || (!item.vod_id && !fallbackId) || !item.vod_name) {
+  if (
+    !item ||
+    (!item.vod_id && !fallbackId) ||
+    typeof item.vod_name !== 'string' ||
+    !item.vod_name.trim()
+  ) {
     return null;
   }
 
@@ -105,10 +83,14 @@ function toSearchResultFromApiItem(
     source: apiSite.key,
     source_name: apiSite.name,
     class: item.vod_class,
-    year: item.vod_year ? item.vod_year.match(/\d{4}/)?.[0] || '' : 'unknown',
+    year: item.vod_year
+      ? String(item.vod_year).match(/\d{4}/)?.[0] || ''
+      : 'unknown',
     remarks: item.vod_remarks || '',
     quality_tag: item.vod_remarks || item.type_name || item.vod_class || '',
-    desc: cleanHtmlTags(item.vod_content || ''),
+    desc: cleanHtmlTags(
+      typeof item.vod_content === 'string' ? item.vod_content : '',
+    ),
     type_name: item.type_name,
     douban_id: item.vod_douban_id,
     tmdb_id: normalizeNumericId(item.vod_tmdb_id),
@@ -135,11 +117,15 @@ async function searchWithCache(
   options: SearchFromApiOptions = {},
 ): Promise<{ results: SearchResult[]; pageCount?: number }> {
   if (options.signal?.aborted) return { results: [] };
+  const cacheKey = JSON.stringify([
+    apiSite.key,
+    apiSite.endpointRevision,
+    apiSite.requestPolicy,
+    apiSite.api,
+  ]);
   const useCache = !options.skipCache && !options.includeUnplayable;
   // 先查缓存
-  const cached = useCache
-    ? getCachedSearchPage(apiSite.key, query, page)
-    : null;
+  const cached = useCache ? getCachedSearchPage(cacheKey, query, page) : null;
   if (cached) {
     if (cached.status === 'ok') {
       return { results: cached.data, pageCount: cached.pageCount };
@@ -150,20 +136,31 @@ async function searchWithCache(
 
   // 缓存未命中，发起网络请求
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const timeoutId = setTimeout(
+    () => controller.abort(new DOMException('Timeout', 'TimeoutError')),
+    timeoutMs,
+  );
 
   try {
-    const response = await fetch(url, {
+    const request = {
       headers: API_CONFIG.search.headers,
       signal: options.signal
         ? AbortSignal.any([controller.signal, options.signal])
         : controller.signal,
-    });
+    };
+    const response = await fetchCms(
+      apiSite,
+      url,
+      request,
+      timeoutMs,
+      apiSite.api,
+      options.lane,
+    );
 
     if (!response.ok) {
       if (response.status === 403) {
         if (useCache) {
-          setCachedSearchPage(apiSite.key, query, page, 'forbidden', []);
+          setCachedSearchPage(cacheKey, query, page, 'forbidden', []);
         }
       }
       return { results: [] };
@@ -195,18 +192,24 @@ async function searchWithCache(
     const pageCount = page === 1 ? data.pagecount || 1 : undefined;
     // 写入缓存（成功）
     if (useCache) {
-      setCachedSearchPage(apiSite.key, query, page, 'ok', results, pageCount);
+      setCachedSearchPage(cacheKey, query, page, 'ok', results, pageCount);
     }
     return { results, pageCount };
   } catch (error: any) {
+    if (error instanceof PublicHttpError && error.code === 'overloaded') {
+      options.onLocalOverload?.();
+      return { results: [] };
+    }
     // 识别被 AbortController 中止（超时）
     const aborted =
       error?.name === 'AbortError' ||
+      error?.name === 'TimeoutError' ||
+      (error instanceof PublicHttpError && error.code === 'timeout') ||
       error?.code === 20 ||
       error?.message?.includes('aborted');
     if (aborted && !options.signal?.aborted) {
       if (useCache) {
-        setCachedSearchPage(apiSite.key, query, page, 'timeout', []);
+        setCachedSearchPage(cacheKey, query, page, 'timeout', []);
       }
     }
     return { results: [] };
@@ -222,8 +225,10 @@ export async function searchFromApi(
 ): Promise<SearchResult[]> {
   try {
     const apiBaseUrl = apiSite.api;
-    const apiUrl =
-      apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
+    const apiUrl = buildCmsUrl(
+      apiBaseUrl,
+      `ac=videolist&wd=${encodeURIComponent(query)}`,
+    );
 
     // 使用新的缓存搜索函数处理第一页
     const firstPageResult = await searchWithCache(
@@ -235,6 +240,7 @@ export async function searchFromApi(
       options,
     );
     const results = firstPageResult.results;
+    if (options.firstPageOnly) return results;
     const pageCountFromFirst = firstPageResult.pageCount;
 
     const config = await getConfig();
@@ -250,11 +256,10 @@ export async function searchFromApi(
       const additionalPagePromises = [];
 
       for (let page = 2; page <= pagesToFetch + 1; page++) {
-        const pageUrl =
-          apiBaseUrl +
-          API_CONFIG.search.pagePath
-            .replace('{query}', encodeURIComponent(query))
-            .replace('{page}', page.toString());
+        const pageUrl = buildCmsUrl(
+          apiBaseUrl,
+          `ac=videolist&wd=${encodeURIComponent(query)}&pg=${page}`,
+        );
 
         const pagePromise = (async () => {
           // 使用新的缓存搜索函数处理分页
@@ -292,19 +297,29 @@ export async function searchFromApi(
 // 匹配 m3u8 链接的正则
 const M3U8_PATTERN = /(https?:\/\/[^"'\s]+?\.m3u8[^\s"']*)/gi;
 
-function buildApiUrl(apiBaseUrl: string, query: string): string {
-  return `${apiBaseUrl}${apiBaseUrl.includes('?') ? '&' : '?'}${query}`;
-}
-
-async function fetchDetailJson(detailUrl: string): Promise<any> {
+async function fetchDetailJson(
+  apiSite: ApiSite,
+  detailUrl: string,
+  options: Pick<SearchFromApiOptions, 'signal' | 'lane'>,
+): Promise<any> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
   try {
-    const response = await fetch(detailUrl, {
+    const request = {
       headers: API_CONFIG.detail.headers,
-      signal: controller.signal,
-    });
+      signal: options.signal
+        ? AbortSignal.any([controller.signal, options.signal])
+        : controller.signal,
+    };
+    const response = await fetchCms(
+      apiSite,
+      detailUrl,
+      request,
+      10000,
+      apiSite.api,
+      options.lane,
+    );
 
     if (!response.ok) {
       throw new Error(`详情请求失败: ${response.status}`);
@@ -319,6 +334,9 @@ async function fetchDetailJson(detailUrl: string): Promise<any> {
 export async function getDetailFromApi(
   apiSite: ApiSite,
   id: string,
+  options: Pick<SearchFromApiOptions, 'signal' | 'lane'> & {
+    exactId?: boolean;
+  } = {},
 ): Promise<SearchResult> {
   if (apiSite.detail) {
     return handleSpecialSourceDetail(id, apiSite);
@@ -326,14 +344,15 @@ export async function getDetailFromApi(
 
   const encodedId = encodeURIComponent(id);
   const detailUrls = [
-    buildApiUrl(apiSite.api, `ac=detail&ids=${encodedId}`),
-    buildApiUrl(apiSite.api, `ac=videolist&ids=${encodedId}`),
+    buildCmsUrl(apiSite.api, `ac=detail&ids=${encodedId}`),
+    buildCmsUrl(apiSite.api, `ac=videolist&ids=${encodedId}`),
   ];
 
   let lastError: unknown;
   for (const detailUrl of Array.from(new Set(detailUrls))) {
+    options.signal?.throwIfAborted();
     try {
-      const data = await fetchDetailJson(detailUrl);
+      const data = await fetchDetailJson(apiSite, detailUrl, options);
 
       if (
         !data ||
@@ -344,13 +363,21 @@ export async function getDetailFromApi(
         throw new Error('获取到的详情内容无效');
       }
 
-      const videoDetail = data.list[0] as ApiSearchItem;
+      const videoDetail = (
+        options.exactId
+          ? data.list.find((row: ApiSearchItem) => String(row?.vod_id) === id)
+          : data.list[0]
+      ) as ApiSearchItem;
       const result = toSearchResultFromApiItem(videoDetail, apiSite, id);
       if (!result) {
         throw new Error('获取到的详情内容无效');
       }
 
-      if (result.episodes.length === 0 && videoDetail.vod_content) {
+      if (
+        !options.exactId &&
+        result.episodes.length === 0 &&
+        typeof videoDetail.vod_content === 'string'
+      ) {
         const matches = videoDetail.vod_content.match(M3U8_PATTERN) || [];
         result.episodes = matches.map((link: string) =>
           link.replace(/^\$/, ''),
@@ -376,23 +403,28 @@ async function handleSpecialSourceDetail(
   id: string,
   apiSite: ApiSite,
 ): Promise<SearchResult> {
-  const detailUrl = `${apiSite.detail}/index.php/vod/detail/id/${id}.html`;
+  const detailUrl = `${apiSite.detail}/index.php/vod/detail/id/${encodeURIComponent(id)}.html`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-  const response = await fetch(detailUrl, {
-    headers: API_CONFIG.detail.headers,
-    signal: controller.signal,
-  });
-
-  clearTimeout(timeoutId);
-
-  if (!response.ok) {
-    throw new Error(`详情页请求失败: ${response.status}`);
+  let html: string;
+  try {
+    const response = await fetchCms(
+      apiSite,
+      detailUrl,
+      {
+        headers: API_CONFIG.detail.headers,
+        signal: controller.signal,
+      },
+      10000,
+      apiSite.detail,
+    );
+    if (!response.ok) throw new Error(`详情页请求失败: ${response.status}`);
+    html = await response.text();
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  const html = await response.text();
   let matches: string[] = [];
 
   if (apiSite.key === 'ffzy') {

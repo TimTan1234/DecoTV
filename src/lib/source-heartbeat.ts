@@ -6,9 +6,11 @@ import type {
   SourcePoolConfig,
 } from './admin.types';
 import { playbackRuntime } from './playback-runtime';
+import { isLocalHttpFailure } from './public-http-queue';
 import { subscriptionIdentity } from './source-pool-model';
 import { recentEvidence, SOURCE_POOL_POLICY } from './source-pool-policy';
 import { enqueueSourceTask } from './source-task-queue';
+import { tvboxAdmissionCurrent } from './tvbox/playback-evidence';
 import { guardedFetch } from './url-guard';
 
 export type VideoSourceEntry = AdminConfig['SourceConfig'][number];
@@ -642,6 +644,7 @@ export function extractFirstM3u8UrlFromVodList(list: unknown[]): string | null {
 export async function probeM3u8Throughput(
   m3u8Url: string,
   timeoutMs: number,
+  fetcher: typeof guardedFetch = guardedFetch,
 ): Promise<{
   ok: boolean;
   speedMbps?: number;
@@ -649,7 +652,10 @@ export async function probeM3u8Throughput(
   message?: string;
 }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(
+    () => controller.abort(new DOMException('Timeout', 'TimeoutError')),
+    timeoutMs,
+  );
   const mediaHeaders = {
     'User-Agent': DEFAULT_HEARTBEAT_HEADERS['User-Agent'],
     Accept: '*/*',
@@ -665,7 +671,7 @@ export async function probeM3u8Throughput(
 
   try {
     let playlistUrl = m3u8Url;
-    let playlistResp = await guardedFetch(playlistUrl, {
+    let playlistResp = await fetcher(playlistUrl, {
       cache: 'no-store',
       headers: mediaHeaders,
       signal: controller.signal,
@@ -674,6 +680,7 @@ export async function probeM3u8Throughput(
       return { ok: false, message: `m3u8 HTTP ${playlistResp.status}` };
     }
 
+    playlistUrl = playlistResp.url || playlistUrl;
     let lines = (await playlistResp.text())
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -696,7 +703,7 @@ export async function probeM3u8Throughput(
     );
     if (variantLine) {
       playlistUrl = new URL(variantLine, playlistUrl).toString();
-      playlistResp = await guardedFetch(playlistUrl, {
+      playlistResp = await fetcher(playlistUrl, {
         cache: 'no-store',
         headers: mediaHeaders,
         signal: controller.signal,
@@ -704,6 +711,7 @@ export async function probeM3u8Throughput(
       if (!playlistResp.ok) {
         return { ok: false, message: `子 m3u8 HTTP ${playlistResp.status}` };
       }
+      playlistUrl = playlistResp.url || playlistUrl;
       lines = (await playlistResp.text())
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -716,7 +724,7 @@ export async function probeM3u8Throughput(
     }
 
     const segUrl = new URL(firstSegLine, playlistUrl).toString();
-    const segResp = await guardedFetch(segUrl, {
+    const segResp = await fetcher(segUrl, {
       cache: 'no-store',
       headers: {
         ...mediaHeaders,
@@ -750,6 +758,7 @@ export async function probeM3u8Throughput(
     if (bytesRead === 0) return { ok: false, message: '媒体分片为空' };
     return { ok: true, speedMbps: measuredSpeed(), height };
   } catch (error) {
+    if (isLocalHttpFailure(error)) throw error;
     if (segStart && bytesRead > 0) {
       return { ok: true, speedMbps: measuredSpeed(), height };
     }
@@ -772,6 +781,10 @@ export async function probeM3u8Throughput(
 export async function probeVideoSource(
   source: VideoSourceEntry,
   timeoutMs = 8000,
+  transport: { cms: typeof guardedFetch; media: typeof guardedFetch } = {
+    cms: guardedFetch,
+    media: guardedFetch,
+  },
 ): Promise<SourceHeartbeatProbeResult> {
   if (!isHttpSourceApi(source.api)) {
     return {
@@ -785,11 +798,14 @@ export async function probeVideoSource(
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(
+    () => controller.abort(new DOMException('Timeout', 'TimeoutError')),
+    timeoutMs,
+  );
   const startedAt = Date.now();
 
   try {
-    const response = await guardedFetch(buildHeartbeatUrl(source.api), {
+    const response = await transport.cms(buildHeartbeatUrl(source.api), {
       cache: 'no-store',
       headers: DEFAULT_HEARTBEAT_HEADERS,
       signal: controller.signal,
@@ -849,7 +865,11 @@ export async function probeVideoSource(
     if (sampleM3u8) {
       const cdn = await playbackRuntime
         .backgroundCheck(() =>
-          probeM3u8Throughput(sampleM3u8, Math.max(timeoutMs, 8000)),
+          probeM3u8Throughput(
+            sampleM3u8,
+            Math.max(timeoutMs, 8000),
+            transport.media,
+          ),
         )
         .catch(() => null);
       // 排队超时不是源失效，跳过本次检测，避免误禁用。
@@ -898,6 +918,15 @@ export async function probeVideoSource(
       latencyMs,
     };
   } catch (error) {
+    if (isLocalHttpFailure(error))
+      return {
+        key: source.key,
+        name: source.name,
+        valid: false,
+        skipped: true,
+        status: 'skipped',
+        message: '本地请求队列繁忙或已取消，跳过本轮',
+      };
     const latencyMs = Date.now() - startedAt;
     const err = error as { name?: string; code?: number; message?: string };
     const isAbort =
@@ -942,13 +971,18 @@ export async function runWithConcurrency<T>(
 export function countActiveValidSources(
   sources: Pick<
     VideoSourceEntry,
-    'disabled' | 'lastHeartbeatStatus' | 'lastPlaybackAt' | 'playbackStatus'
+    | 'disabled'
+    | 'subscriptionSuspended'
+    | 'lastHeartbeatStatus'
+    | 'lastPlaybackAt'
+    | 'playbackStatus'
   >[],
   nowMs = Date.now(),
 ): number {
   return sources.filter(
     (source) =>
       !source.disabled &&
+      !source.subscriptionSuspended &&
       source.playbackStatus === 'passed' &&
       recentEvidence(source.lastPlaybackAt, nowMs),
   ).length;
@@ -961,6 +995,21 @@ export function recordPlaybackEvidence(
   peak = false,
 ): void {
   if (result.skipped) return;
+  if (
+    source.tvboxManaged &&
+    !tvboxAdmissionCurrent(source, Date.parse(at)) &&
+    result.valid
+  ) {
+    source.playbackStatus = 'unverified';
+    return;
+  }
+  if (
+    source.tvboxManaged &&
+    result.valid &&
+    result.playbackStatus === 'unverified' &&
+    source.playbackStatus === 'passed'
+  )
+    return;
   source.playbackStatus =
     result.playbackStatus || (result.valid ? 'unverified' : 'failed');
   if (source.playbackStatus === 'unverified') return;
@@ -1063,7 +1112,8 @@ async function executeSourceHeartbeat(
   const nowIso = (options.now || new Date()).toISOString();
 
   const isEligible = (source: VideoSourceEntry) =>
-    !source.disabled || source.disabledByHeartbeat === true;
+    !source.subscriptionSuspended &&
+    (!source.disabled || source.disabledByHeartbeat === true);
 
   // 仅检测：当前启用的源，或由心跳自动禁用的源；管理员手动禁用的源保持不动
   const snapshotSources = Array.isArray(config.SourceConfig)
@@ -1111,6 +1161,8 @@ async function executeSourceHeartbeat(
       !source ||
       !isEligible(source) ||
       snapshotSources.find((s) => s.key === result.key)?.api !== source.api ||
+      snapshotSources.find((s) => s.key === result.key)?.tvboxManaged !==
+        source.tvboxManaged ||
       snapshotSources.find((s) => s.key === result.key)?.endpointRevision !==
         source.endpointRevision ||
       Date.parse(source.lastHeartbeatAt || '') > Date.parse(nowIso)

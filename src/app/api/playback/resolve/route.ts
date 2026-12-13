@@ -30,10 +30,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Missing url' }, { status: 400 });
   }
 
-  const resolution = await resolveExternalPlaybackUrl(rawUrl);
-  let playbackUrl = resolution.resolvedUrl || rawUrl;
-  let proxied = false;
-
   if (source && source !== 'private_library') {
     if (!(await findApiSite(source, username))) {
       return NextResponse.json(
@@ -42,6 +38,12 @@ export async function GET(request: NextRequest) {
       );
     }
   }
+
+  const resolution = await resolveExternalPlaybackUrl(rawUrl, {
+    signal: request.signal,
+  });
+  let playbackUrl = resolution.resolvedUrl || rawUrl;
+  let proxied = false;
 
   try {
     const config = await getConfig();

@@ -11,6 +11,7 @@ import {
   runSourceHeartbeat,
   type VideoSourceEntry,
 } from '@/lib/source-heartbeat';
+import { createServerSourceProbe } from '@/lib/source-heartbeat-server';
 
 export const runtime = 'nodejs';
 
@@ -70,7 +71,9 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const result = await runSourceHeartbeat(tempConfig);
+      const result = await runSourceHeartbeat(tempConfig, {
+        probeFn: createServerSourceProbe(false),
+      });
       return NextResponse.json(
         {
           ok: true,
@@ -111,6 +114,7 @@ export async function POST(request: NextRequest) {
 
     if (action === 'run') {
       const result = await runSourceHeartbeat(adminConfig, {
+        probeFn: createServerSourceProbe(true),
         getLatestConfig: getConfig,
         persistConfig: persistAdminConfigMutation,
       });

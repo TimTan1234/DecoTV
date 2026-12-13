@@ -1,9 +1,12 @@
-/* eslint-disable no-console */
-
 import { NextRequest, NextResponse } from 'next/server';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import { resolveAdultFilter } from '@/lib/adult-filter';
-import { getConfig } from '@/lib/config';
+import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
+import { getConfig, getUserEnabledApiKeys } from '@/lib/config';
+import { fetchPublicHttp, PublicHttpError } from '@/lib/public-http';
+import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
+import { trustedCmsOrigin } from '@/lib/source-heartbeat-server';
 
 export const runtime = 'nodejs';
 export const fetchCache = 'force-no-store';
@@ -30,6 +33,9 @@ const BROWSER_HEADERS: Record<string, string> = {
   Pragma: 'no-cache',
 };
 
+const noStore = { 'Cache-Control': 'private, no-store' };
+const publicQueryKeys = new Set(['ac', 'wd', 'pg', 'ids', 't', 'h']);
+
 interface MinimalSource {
   key?: string;
   name?: string;
@@ -42,7 +48,6 @@ function corsHeaders(): Record<string, string> {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Accept',
-    'Cache-Control': 'public, max-age=300, stale-while-revalidate=60',
   };
 }
 
@@ -97,6 +102,23 @@ function findMatchedAdultSource(
   return null;
 }
 
+function authenticatedCmsUser(request: NextRequest, local: boolean) {
+  const login = getAuthInfoFromCookie(request);
+  const password = process.env.PASSWORD;
+  if (!password || !login) return false;
+  if (local) return login.password === password;
+  if (
+    !login.username ||
+    !login.signature ||
+    !/^[\da-f]{64}$/i.test(login.signature)
+  )
+    return false;
+  const expected = createHmac('sha256', password)
+    .update(login.username)
+    .digest();
+  return timingSafeEqual(expected, Buffer.from(login.signature, 'hex'));
+}
+
 export async function GET(request: NextRequest) {
   const startTime = Date.now();
   const { searchParams } = new URL(request.url);
@@ -105,13 +127,15 @@ export async function GET(request: NextRequest) {
   if (!targetUrl) {
     return NextResponse.json(
       { error: 'Missing url parameter', code: 'MISSING_URL' },
-      { status: 400 },
+      { status: 400, headers: noStore },
     );
   }
 
   let decodedUrl: string;
   try {
-    decodedUrl = decodeURIComponent(targetUrl);
+    decodedUrl = /^https?:\/\//i.test(targetUrl)
+      ? targetUrl
+      : decodeURIComponent(targetUrl);
   } catch (error) {
     return NextResponse.json(
       {
@@ -119,7 +143,7 @@ export async function GET(request: NextRequest) {
         code: 'DECODE_ERROR',
         details: String(error),
       },
-      { status: 400 },
+      { status: 400, headers: noStore },
     );
   }
 
@@ -127,14 +151,12 @@ export async function GET(request: NextRequest) {
     pattern.test(decodedUrl),
   );
   if (!isAllowed) {
-    console.warn('[CMS Proxy] 🚫 Blocked by allowlist:', decodedUrl);
     return NextResponse.json(
       {
         error: 'URL is blocked by allowlist',
         code: 'BLOCKED',
-        target: decodedUrl,
       },
-      { status: 403 },
+      { status: 403, headers: noStore },
     );
   }
 
@@ -147,11 +169,7 @@ export async function GET(request: NextRequest) {
       searchParams,
       config.SiteConfig.DisableYellowFilter,
     );
-  } catch (err) {
-    console.warn(
-      '[CMS Proxy] ⚠️ Failed to read config, fallback to safe mode:',
-      err,
-    );
+  } catch {
     const adultParam = searchParams.get('adult');
     const filterParam = searchParams.get('filter');
     shouldFilterAdult = !(
@@ -168,11 +186,6 @@ export async function GET(request: NextRequest) {
       const matchedAdultSource = findMatchedAdultSource(decodedUrl, allSources);
 
       if (matchedAdultSource) {
-        console.log(
-          `[CMS Proxy] 🚫 Blocked adult source request: ${matchedAdultSource.key || 'unknown'} (${matchedAdultSource.name || 'unknown'})`,
-        );
-        console.log(`[CMS Proxy] 🚫 Target URL: ${decodedUrl}`);
-
         return NextResponse.json(
           {
             code: 1,
@@ -185,153 +198,117 @@ export async function GET(request: NextRequest) {
           },
           {
             status: 200,
-            headers: corsHeaders(),
+            headers: noStore,
           },
         );
       }
-    } catch (err) {
-      // Config inspection failures should not block proxy requests.
-      console.warn('[CMS Proxy] ⚠️ Failed while checking adult sources:', err);
+    } catch {
+      // Config inspection failure leaves the public-only transport policy in place.
     }
   }
 
-  console.log('[CMS Proxy] 📡 Fetching:', decodedUrl);
-
   try {
-    let origin = '';
-    try {
-      origin = new URL(decodedUrl).origin;
-    } catch {
-      origin = '';
-    }
-
-    const headers: Record<string, string> = { ...BROWSER_HEADERS };
-    if (origin) {
-      headers.Referer = `${origin}/`;
-      headers.Origin = origin;
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20_000);
-
-    try {
-      const response = await fetch(decodedUrl, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-        cache: 'no-store',
-      });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = await response.text().catch(() => '');
-        console.error(
-          '[CMS Proxy] ❌ Upstream error:',
-          response.status,
-          errorText.substring(0, 200),
-        );
-        return NextResponse.json(
-          {
-            error: `Upstream server responded with ${response.status}`,
-            code: 'UPSTREAM_ERROR',
-            status: response.status,
-            target: decodedUrl,
-          },
-          {
-            status: 502,
-            headers: corsHeaders(),
-          },
-        );
-      }
-
-      const contentType = response.headers.get('content-type') || '';
-      const text = await response.text();
-      const elapsed = Date.now() - startTime;
-
+    const target = new URL(decodedUrl);
+    const configured = config?.SourceConfig.filter((source) => {
       try {
-        const cleanText = text.trim().replace(/^\uFEFF/, '');
-        const data = JSON.parse(cleanText);
-        return NextResponse.json(data, {
-          headers: {
-            ...corsHeaders(),
-            'X-Proxy-Time': `${elapsed}ms`,
-          },
-        });
+        const base = new URL(source.api);
+        return (
+          base.origin === target.origin &&
+          base.pathname === target.pathname &&
+          [...base.searchParams].every(([key, value]) =>
+            target.searchParams.getAll(key).includes(value),
+          )
+        );
       } catch {
-        return new NextResponse(text, {
-          status: 200,
-          headers: {
-            'Content-Type': contentType || 'text/plain; charset=utf-8',
-            ...corsHeaders(),
-            'X-Proxy-Time': `${elapsed}ms`,
-          },
-        });
+        return false;
       }
-    } catch (fetchError) {
-      clearTimeout(timeoutId);
-      throw fetchError;
+    });
+    const auth = verifyApiAuth(request);
+    const enabledKeys = config && getUserEnabledApiKeys(config, auth.username);
+    const origin = request.headers.get('origin');
+    const sameOrigin =
+      request.headers.get('sec-fetch-site') !== 'cross-site' &&
+      (!origin ||
+        origin === request.nextUrl.origin ||
+        origin === getEffectiveRequestOrigin(request));
+    const authorized = configured?.find(
+      (source) =>
+        !source.disabled &&
+        !source.subscriptionSuspended &&
+        (!enabledKeys || enabledKeys.has(source.key)) &&
+        trustedCmsOrigin(source),
+    );
+    const trustedOrigin =
+      authorized &&
+      auth.isValid &&
+      auth.role !== 'guest' &&
+      sameOrigin &&
+      authenticatedCmsUser(request, auth.isLocalMode)
+        ? trustedCmsOrigin(authorized)
+        : undefined;
+    const cacheHeaders =
+      config &&
+      !configured?.length &&
+      !request.headers.has('cookie') &&
+      !request.headers.has('authorization') &&
+      [...target.searchParams.keys()].every((key) => publicQueryKeys.has(key))
+        ? {
+            ...corsHeaders(),
+            'Cache-Control': 'public, max-age=300, stale-while-revalidate=60',
+          }
+        : noStore;
+    const response = await fetchPublicHttp(decodedUrl, {
+      headers: {
+        ...BROWSER_HEADERS,
+        Referer: `${target.origin}/`,
+        Origin: target.origin,
+      },
+      contextHeaders: true,
+      signal: request.signal,
+      timeoutMs: 20000,
+      maxBytes: 4 * 1024 * 1024,
+      trustedOrigin,
+      trustedPath: trustedOrigin ? target.pathname : undefined,
+      trustedQuery: trustedOrigin ? target.search : undefined,
+    });
+    if (!response.ok) {
+      return NextResponse.json(
+        {
+          error: `Upstream server responded with ${response.status}`,
+          code: 'UPSTREAM_ERROR',
+          status: response.status,
+        },
+        { status: 502, headers: noStore },
+      );
+    }
+    const text = await response.text();
+    const headers = {
+      ...cacheHeaders,
+      'X-Proxy-Time': `${Date.now() - startTime}ms`,
+    };
+    try {
+      return NextResponse.json(JSON.parse(text.trim().replace(/^\uFEFF/, '')), {
+        headers,
+      });
+    } catch {
+      return new NextResponse(text, {
+        headers: { ...headers, 'Content-Type': 'text/plain; charset=utf-8' },
+      });
     }
   } catch (error) {
-    const elapsed = Date.now() - startTime;
-    console.error('[CMS Proxy] ❌ Error after', elapsed, 'ms:', error);
-
-    let errorCode = 'UNKNOWN_ERROR';
-    let errorMessage = 'Proxy request failed';
-    let statusCode = 502;
-
-    if (error instanceof Error) {
-      const errName = error.name;
-      const errMsg = error.message;
-
-      if (errName === 'AbortError' || errMsg.includes('aborted')) {
-        errorCode = 'TIMEOUT';
-        errorMessage = 'Request timeout (20s)';
-        statusCode = 504;
-      } else if (
-        errMsg.includes('ENOTFOUND') ||
-        errMsg.includes('getaddrinfo')
-      ) {
-        errorCode = 'DNS_ERROR';
-        errorMessage = 'Failed to resolve target domain';
-      } else if (errMsg.includes('ECONNREFUSED')) {
-        errorCode = 'CONNECTION_REFUSED';
-        errorMessage = 'Target server refused connection';
-      } else if (
-        errMsg.includes('ECONNRESET') ||
-        errMsg.includes('socket hang up')
-      ) {
-        errorCode = 'CONNECTION_RESET';
-        errorMessage = 'Connection reset by peer';
-      } else if (errMsg.includes('ETIMEDOUT')) {
-        errorCode = 'CONNECT_TIMEOUT';
-        errorMessage = 'Connection timeout';
-        statusCode = 504;
-      } else if (
-        errMsg.includes('certificate') ||
-        errMsg.includes('SSL') ||
-        errMsg.includes('TLS')
-      ) {
-        errorCode = 'SSL_ERROR';
-        errorMessage = 'SSL/TLS certificate error';
-      } else if (errMsg.includes('EHOSTUNREACH')) {
-        errorCode = 'HOST_UNREACHABLE';
-        errorMessage = 'Host unreachable';
-      } else {
-        errorMessage = errMsg;
-      }
-    }
-
+    const code = error instanceof PublicHttpError ? error.code : 'network';
     return NextResponse.json(
+      { error: 'Proxy request failed', code: code.toUpperCase() },
       {
-        error: errorMessage,
-        code: errorCode,
-        target: decodedUrl,
-        elapsed: `${elapsed}ms`,
-        details: error instanceof Error ? error.message : String(error),
-      },
-      {
-        status: statusCode,
-        headers: corsHeaders(),
+        status:
+          code === 'timeout'
+            ? 504
+            : code === 'unsafe'
+              ? 403
+              : code === 'overloaded'
+                ? 503
+                : 502,
+        headers: noStore,
       },
     );
   }

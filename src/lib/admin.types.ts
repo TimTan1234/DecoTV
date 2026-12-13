@@ -30,6 +30,26 @@ export interface SourceHeartbeatConfig {
 }
 
 export interface SourceConfigEntry {
+  tvboxManaged?: boolean;
+  tvboxBinding?: boolean;
+  subscriptionManaged?: boolean;
+  subscriptionSuspended?: boolean;
+  tvboxPlaybackEvidence?: {
+    candidateKey: string;
+    result: 'passed';
+    endpointId: string;
+    endpointRevision: number;
+    transactionId: string;
+    actor: string;
+    videoId: string;
+    episode: number;
+    verifiedAt: string;
+    expiresAt: string;
+    observedMs: number;
+    advancedSeconds: number;
+    decodedFrames?: number;
+  };
+  tvboxPlaybackVerifiedAt?: string;
   legacyUnresolved?: boolean;
   endpointId?: string;
   endpointRevision?: number;
@@ -80,11 +100,16 @@ export interface SourceConfigEntry {
   addedByPool?: boolean; // 由候选源池补进或换入
 }
 
+export type SubscriptionFormat = 'decotv' | 'tvbox';
+
 export interface SourcePoolSubscription {
+  format?: SubscriptionFormat;
+  contentDigest?: string;
   subscriptionId?: string;
   revision?: number;
   priority?: number;
   lastListing?: { key: string; name: string; api: string; detail?: string }[];
+  lastCompleteListing?: SourcePoolSubscription['lastListing'];
   pendingSnapshot?: {
     id: string;
     at: string;
@@ -103,6 +128,7 @@ export interface SourcePoolSubscription {
   enabled: boolean;
   lastValidCount?: number;
   lastSuccessAt?: string;
+  lastPartialAt?: string;
   lastAttemptAt?: string;
   failureCount?: number;
   nextRetryAt?: string;

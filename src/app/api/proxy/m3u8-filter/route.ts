@@ -16,8 +16,8 @@ import {
 import {
   fetchWithValidatedRedirects,
   normalizeHeaderUrl,
-  validateProxyTargetUrl,
 } from '@/lib/proxy-security';
+import { isLocalHttpFailure, PublicHttpError } from '@/lib/public-http-queue';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
 
 export const runtime = 'nodejs';
@@ -316,15 +316,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 403 });
   }
 
-  try {
-    await validateProxyTargetUrl(decodedUrl);
-  } catch (e: any) {
-    return NextResponse.json(
-      { error: e?.message || 'Invalid url' },
-      { status: 400 },
-    );
-  }
-
   const ua = request.headers.get('user-agent') || DEFAULT_UA;
 
   // 上游资源站常按 Referer/Origin 做白名单校验。优先级：
@@ -421,6 +412,7 @@ export async function GET(request: Request) {
         decodedUrl,
         {
           cache: 'no-store',
+          signal: request.signal,
           headers: buildUpstreamHeaders(
             attempt.referer,
             attempt.userAgent,
@@ -428,6 +420,7 @@ export async function GET(request: Request) {
           ),
         },
         {
+          lane: 'media',
           timeoutMs: index === 0 ? FETCH_TIMEOUT_MS : FETCH_RETRY_TIMEOUT_MS,
           maxRedirects: MAX_REDIRECTS,
         },
@@ -442,6 +435,19 @@ export async function GET(request: Request) {
       lastErrorMessage = `HTTP ${response.status}`;
       await response.body?.cancel().catch(() => undefined);
     } catch (e: any) {
+      if (e instanceof PublicHttpError && e.code === 'unsafe')
+        return NextResponse.json({ error: 'Invalid URL' }, { status: 400 });
+      if (isLocalHttpFailure(e))
+        return NextResponse.json(
+          { error: 'Local media request unavailable' },
+          {
+            status: 503,
+            headers: {
+              'X-DecoTV-Local-Overload': '1',
+              'Cache-Control': 'no-store',
+            },
+          },
+        );
       lastErrorMessage = e?.message || 'unknown';
       continue;
     }
