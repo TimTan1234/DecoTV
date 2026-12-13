@@ -20,6 +20,12 @@ browser ──> decotv-core ──(internal network, bearer token)──> tvbox-
 Media bytes never pass through the adapter. The browser fetches media
 directly, or through DecoTV's signed HLS proxy when a `Referer` is required.
 
+## Image builds
+
+See [构建与发布指南](BUILD.md) for the manual GitHub Actions workflow and
+local build. This overlay expects the paired backend with bundled Guard
+libraries. Remove the old /app/guard-libs bind mount when migrating.
+
 ## Files
 
 | File                          | Purpose                                                                |
@@ -98,9 +104,8 @@ against the playlist directory.
 ## Meow container requirements (found in the PoC)
 
 1. Meow `trim-guard-libs.sh` strips `natives/linux_64/libunicorn_java.so`
-   from `unicorn-1.0.15.jar`. Mount an untrimmed Guard library directory
-   read-only (`MEOW_GUARD_LIBS`). The in-image path depends on the Meow build;
-   check it before use.
+   from `unicorn-1.0.15.jar`. The paired build skips that trim step.
+   Older upstream images still need their own untrimmed library mount.
 2. A non-root, read-only container needs `HOME=/data` and
    `_JAVA_OPTIONS=-Duser.home=/data -Djava.io.tmpdir=/work/tmp`. `/work/tmp`
    must be an `exec` tmpfs because Guard maps `libunicorn.so` from it; `/tmp`
@@ -138,11 +143,12 @@ export TVBOX_BRIDGE_CONFIG_ID=fty-reviewed-2026-12
 export BRIDGE_PLUGIN_SHA256=$(sha256sum /srv/meow-approved/spider.jar | cut -d' ' -f1)
 export BRIDGE_REVISION=1
 export BRIDGE_APPROVED_SOURCES=BttwooGuard,NmyswvGuard
-export MEOW_IMAGE=meow-apiserver@sha256:<digest>
-export ADAPTER_IMAGE=tvbox-bridge-meow@sha256:<digest>
+# Set MEOW_IMAGE and ADAPTER_IMAGE from the generated bridge-images.env.
+set -a
+. ./bridge-images.env
+set +a
 export MEOW_APPROVED_DIR=/srv/meow-approved
 export MEOW_RUNTIME_DATA=/srv/meow-runtime
-export MEOW_GUARD_LIBS=/srv/guard-libs
 docker compose -f <your-decotv-compose.yml> -f deploy/tvbox-bridge-meow/compose.yml \
   --profile tvbox-bridge-meow up -d
 ```
