@@ -226,7 +226,11 @@ export async function POST(request: NextRequest) {
     forgetBridgeMedia(
       keep,
       next.enabled
-        ? { revision: next.revision, identity: next.identity }
+        ? {
+            revision: next.revision,
+            identity: next.identity,
+            autoRecovery: next.autoRecovery === true,
+          }
         : undefined,
     );
     forgetBridgeSites(keep);

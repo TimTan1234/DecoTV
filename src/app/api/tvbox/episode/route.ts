@@ -7,7 +7,10 @@ import {
   shouldUseServerSideEpisodeProxy,
 } from '@/lib/episode-rewriter';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
-import { resolveBridgeEpisode } from '@/lib/tvbox/playback-cache';
+import {
+  createBridgeResolveGuard,
+  resolveBridgeEpisode,
+} from '@/lib/tvbox/playback-cache';
 
 export const runtime = 'nodejs';
 
@@ -26,34 +29,62 @@ export async function GET(request: NextRequest) {
   const username =
     getAuthInfoFromCookie(request)?.username ||
     (authResult.isLocalMode ? '__local__' : '');
-  const resolution = await resolveBridgeEpisode(
-    `${request.nextUrl.pathname}${request.nextUrl.search}`,
-    {
-      username,
-      origin: getEffectiveRequestOrigin(request),
-      signal: request.signal,
-    },
-  );
-  if (!resolution || resolution.error || !resolution.resolvedUrl) {
-    return NextResponse.json(
-      { error: resolution?.error || '无效的 Bridge 集数引用' },
-      {
-        status:
-          !resolution || resolution.bridgeCode === 'invalid-reference'
-            ? 400
-            : 502,
-        headers: noStore,
-      },
-    );
-  }
-  let target = resolution.resolvedUrl;
-  if (resolution.mediaType === 'hls') {
-    const config = await getConfig().catch(() => null);
-    if (resolution.referer || shouldUseServerSideEpisodeProxy(config, request))
-      target = buildFilterProxyUrl(request, target, resolution.referer);
-  }
-  return new NextResponse(null, {
-    status: 302,
-    headers: { ...noStore, Location: target },
+  const rawRef = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+  const origin = getEffectiveRequestOrigin(request);
+  const bridgeGuard = createBridgeResolveGuard(rawRef, {
+    username,
+    origin,
   });
+  try {
+    const resolution = await resolveBridgeEpisode(rawRef, {
+      username,
+      origin,
+      signal: request.signal,
+      guard: bridgeGuard,
+    });
+    if (!resolution || resolution.error || !resolution.resolvedUrl) {
+      return NextResponse.json(
+        {
+          error: resolution?.error || '无效的 Bridge 集数引用',
+          ...(resolution?.bridgeCode
+            ? { bridgeCode: resolution.bridgeCode }
+            : {}),
+        },
+        {
+          status:
+            !resolution || resolution.bridgeCode === 'invalid-reference'
+              ? 400
+              : 502,
+          headers: noStore,
+        },
+      );
+    }
+    let target = resolution.resolvedUrl;
+    if (resolution.mediaType === 'hls') {
+      const config = await getConfig().catch(() => null);
+      if (
+        resolution.referer ||
+        shouldUseServerSideEpisodeProxy(config, request)
+      )
+        target = buildFilterProxyUrl(request, target, resolution.referer);
+    }
+    if (bridgeGuard) {
+      const finalFailure = await bridgeGuard.verify();
+      if (finalFailure) {
+        return NextResponse.json(
+          {
+            error: finalFailure.error || 'Bridge 站点未批准',
+            bridgeCode: finalFailure.bridgeCode,
+          },
+          { status: 502, headers: noStore },
+        );
+      }
+    }
+    return new NextResponse(null, {
+      status: 302,
+      headers: { ...noStore, Location: target },
+    });
+  } finally {
+    bridgeGuard?.release();
+  }
 }

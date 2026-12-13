@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { bridgeApi, BridgeError } from './bridge-client';
 import {
   bridgeScope,
+  identityTag,
   noteBridgeStage,
   parseBridgeEpisodeReference,
   referenceMatchesSite,
@@ -39,12 +40,21 @@ type Media = {
   version: string;
 };
 type Entry = { media: Media; expires: number; minted: number };
+type RevocationCode = 'not-approved' | 'reference-stale';
 type InFlightRecord = {
   key: string;
   refreshKey?: string;
   gen: number;
-  revoked: boolean;
+  revokedCode?: RevocationCode;
   promise: Promise<Media>;
+};
+type ResolveContext = {
+  source: string;
+  revision: number;
+  tag: string;
+  auto: boolean;
+  revokedCode?: RevocationCode;
+  autoRevoked: boolean;
 };
 const globalCache = globalThis as typeof globalThis & {
   decotvBridgePlaybackV2?: {
@@ -53,6 +63,7 @@ const globalCache = globalThis as typeof globalThis & {
     refreshPending: Map<string, Promise<Media>>;
     generation: Map<string, number>;
     inFlight: Set<InFlightRecord>;
+    activeResolves: Set<ResolveContext>;
     seq: number;
   };
 };
@@ -62,11 +73,13 @@ const cache = (globalCache.decotvBridgePlaybackV2 ??= {
   refreshPending: new Map(),
   generation: new Map(),
   inFlight: new Set(),
+  activeResolves: new Set(),
   seq: 0,
 });
 cache.refreshPending ??= new Map();
 cache.generation ??= new Map();
 cache.inFlight ??= new Set();
+cache.activeResolves ??= new Set();
 cache.seq ??= 0;
 
 const ERRORS: Record<string, string> = {
@@ -85,10 +98,16 @@ const ERRORS: Record<string, string> = {
   'auto-not-allowed': 'Bridge 站点未允许参与自动换源',
 };
 
+export type ForgetBridgeScope = {
+  revision?: number;
+  identity?: string;
+  autoRecovery?: boolean;
+};
+
 function keyMatchesKeep(
   key: string,
   keep?: Set<string>,
-  scope?: { revision?: number; identity?: string },
+  scope?: ForgetBridgeScope,
 ): boolean {
   if (!keep) return false;
   try {
@@ -105,10 +124,23 @@ function keyMatchesKeep(
   }
 }
 
+function keyInvalidationCode(
+  key: string,
+  keep?: Set<string>,
+): 'not-approved' | 'reference-stale' {
+  if (!keep) return 'not-approved';
+  try {
+    const parts = JSON.parse(key) as [string, string, number, string];
+    return keep.has(parts[1]) ? 'reference-stale' : 'not-approved';
+  } catch {
+    return 'not-approved';
+  }
+}
+
 function hasActiveInFlight(key: string): boolean {
   if (cache.pending.has(key)) return true;
   for (const record of cache.inFlight) {
-    if (record.key === key && !record.revoked) return true;
+    if (record.key === key && !record.revokedCode) return true;
   }
   return false;
 }
@@ -120,12 +152,12 @@ function releaseGenerationIfUnused(key: string) {
 }
 
 /**
- * Drop media cache entries and invalidate in-flight requests for revoked or
- * superseded sources (revocation, re-approval, identity change, disable).
+ * Drop media cache entries and invalidate all active/in-flight resolve
+ * lifecycles for revoked, disabled, or identity/revision-superseded sources.
  */
 export function forgetBridgeMedia(
   keep?: Set<string>,
-  scope?: { revision?: number; identity?: string },
+  scope?: ForgetBridgeScope,
 ) {
   for (const key of cache.entries.keys()) {
     if (!keyMatchesKeep(key, keep, scope)) {
@@ -153,8 +185,31 @@ export function forgetBridgeMedia(
   }
   for (const record of cache.inFlight) {
     if (!keyMatchesKeep(record.key, keep, scope)) {
-      record.revoked = true;
+      const code = keyInvalidationCode(record.key, keep);
+      if (code === 'not-approved' || !record.revokedCode) {
+        record.revokedCode = code;
+      }
       cache.generation.delete(record.key);
+    }
+  }
+  const scopeTag =
+    scope?.identity !== undefined ? identityTag(scope.identity) : undefined;
+  for (const ctx of cache.activeResolves) {
+    if (!keep || !keep.has(ctx.source)) {
+      ctx.revokedCode = 'not-approved';
+      continue;
+    }
+    if (
+      (scope?.revision !== undefined && ctx.revision !== scope.revision) ||
+      (scopeTag !== undefined && ctx.tag !== scopeTag)
+    ) {
+      if (!ctx.revokedCode) {
+        ctx.revokedCode = 'reference-stale';
+      }
+      continue;
+    }
+    if (scope?.autoRecovery === false && ctx.auto) {
+      ctx.autoRevoked = true;
     }
   }
   for (const key of cache.generation.keys()) {
@@ -314,6 +369,93 @@ export type BridgeResolution = PlaybackUrlResolution & {
   bridgeCode?: string;
 };
 
+export type BridgeResolveGuard = {
+  /** Synchronous check of in-process revocation, identity/revision or autoRecovery invalidation. */
+  check(): BridgeResolution | null;
+  /** Async check: verifies guard state AND current user/site permissions via findApiSite(). */
+  verify(): Promise<BridgeResolution | null>;
+  /** Unregister this lifecycle context from cache.activeResolves (idempotent). */
+  release(): void;
+  /** Internal context shared with resolveBridgeEpisode() within the same HTTP request. */
+  readonly context: ResolveContext | null;
+};
+
+function buildBridgeFailure(rawUrl: string, code: string): BridgeResolution {
+  return {
+    originalUrl: rawUrl,
+    resolvedUrl: '',
+    mediaType: 'unknown',
+    resolved: false,
+    error: ERRORS[code] || `Bridge 解析失败（${code}）`,
+    bridgeCode: code,
+  };
+}
+
+/**
+ * Create a request-level Bridge approval lifecycle guard spanning an entire
+ * HTTP handler (initial site lookup, resolve, config read, probe, refresh and
+ * final response generation). Returns null immediately for non-Bridge URLs so
+ * native CMS requests incur zero overhead.
+ */
+export function createBridgeResolveGuard(
+  rawUrl: string,
+  {
+    username,
+    origin,
+    auto = false,
+    source,
+  }: {
+    username: string;
+    origin: string;
+    auto?: boolean;
+    source?: string;
+  },
+): BridgeResolveGuard | null {
+  const ref = parseBridgeEpisodeReference(rawUrl, origin);
+  if (!ref) return null;
+  const fail = (code: string) => buildBridgeFailure(rawUrl, code);
+  if (!ref.ok || (source && source !== ref.source)) {
+    return {
+      check: () => fail('invalid-reference'),
+      verify: async () => fail('invalid-reference'),
+      release: () => undefined,
+      context: null,
+    };
+  }
+  const ctx: ResolveContext = {
+    source: ref.source,
+    revision: ref.revision,
+    tag: ref.tag,
+    auto,
+    revokedCode: undefined,
+    autoRevoked: false,
+  };
+  cache.activeResolves.add(ctx);
+  let released = false;
+  const check = (): BridgeResolution | null => {
+    if (ctx.revokedCode) return fail(ctx.revokedCode);
+    if (ctx.autoRevoked) return fail('auto-not-allowed');
+    return null;
+  };
+  const verify = async (): Promise<BridgeResolution | null> => {
+    const syncFailure = check();
+    if (syncFailure) return syncFailure;
+    const currentSite = await findApiSite(ref.source, username);
+    const postLookupFailure = check();
+    if (postLookupFailure) return postLookupFailure;
+    if (!currentSite?.bridgeSourceId) return fail('not-approved');
+    if (auto && !currentSite.bridgeAuto) return fail('auto-not-allowed');
+    if (!referenceMatchesSite(ref, currentSite)) return fail('reference-stale');
+    return null;
+  };
+  const release = () => {
+    if (released) return;
+    released = true;
+    cache.activeResolves.delete(ctx);
+  };
+  return { check, verify, release, context: ctx };
+}
+
 /** Returns null when `rawUrl` is not a Bridge episode reference. */
 export async function resolveBridgeEpisode(
   rawUrl: string,
@@ -325,6 +467,7 @@ export async function resolveBridgeEpisode(
     failedVersion,
     auto = false,
     source,
+    guard,
   }: {
     username: string;
     origin: string;
@@ -336,46 +479,79 @@ export async function resolveBridgeEpisode(
     auto?: boolean;
     /** Source the caller claims the episode belongs to; must match the reference. */
     source?: string;
+    /** Optional HTTP request-level lifecycle guard shared across probe/resolve/episode routes. */
+    guard?: BridgeResolveGuard | null;
   },
 ): Promise<BridgeResolution | null> {
   const ref = parseBridgeEpisodeReference(rawUrl, origin);
   if (!ref) return null;
-  const fail = (code: string): BridgeResolution => ({
-    originalUrl: rawUrl,
-    resolvedUrl: '',
-    mediaType: 'unknown',
-    resolved: false,
-    error: ERRORS[code] || `Bridge 解析失败（${code}）`,
-    bridgeCode: code,
-  });
+  const fail = (code: string): BridgeResolution =>
+    buildBridgeFailure(rawUrl, code);
   if (!ref.ok || (source && source !== ref.source))
     return fail('invalid-reference');
-  // Current approval, identity and the user's own source permissions.
-  const site = await findApiSite(ref.source, username);
-  if (!site?.bridgeSourceId) return fail('not-approved');
-  if (auto && !site.bridgeAuto) return fail('auto-not-allowed');
-  if (!referenceMatchesSite(ref, site)) return fail('reference-stale');
-  const ids = {
-    videoId: ref.videoId,
-    lineId: ref.lineId,
-    episodeId: ref.episodeId,
+  // Reuse the outer HTTP request's ResolveContext when provided; otherwise
+  // register a standalone context synchronously BEFORE any await.
+  const ownsContext = !guard?.context;
+  const ctx: ResolveContext = guard?.context ?? {
+    source: ref.source,
+    revision: ref.revision,
+    tag: ref.tag,
+    auto,
+    revokedCode: undefined,
+    autoRevoked: false,
   };
-  const key = JSON.stringify([
-    username,
-    site.key,
-    site.bridgeRevision,
-    site.bridgeIdentity,
-    ref.videoId,
-    ref.lineId,
-    ref.episodeId,
-  ]);
+  if (ownsContext) {
+    cache.activeResolves.add(ctx);
+  }
+  const checkContext = (): BridgeResolution | null => {
+    if (ctx.revokedCode) return fail(ctx.revokedCode);
+    if (ctx.autoRevoked) return fail('auto-not-allowed');
+    return null;
+  };
+  const validateSite = (
+    currentSite: ApiSite | undefined,
+  ): BridgeResolution | null => {
+    const ctxFailure = checkContext();
+    if (ctxFailure) return ctxFailure;
+    if (!currentSite?.bridgeSourceId) return fail('not-approved');
+    if (auto && !currentSite.bridgeAuto) return fail('auto-not-allowed');
+    if (!referenceMatchesSite(ref, currentSite)) return fail('reference-stale');
+    return null;
+  };
   try {
-    if (ref.expired && !(await verifyBridgeEpisode(site, ids, signal)))
-      return fail('reference-missing');
+    // Current approval, identity and the user's own source permissions.
+    const site = await findApiSite(ref.source, username);
+    const initialFailure = validateSite(site);
+    if (initialFailure || !site) return initialFailure ?? fail('not-approved');
+    const ids = {
+      videoId: ref.videoId,
+      lineId: ref.lineId,
+      episodeId: ref.episodeId,
+    };
+    const key = JSON.stringify([
+      username,
+      site.key,
+      site.bridgeRevision,
+      site.bridgeIdentity,
+      ref.videoId,
+      ref.lineId,
+      ref.episodeId,
+    ]);
+    if (ref.expired) {
+      const exists = await verifyBridgeEpisode(site, ids, signal);
+      const afterDetailCtx = checkContext();
+      if (afterDetailCtx) return afterDetailCtx;
+      // Re-verify per-user access and autoRecovery after async detail I/O.
+      const freshSite = await findApiSite(ref.source, username);
+      const afterDetailFailure = validateSite(freshSite);
+      if (afterDetailFailure) return afterDetailFailure;
+      if (!exists) return fail('reference-missing');
+    }
     const now = Date.now();
     const hit = cache.entries.get(key);
     const normalizedFailedVersion = failedVersion?.trim() || undefined;
     let media: Media;
+    let awaitedUpstream = false;
     if (!refresh) {
       if (hit && hit.expires > now) {
         media = hit.media;
@@ -391,14 +567,14 @@ export async function resolveBridgeEpisode(
           const record: InFlightRecord = {
             key,
             gen,
-            revoked: false,
+            revokedCode: undefined,
             promise: Promise.resolve() as unknown as Promise<Media>,
           };
           cache.inFlight.add(record);
           const nextPending = requestMedia(site, ids, username)
             .then((entry) => {
-              if (record.revoked) {
-                throw new BridgeError('not-approved', 'play');
+              if (record.revokedCode) {
+                throw new BridgeError(record.revokedCode, 'play');
               }
               // Never let a late older resolve overwrite a newer minted version.
               if (cache.generation.get(key) === gen) {
@@ -418,6 +594,7 @@ export async function resolveBridgeEpisode(
           pending = nextPending;
         }
         // The shared call keeps its own deadline; a cancelled caller only stops waiting.
+        awaitedUpstream = true;
         media = await withSignal(pending, signal);
       }
     } else if (
@@ -449,14 +626,14 @@ export async function resolveBridgeEpisode(
           key,
           refreshKey,
           gen,
-          revoked: false,
+          revokedCode: undefined,
           promise: Promise.resolve() as unknown as Promise<Media>,
         };
         cache.inFlight.add(record);
         const nextPending = requestMedia(site, ids, username)
           .then((entry) => {
-            if (record.revoked) {
-              throw new BridgeError('not-approved', 'play');
+            if (record.revokedCode) {
+              throw new BridgeError(record.revokedCode, 'play');
             }
             if (cache.generation.get(key) === gen) {
               prune(Date.now());
@@ -477,7 +654,17 @@ export async function resolveBridgeEpisode(
         cache.pending.set(key, nextPending);
         pending = nextPending;
       }
+      awaitedUpstream = true;
       media = await withSignal(pending, signal);
+    }
+    const finalCtxFailure = checkContext();
+    if (finalCtxFailure) return finalCtxFailure;
+    if (awaitedUpstream) {
+      // Re-validate per-caller permissions after awaiting a shared or fresh
+      // upstream play() call (never runs on normal cache hits).
+      const finalSite = await findApiSite(ref.source, username);
+      const finalFailure = validateSite(finalSite);
+      if (finalFailure) return finalFailure;
     }
     return {
       originalUrl: rawUrl,
@@ -490,6 +677,12 @@ export async function resolveBridgeEpisode(
     };
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
+    const ctxFailure = checkContext();
+    if (ctxFailure) return ctxFailure;
     return fail(error instanceof BridgeError ? error.code : 'invalid');
+  } finally {
+    if (ownsContext) {
+      cache.activeResolves.delete(ctx);
+    }
   }
 }

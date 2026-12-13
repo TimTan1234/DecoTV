@@ -226,3 +226,35 @@
 
 - **全量回归**：`tsc --noEmit --incremental false`、`eslint --max-warnings=0 src`、`git diff --check`、`DOCKER_BUILD=1 next build` 均退出 0；`verify-tvbox-bridge-meow.mjs` 13/13 通过；`jest --runInBand` **65 套、646 例**全部通过；隔离 Chromium P1B 核心 3 场景 3/3 轮 + 其余 9 项矩阵 + 原生 CMS 10/10 + P1A 试播回归全部通过。
 - **生产结论**：**维持 No-Go**（保留 Meow 运行时 JAR 摘要证明、真实插件复测、`arm64`/NAS、真实弱网、GPL-3.0 合规与生产出网策略阻断项）。
+
+---
+
+## 第五轮精准修复记录（提交复审材料，2026-12-13）
+
+针对 `73f83de` 上独立审查指出的 **P1-B03 剩余异步撤销竞态**（初始 `findApiSite()`、过期引用 `verifyBridgeEpisode()` 详情验证期以及共享 `pending` 等待期间的撤销、ABA 重批、身份/修订变更与权限变化），已完成全异步生命周期 `ResolveContext` 保护与确定性回归验证。完整 16 节报告见 [tvbox-bridge-round5-fix.md](tvbox-bridge-round5-fix.md)（提交复审材料，不代表独立复审通过）。
+
+- **修改范围**：仅涉及 [src/lib/tvbox/playback-cache.ts](../src/lib/tvbox/playback-cache.ts)、[src/lib/tvbox/source-adapters.ts](../src/lib/tvbox/source-adapters.ts)（导出 `identityTag`）、[src/app/api/admin/tvbox/bridge/route.ts](../src/app/api/admin/tvbox/bridge/route.ts) 与 [__tests__/tvbox-playback-cache-lifecycle.test.js](../__tests__/tvbox-playback-cache-lifecycle.test.js)（新增 `R5-01`–`R5-12`），未改动播放器与 UI。
+- **修复前后证据**：修复前 `R5-01`–`R5-12` 中 11/12 确定性失败（旧请求仍返回 `resolved: true`）；修复后 `tvbox-playback-cache-lifecycle.test.js` 连续 3 轮 **26/26 × 3 PASS**，正常缓存命中零额外上游/配置请求，稳态 `activeResolves.size === 0`。
+- **全量回归**：`tsc`、`eslint --max-warnings=0 src`、`git diff --check`、`DOCKER_BUILD=1 next build` 均退出 0；Meow 黑盒 13/13 通过；全量 Jest **65 套、658 例**通过；隔离 Chromium P1B 10 场景 + 原生 CMS 10/10 + P1A 试播回归全部通过。
+- **结论**：具备个人隔离实验性启用的代码条件与独立复审条件；**生产 Bridge 维持 No-Go**（既有 8 项生产/多副本阻断项继续保留）。
+
+---
+
+## 第六轮精准修复记录（提交复审材料，2026-12-13）
+
+针对第五轮独立复审指出的 **P1-B04**（HTTP 响应期撤销竞态，覆盖 `/api/playback/probe`、`/api/playback/resolve`、`/api/tvbox/episode` 与 `getBridgeSites()`）和 **P2-B02**（撤销错误码分类失效），已完成请求级 `BridgeResolveGuard` 全链路保护与严格错误码分类修复。完整 17 节报告见 [tvbox-bridge-round6-fix.md](tvbox-bridge-round6-fix.md)（提交复审材料，不代表独立复审通过）。
+
+- **修复前后证据**：修复前新增 `R6-01`–`R6-15` 共 15 项缺陷测试确定性失败；修复后 `tvbox-bridge-http-lifecycle.test.js` + `tvbox-playback-cache-lifecycle.test.js` 连续 3 轮 **43/43 × 3 PASS**（9.0s / 9.5s / 9.2s），`R5-04`/`R5-05` 及第四轮 `identity` 变更断言收紧为严格 `'reference-stale'`。
+- **全量回归**：`tsc`、`eslint --max-warnings=0 src`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；Meow 黑盒 13/13 通过；全量 Jest **66 套、675 例**通过；隔离 Chromium 原生 CMS 10/10、P1A 试播与 Bridge 核心播放/刷新/自动恢复/停机场景均通过（注：独立冷库运行 `search-timeout` 时因未冷却 `cms-broken` 耗时 6014–6027ms，与本轮变更无关）。
+- **结论**：具备独立最终复审与单实例个人隔离实验环境代码收尾条件；**生产 Bridge 维持 No-Go**。
+
+---
+
+## 第七轮（最终收尾）精准修复记录（提交复审材料，2026-12-13）
+
+针对第六轮独立复审指出的 **P1-B04 强制刷新失败分支** 与 **P2 冷启动 `search-timeout` 性能边界** 完成收尾修复。完整 14 节报告见 [tvbox-bridge-round7-fix.md](tvbox-bridge-round7-fix.md)（提交复审材料，不代表独立复审通过）。
+
+- **P1-B04 强制刷新收口**：在 [src/app/api/playback/probe/route.ts](../src/app/api/playback/probe/route.ts) 统一 `probeBridgeFailure()`，将 `timeout`/`unavailable`/`expired`/`identity-mismatch`/`revision-mismatch`/`null`/无效 URL/异常/预算耗尽全部直接安全失败（`resolved: false`、空地址、无 `Referer`、无 `mediaVersion`、不执行二次测速）并保留准确 `bridgeCode` 与刷新后 `bridgeGuard.verify()`。修复前 `R7-01`–`R7-08` 与 `R7-10`（9/9）确定性失败；修复后 `R5+R6+R7` 生命周期套件连续 3 轮 **53/53 × 3 PASS**。
+- **P2 冷启动搜索预算边界**：通过六组 × 5 次对照实验定位到 [src/app/api/search/route.ts](../src/app/api/search/route.ts) 未将 Bridge 宽限等待钳制至剩余 `BRIDGE_SEARCH_BUDGET_MS` 且自身超时会误置 `bridgeLate = false`。最小修复后六组 30/30 次实验全部 `< 6000ms`（最大 5795ms），15/15 次超时均准确返回 `partialReason: 'bridge-timeout'`。
+- **全量回归**：`tsc`、`eslint --max-warnings=0 src`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；Meow 黑盒 13/13 通过；全量 Jest **66 套、685 例**通过；隔离 Chromium Bridge 10/10（含 `search-timeout` `5764ms`、`consecutive-signed-expiry` `v1→v2→v3`）、原生 CMS 10 场景与 P1A 试播回归均通过。
+- **结论**：源码层 P0/P1 已清零，具备最终独立复审与单实例个人隔离实验启用代码条件；**生产 Bridge 维持 No-Go**（保留既有部署阶段阻断项）。

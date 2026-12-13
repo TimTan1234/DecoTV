@@ -15,6 +15,7 @@ jest.mock('@/lib/tvbox/bridge-client', () => {
     bridgeApi: {
       ...actual.bridgeApi,
       play: jest.fn(),
+      detail: jest.fn(),
     },
   };
 });
@@ -49,8 +50,40 @@ const SITE_B = {
   bridgeAuto: true,
 };
 
-function makeRef(videoId, episodeId = 'ep-1', site = SITE) {
-  return `${ORIGIN}${bridgeEpisodeReference(site, videoId, 'line-1', episodeId)}`;
+function makeRef(videoId, episodeId = 'ep-1', site = SITE, now = Date.now()) {
+  return `${ORIGIN}${bridgeEpisodeReference(site, videoId, 'line-1', episodeId, now)}`;
+}
+
+function makeExpiredRef(videoId, episodeId = 'ep-1', site = SITE) {
+  // > 12h old signed reference: signature stays valid, expired === true.
+  const thirteenHoursAgo = Date.now() - 13 * 60 * 60 * 1000;
+  return makeRef(videoId, episodeId, site, thirteenHoursAgo);
+}
+
+function makeDetailPayload(videoId, episodeId = 'ep-1') {
+  return {
+    video: {
+      videoId,
+      title: `Title ${videoId}`,
+    },
+    lines: [
+      {
+        lineId: 'line-1',
+        name: 'Default',
+        episodes: [{ episodeId, title: '第1集', order: 1 }],
+      },
+    ],
+  };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 function resetCacheState() {
@@ -62,6 +95,7 @@ function resetCacheState() {
     state.refreshPending.clear();
     state.generation.clear();
     state.inFlight?.clear();
+    state.activeResolves?.clear();
   }
 }
 
@@ -548,7 +582,8 @@ describe('TVBox playback-cache lifecycle, revocation & bounds (P1-B03 & P2-B01)'
     releaseOld();
     const res = await oldP;
     expect(res.resolved).toBe(false);
-    expect(res.bridgeCode).toBe('not-approved');
+    // Same site key kept with new plugin identity/revision -> strict reference-stale
+    expect(res.bridgeCode).toBe('reference-stale');
     expect(globalThis.decotvBridgePlaybackV2.entries.size).toBe(0);
     expect(globalThis.decotvBridgePlaybackV2.generation.size).toBe(0);
   });
@@ -657,5 +692,550 @@ describe('TVBox playback-cache lifecycle, revocation & bounds (P1-B03 & P2-B01)'
     });
     expect(staleRes.resolved).toBe(false);
     expect(staleRes.bridgeCode).toBe('reference-stale');
+  });
+
+  // -------------------------------------------------------------------------
+  // Round 5 (P1-B03): Full async resolve lifecycle revocation & permissions
+  // -------------------------------------------------------------------------
+
+  it('R5-01: revoking site during verifyBridgeEpisode() rejects with not-approved, skips play(), and writes zero entries', async () => {
+    const detailGate = deferred();
+    bridgeApi.detail.mockReturnValueOnce(detailGate.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-01/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const ref = makeExpiredRef('r5-01-vid');
+    const p = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Admin revokes SITE while detail verification is paused
+    findApiSite.mockResolvedValue(undefined);
+    forgetBridgeMedia(new Set([SITE_B.key]));
+
+    detailGate.resolve(makeDetailPayload('r5-01-vid'));
+    const res = await p;
+
+    expect(res.resolved).toBe(false);
+    expect(res.bridgeCode).toBe('not-approved');
+    expect(res.resolvedUrl).toBe('');
+    expect(bridgeApi.play).not.toHaveBeenCalled();
+
+    const state = globalThis.decotvBridgePlaybackV2;
+    expect(state.entries.size).toBe(0);
+    expect(state.pending.size).toBe(0);
+    expect(state.refreshPending.size).toBe(0);
+    expect(state.generation.size).toBe(0);
+    expect(state.inFlight.size).toBe(0);
+    expect(state.activeResolves?.size ?? 0).toBe(0);
+  });
+
+  it('R5-02: disabling entire Bridge during verifyBridgeEpisode() rejects with zero play() and zero cache write-back', async () => {
+    const detailGate = deferred();
+    bridgeApi.detail.mockReturnValueOnce(detailGate.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-02/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const ref = makeExpiredRef('r5-02-vid');
+    const p = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Disable entire Bridge
+    findApiSite.mockResolvedValue(undefined);
+    forgetBridgeMedia(new Set());
+
+    detailGate.resolve(makeDetailPayload('r5-02-vid'));
+    const res = await p;
+
+    expect(res.resolved).toBe(false);
+    expect(res.bridgeCode).toBe('not-approved');
+    expect(res.resolvedUrl).toBe('');
+    expect(bridgeApi.play).not.toHaveBeenCalled();
+    expect(globalThis.decotvBridgePlaybackV2.entries.size).toBe(0);
+    expect(globalThis.decotvBridgePlaybackV2.activeResolves?.size ?? 0).toBe(0);
+  });
+
+  it('R5-03: ABA revoke + immediate re-approve with identical source/identity/revision during verifyBridgeEpisode() keeps old request rejected', async () => {
+    // Subcase A: old detail finishes BEFORE new request finishes
+    const oldDetail = deferred();
+    const newDetail = deferred();
+    bridgeApi.detail
+      .mockReturnValueOnce(oldDetail.promise)
+      .mockReturnValueOnce(newDetail.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-03-new/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const ref = makeExpiredRef('r5-03-a');
+    const oldP = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Revoke then immediately re-approve with IDENTICAL key, revision, identity
+    forgetBridgeMedia(new Set());
+    forgetBridgeMedia(new Set([SITE.key]), {
+      revision: SITE.bridgeRevision,
+      identity: SITE.bridgeIdentity,
+      autoRecovery: true,
+    });
+
+    const newP = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    oldDetail.resolve(makeDetailPayload('r5-03-a'));
+    const oldRes = await oldP;
+    expect(oldRes.resolved).toBe(false);
+    expect(oldRes.bridgeCode).toBe('not-approved');
+    expect(bridgeApi.play).not.toHaveBeenCalled();
+
+    newDetail.resolve(makeDetailPayload('r5-03-a'));
+    const newRes = await newP;
+    expect(newRes.resolved).toBe(true);
+    expect(newRes.resolvedUrl).toContain('/r5-03-new/');
+    expect(bridgeApi.play).toHaveBeenCalledTimes(1);
+
+    // Subcase B: new request finishes BEFORE old detail finishes
+    bridgeApi.play.mockClear();
+    const oldDetailB = deferred();
+    const newDetailB = deferred();
+    bridgeApi.detail
+      .mockReturnValueOnce(oldDetailB.promise)
+      .mockReturnValueOnce(newDetailB.promise);
+    bridgeApi.play.mockResolvedValueOnce({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-03-b-new/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const refB = makeExpiredRef('r5-03-b');
+    const oldPB = resolveBridgeEpisode(refB, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    forgetBridgeMedia(new Set());
+    forgetBridgeMedia(new Set([SITE.key]), {
+      revision: SITE.bridgeRevision,
+      identity: SITE.bridgeIdentity,
+      autoRecovery: true,
+    });
+
+    const newPB = resolveBridgeEpisode(refB, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    newDetailB.resolve(makeDetailPayload('r5-03-b'));
+    const newResB = await newPB;
+    expect(newResB.resolved).toBe(true);
+    expect(newResB.resolvedUrl).toContain('/r5-03-b-new/');
+
+    oldDetailB.resolve(makeDetailPayload('r5-03-b'));
+    const oldResB = await oldPB;
+    expect(oldResB.resolved).toBe(false);
+    expect(oldResB.bridgeCode).toBe('not-approved');
+    expect(bridgeApi.play).toHaveBeenCalledTimes(1);
+    expect(globalThis.decotvBridgePlaybackV2.activeResolves?.size ?? 0).toBe(0);
+  });
+
+  it('R5-04: plugin identity change during verifyBridgeEpisode() invalidates old request while new identity resolves normally', async () => {
+    const oldDetail = deferred();
+    bridgeApi.detail.mockReturnValueOnce(oldDetail.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-04-new/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const oldRef = makeExpiredRef('r5-04-vid');
+    const oldP = resolveBridgeEpisode(oldRef, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const newSite = {
+      ...SITE,
+      bridgeIdentity: 'sha256:' + 'c'.repeat(64),
+    };
+    findApiSite.mockResolvedValue(newSite);
+    forgetBridgeMedia(new Set([SITE.key]), {
+      revision: newSite.bridgeRevision,
+      identity: newSite.bridgeIdentity,
+      autoRecovery: true,
+    });
+
+    oldDetail.resolve(makeDetailPayload('r5-04-vid'));
+    const oldRes = await oldP;
+    expect(oldRes.resolved).toBe(false);
+    expect(oldRes.bridgeCode).toBe('reference-stale');
+    expect(bridgeApi.play).not.toHaveBeenCalled();
+
+    // New identity reference resolves cleanly
+    const newRef = makeRef('r5-04-vid', 'ep-1', newSite);
+    const newRes = await resolveBridgeEpisode(newRef, {
+      username: 'alice',
+      origin: ORIGIN,
+    });
+    expect(newRes.resolved).toBe(true);
+    expect(newRes.resolvedUrl).toContain('/r5-04-new/');
+  });
+
+  it('R5-05: revision change during verifyBridgeEpisode() invalidates old request and blocks play()', async () => {
+    const oldDetail = deferred();
+    bridgeApi.detail.mockReturnValueOnce(oldDetail.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-05/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const oldRef = makeExpiredRef('r5-05-vid');
+    const oldP = resolveBridgeEpisode(oldRef, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const rev2Site = { ...SITE, bridgeRevision: 2 };
+    findApiSite.mockResolvedValue(rev2Site);
+    forgetBridgeMedia(new Set([SITE.key]), {
+      revision: 2,
+      identity: SITE.bridgeIdentity,
+      autoRecovery: true,
+    });
+
+    oldDetail.resolve(makeDetailPayload('r5-05-vid'));
+    const oldRes = await oldP;
+    expect(oldRes.resolved).toBe(false);
+    expect(oldRes.bridgeCode).toBe('reference-stale');
+    expect(bridgeApi.play).not.toHaveBeenCalled();
+  });
+
+  it('R5-06: user losing site permission during verifyBridgeEpisode() is denied while another authorized user succeeds', async () => {
+    const aliceDetail = deferred();
+    const bobDetail = deferred();
+    bridgeApi.detail
+      .mockReturnValueOnce(aliceDetail.promise)
+      .mockReturnValueOnce(bobDetail.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-06-bob/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const ref = makeExpiredRef('r5-06-vid');
+    const pAlice = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    const pBob = resolveBridgeEpisode(ref, { username: 'bob', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Alice loses per-user enabledApis access; Bob retains access
+    findApiSite.mockImplementation(async (sourceKey, user) => {
+      if (sourceKey === SITE.key && user === 'bob') return SITE;
+      return undefined;
+    });
+
+    aliceDetail.resolve(makeDetailPayload('r5-06-vid'));
+    bobDetail.resolve(makeDetailPayload('r5-06-vid'));
+
+    const [resAlice, resBob] = await Promise.all([pAlice, pBob]);
+    expect(resAlice.resolved).toBe(false);
+    expect(resAlice.bridgeCode).toBe('not-approved');
+    expect(resAlice.resolvedUrl).toBe('');
+    expect(resBob.resolved).toBe(true);
+    expect(resBob.resolvedUrl).toContain('/r5-06-bob/');
+    expect(bridgeApi.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('R5-07: disabling only autoRecovery during verifyBridgeEpisode() rejects auto=true while allowing manual auto=false', async () => {
+    const autoDetail = deferred();
+    const manualDetail = deferred();
+    bridgeApi.detail
+      .mockReturnValueOnce(autoDetail.promise)
+      .mockReturnValueOnce(manualDetail.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-07-manual/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const ref = makeExpiredRef('r5-07-vid');
+    const pAuto = resolveBridgeEpisode(ref, {
+      username: 'alice',
+      origin: ORIGIN,
+      auto: true,
+    });
+    const pManual = resolveBridgeEpisode(ref, {
+      username: 'alice',
+      origin: ORIGIN,
+      auto: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const manualOnly = { ...SITE, bridgeAuto: false };
+    findApiSite.mockImplementation(async (sourceKey) => {
+      if (sourceKey === SITE.key) return manualOnly;
+      if (sourceKey === SITE_B.key) return SITE_B;
+      return undefined;
+    });
+    forgetBridgeMedia(new Set([SITE.key, SITE_B.key]), {
+      revision: SITE.bridgeRevision,
+      identity: SITE.bridgeIdentity,
+      autoRecovery: false,
+    });
+
+    autoDetail.resolve(makeDetailPayload('r5-07-vid'));
+    manualDetail.resolve(makeDetailPayload('r5-07-vid'));
+
+    const [resAuto, resManual] = await Promise.all([pAuto, pManual]);
+    expect(resAuto.resolved).toBe(false);
+    expect(resAuto.bridgeCode).toBe('auto-not-allowed');
+    expect(resAuto.resolvedUrl).toBe('');
+    expect(resManual.resolved).toBe(true);
+    expect(resManual.resolvedUrl).toContain('/r5-07-manual/');
+    expect(bridgeApi.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('R5-08: revoking site A during concurrent detail verification leaves site B unaffected', async () => {
+    const detailA = deferred();
+    const detailB = deferred();
+    bridgeApi.detail
+      .mockReturnValueOnce(detailA.promise)
+      .mockReturnValueOnce(detailB.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-08-b/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const refA = makeExpiredRef('r5-08-a', 'ep-1', SITE);
+    const refB = makeExpiredRef('r5-08-b', 'ep-1', SITE_B);
+    const pA = resolveBridgeEpisode(refA, { username: 'alice', origin: ORIGIN });
+    const pB = resolveBridgeEpisode(refB, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Revoke A only
+    findApiSite.mockImplementation(async (sourceKey) =>
+      sourceKey === SITE_B.key ? SITE_B : undefined,
+    );
+    forgetBridgeMedia(new Set([SITE_B.key]));
+
+    detailA.resolve(makeDetailPayload('r5-08-a'));
+    detailB.resolve(makeDetailPayload('r5-08-b'));
+
+    const [resA, resB] = await Promise.all([pA, pB]);
+    expect(resA.resolved).toBe(false);
+    expect(resA.bridgeCode).toBe('not-approved');
+    expect(resB.resolved).toBe(true);
+    expect(resB.resolvedUrl).toContain('/r5-08-b/');
+    expect(bridgeApi.play).toHaveBeenCalledTimes(1);
+    expect(globalThis.decotvBridgePlaybackV2.entries.size).toBe(1);
+    expect(globalThis.decotvBridgePlaybackV2.generation.size).toBe(1);
+  });
+
+  it('R5-09: revoking during initial findApiSite() blocks stale site object from proceeding', async () => {
+    const siteGate = deferred();
+    findApiSite.mockReturnValueOnce(siteGate.promise);
+    bridgeApi.play.mockResolvedValue({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-09/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const ref = makeRef('r5-09-vid');
+    const p = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+
+    // Revoke before findApiSite resolves
+    forgetBridgeMedia(new Set());
+    // Stale findApiSite finally resolves with the old SITE object
+    siteGate.resolve(SITE);
+
+    const res = await p;
+    expect(res.resolved).toBe(false);
+    expect(res.bridgeCode).toBe('not-approved');
+    expect(res.resolvedUrl).toBe('');
+    expect(bridgeApi.play).not.toHaveBeenCalled();
+    expect(globalThis.decotvBridgePlaybackV2.entries.size).toBe(0);
+    expect(globalThis.decotvBridgePlaybackV2.activeResolves?.size ?? 0).toBe(0);
+  });
+
+  it('R5-10: old request throwing or cancelled cannot pollute a new shared request', async () => {
+    const oldPlay = deferred();
+    const newPlay = deferred();
+    bridgeApi.play
+      .mockReturnValueOnce(oldPlay.promise)
+      .mockReturnValueOnce(newPlay.promise);
+
+    const ref = makeRef('r5-10-vid');
+    const oldAc = new AbortController();
+    const oldP = resolveBridgeEpisode(ref, {
+      username: 'alice',
+      origin: ORIGIN,
+      signal: oldAc.signal,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Revoke and immediately re-approve
+    forgetBridgeMedia(new Set());
+    const newP1 = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    const newP2 = resolveBridgeEpisode(ref, { username: 'alice', origin: ORIGIN });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Cancel old caller and reject old upstream promise
+    oldAc.abort(new Error('old-cancelled'));
+    await expect(oldP).rejects.toThrow('old-cancelled');
+    oldPlay.reject(new BridgeError('timeout', 'play'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // New shared pending must still be intact
+    expect(globalThis.decotvBridgePlaybackV2.pending.size).toBe(1);
+
+    newPlay.resolve({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-10-new/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+    const [r1, r2] = await Promise.all([newP1, newP2]);
+    expect(r1.resolved).toBe(true);
+    expect(r2.resolved).toBe(true);
+    expect(r1.resolvedUrl).toContain('/r5-10-new/');
+    expect(r2.resolvedUrl).toBe(r1.resolvedUrl);
+    expect(bridgeApi.play).toHaveBeenCalledTimes(2);
+  });
+
+  it('R5-11: shared request enforces per-caller permissions when autoRecovery is disabled mid-flight', async () => {
+    const playGate = deferred();
+    bridgeApi.play.mockReturnValueOnce(playGate.promise);
+
+    const ref = makeRef('r5-11-vid');
+    const acCancel = new AbortController();
+    const pManual = resolveBridgeEpisode(ref, {
+      username: 'alice',
+      origin: ORIGIN,
+      auto: false,
+    });
+    const pAuto = resolveBridgeEpisode(ref, {
+      username: 'alice',
+      origin: ORIGIN,
+      auto: true,
+    });
+    const pCancel = resolveBridgeEpisode(ref, {
+      username: 'alice',
+      origin: ORIGIN,
+      auto: false,
+      signal: acCancel.signal,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // All three share a single upstream play() call
+    expect(bridgeApi.play).toHaveBeenCalledTimes(1);
+
+    // Cancel one caller -> must not cancel others
+    acCancel.abort(new Error('one-cancelled'));
+    await expect(pCancel).rejects.toThrow('one-cancelled');
+
+    // Turn off autoRecovery mid-flight
+    const manualOnly = { ...SITE, bridgeAuto: false };
+    findApiSite.mockResolvedValue(manualOnly);
+    forgetBridgeMedia(new Set([SITE.key]), {
+      revision: SITE.bridgeRevision,
+      identity: SITE.bridgeIdentity,
+      autoRecovery: false,
+    });
+
+    playGate.resolve({
+      type: 'hls',
+      url: 'https://203.0.113.4:8000/r5-11-ok/index.m3u8',
+      headers: {},
+      expiresAt: null,
+    });
+
+    const [resManual, resAuto] = await Promise.all([pManual, pAuto]);
+    expect(resManual.resolved).toBe(true);
+    expect(resManual.resolvedUrl).toContain('/r5-11-ok/');
+    expect(resAuto.resolved).toBe(false);
+    expect(resAuto.bridgeCode).toBe('auto-not-allowed');
+    expect(resAuto.resolvedUrl).toBe('');
+  });
+
+  it('R5-12: mass detail failures, detail timeouts, revocations, cancellations and repeated ABA leave zero leaked auxiliary state', async () => {
+    // Batch detail failures & timeouts
+    bridgeApi.detail.mockRejectedValue(new BridgeError('timeout', 'detail'));
+    for (let i = 0; i < 100; i += 1) {
+      const res = await resolveBridgeEpisode(makeExpiredRef(`r5-12-df-${i}`), {
+        username: 'alice',
+        origin: ORIGIN,
+      });
+      expect(res.resolved).toBe(false);
+    }
+
+    // Batch repeated revoke + re-approve + cancelled detail checks
+    for (let i = 0; i < 50; i += 1) {
+      const gate = deferred();
+      bridgeApi.detail.mockImplementationOnce((_params, opts) => {
+        if (opts?.signal) {
+          if (opts.signal.aborted) return Promise.reject(opts.signal.reason);
+          opts.signal.addEventListener(
+            'abort',
+            () => gate.reject(opts.signal.reason),
+            { once: true },
+          );
+        }
+        return gate.promise;
+      });
+      const ac = new AbortController();
+      const p = resolveBridgeEpisode(makeExpiredRef(`r5-12-aba-${i}`), {
+        username: 'alice',
+        origin: ORIGIN,
+        signal: ac.signal,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      if (i % 2 === 0) {
+        forgetBridgeMedia(new Set());
+        forgetBridgeMedia(new Set([SITE.key]), {
+          revision: SITE.bridgeRevision,
+          identity: SITE.bridgeIdentity,
+          autoRecovery: true,
+        });
+        gate.resolve(makeDetailPayload(`r5-12-aba-${i}`));
+        const res = await p;
+        expect(res.resolved).toBe(false);
+      } else {
+        ac.abort(new Error('detail-cancel'));
+        await expect(p).rejects.toThrow('detail-cancel');
+      }
+    }
+
+    const state = globalThis.decotvBridgePlaybackV2;
+    expect(state.entries.size).toBe(0);
+    expect(state.pending.size).toBe(0);
+    expect(state.refreshPending.size).toBe(0);
+    expect(state.generation.size).toBe(0);
+    expect(state.inFlight.size).toBe(0);
+    expect(state.activeResolves?.size ?? 0).toBe(0);
   });
 });

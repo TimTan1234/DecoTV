@@ -75,7 +75,7 @@ export function decodeBridgeVideoId(id: string) {
 }
 
 /** Short form of the identity carried in references (full value stays server-side). */
-const identityTag = (identity = '') =>
+export const identityTag = (identity = '') =>
   createHash('sha256').update(identity).digest('hex').slice(0, 16);
 
 type ReferenceFields = {
@@ -274,12 +274,20 @@ export async function getBridgeSites(
   username: string | undefined,
   options: { playback?: boolean } = {},
 ): Promise<ApiSite[]> {
+  const initialConfig = await getConfig();
+  const initialBridge = initialConfig.TvboxBridgeConfig;
+  if (!initialBridge?.enabled || !bridgeSettings()) return [];
+  if (options.playback && !initialBridge.autoRecovery) return [];
+  const identity = await currentBridgeIdentity();
+  if (!identity) return [];
+  // Re-read the latest config after awaiting Bridge identity so user/group
+  // permission changes or Bridge disablement during the await take effect.
   const config = await getConfig();
   const bridge = config.TvboxBridgeConfig;
-  if (!bridge?.enabled || !bridgeSettings()) return [];
+  if (!bridge?.enabled) return [];
   if (options.playback && !bridge.autoRecovery) return [];
   const allowed = getUserEnabledApiKeys(config, username);
-  return bridgeApiSites(config, await currentBridgeIdentity()).filter(
+  return bridgeApiSites(config, identity).filter(
     (site) => !allowed || allowed.has(site.key),
   );
 }

@@ -18,7 +18,11 @@ import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
 import { findApiSite } from '@/lib/search-expansion';
 import { shouldRefreshBridgeMedia } from '@/lib/tvbox/bridge-policy';
-import { resolveBridgeEpisode } from '@/lib/tvbox/playback-cache';
+import {
+  type BridgeResolution,
+  createBridgeResolveGuard,
+  resolveBridgeEpisode,
+} from '@/lib/tvbox/playback-cache';
 import { normalizeResolutionLevel } from '@/lib/video-quality';
 
 export const runtime = 'nodejs';
@@ -141,204 +145,288 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  if (source && source !== 'private_library') {
-    if (!(await findApiSite(source, username))) {
-      return NextResponse.json(
-        { error: 'Source is not available for current user' },
-        { status: 403 },
-      );
-    }
-  }
-
-  const alreadyRefreshed = searchParams.get('mediaRefresh') === '1';
-  let bridge = await resolveBridgeEpisode(rawUrl, {
+  const origin = getEffectiveRequestOrigin(request);
+  const auto = searchParams.get('auto') === '1';
+  const bridgeGuard = createBridgeResolveGuard(rawUrl, {
     username,
-    origin: getEffectiveRequestOrigin(request),
-    signal: deadline,
-    // Only an explicit media refresh re-resolves; a manual speed test reuses
-    // the server's short-lived address.
-    refresh: alreadyRefreshed,
-    failedVersion: searchParams.get('failedVersion') || undefined,
-    auto: searchParams.get('auto') === '1',
+    origin,
+    auto,
     source,
   });
-  if (bridge?.error) {
-    return NextResponse.json(
-      buildProbeFailure({ message: bridge.error, failureKind: 'resolver' }),
+  const probeBridgeFailure = (failure: {
+    error?: string;
+    bridgeCode?: string;
+    failureKind?: 'timeout' | 'resolver';
+  }) =>
+    NextResponse.json(
+      {
+        ...buildProbeFailure({
+          message: failure.error || 'Bridge 媒体地址刷新失败',
+          failureKind:
+            failure.failureKind ??
+            (failure.bridgeCode === 'timeout' ? 'timeout' : 'resolver'),
+        }),
+        ...(failure.bridgeCode ? { bridgeCode: failure.bridgeCode } : {}),
+        resolved: false,
+        playbackUrl: '',
+        resolvedUrl: '',
+        proxied: false,
+        referer: undefined,
+      },
       { headers: { 'Cache-Control': 'no-store' } },
     );
-  }
-  const internalPlaybackUrl = bridge
-    ? null
-    : resolveInternalPlaybackUrl(request, rawUrl);
-  let resolution = bridge
-    ? bridge
-    : internalPlaybackUrl
-      ? {
-          originalUrl: rawUrl,
-          resolvedUrl: internalPlaybackUrl,
-          mediaType: isLikelyHlsUrl(internalPlaybackUrl)
-            ? ('hls' as const)
-            : ('file' as const),
-          resolved: false,
-          referer: undefined,
-          contentType: undefined,
-        }
-      : await resolveExternalPlaybackUrl(rawUrl, { signal: deadline });
-  let playbackUrl = resolution.resolvedUrl || rawUrl;
-  let proxied = false;
+  const probeDenied = (failure: BridgeResolution) =>
+    probeBridgeFailure({
+      error: failure.error || 'Bridge 站点未批准',
+      bridgeCode: failure.bridgeCode,
+    });
 
-  if (!playbackUrl || resolution.mediaType === 'page') {
-    return NextResponse.json(
-      {
-        ...buildProbePartial({
-          message:
-            resolution.error || '播放页已连通，等待播放时进一步解析媒体地址',
-          failureKind: 'resolver',
-          mediaType: resolution.mediaType,
-          resolvedUrl: playbackUrl || resolution.resolvedUrl,
-        }),
-        originalUrl: resolution.originalUrl || rawUrl,
-        playbackUrl,
-        resolved: resolution.resolved,
-        proxied,
-      },
-      {
-        headers: {
-          'Cache-Control': 'no-store',
-        },
-      },
-    );
-  }
-
-  let preferredMinHeight = 720;
   try {
-    const config = await getConfig();
-    preferredMinHeight = config.SiteConfig.PreferredMinHeight ?? 720;
-    if (
-      !internalPlaybackUrl &&
-      source !== 'private_library' &&
-      isLikelyHlsUrl(playbackUrl) &&
-      ((bridge && resolution.referer) ||
-        (shouldUseServerSideEpisodeProxy(config, request) &&
-          !isSourceAdFilterDisabled(config, source)))
-    ) {
-      const proxiedUrl = buildFilterProxyUrl(
-        request,
-        playbackUrl,
-        resolution.referer,
-      );
-      proxied = proxiedUrl !== playbackUrl;
-      playbackUrl = proxiedUrl;
+    if (source && source !== 'private_library') {
+      if (!(await findApiSite(source, username))) {
+        return NextResponse.json(
+          { error: 'Source is not available for current user' },
+          { status: 403 },
+        );
+      }
+      const preResolveFailure = bridgeGuard?.check();
+      if (preResolveFailure) return probeDenied(preResolveFailure);
     }
-  } catch {
-    // Keep the resolved direct URL when config lookup fails.
-  }
 
-  const sample = searchParams.get('sample') === '1';
-  const position = Number(searchParams.get('position'));
-  const seconds = Number.isFinite(position) ? Math.max(0, position) : 0;
-  const origin = getEffectiveRequestOrigin(request);
-  if (!URL.canParse(playbackUrl, origin)) {
-    return NextResponse.json(
-      buildProbeFailure({
-        message: '播放地址格式错误',
-        failureKind: 'resolver',
-      }),
-      { status: 400 },
-    );
-  }
-  const runProbe = async (
-    targetUrl: string,
-    targetReferer: string | undefined,
-    targetMediaType: 'hls' | 'file' | 'page' | 'unknown',
-    forceRefresh: boolean,
-  ) => {
-    const parsedTarget = new URL(targetUrl, origin);
-    const canShare =
-      source &&
-      source !== 'private_library' &&
-      !parsedTarget.pathname.startsWith('/api/private-library/') &&
-      (parsedTarget.origin !== origin ||
-        (parsedTarget.pathname === '/api/proxy/m3u8-filter' &&
-          parsedTarget.searchParams.has('sig') &&
-          !parsedTarget.searchParams
-            .get('url')
-            ?.includes('/api/private-library/')));
-    const probeKey = canShare
-      ? JSON.stringify([
-          origin,
-          source,
-          targetUrl,
-          targetReferer,
-          targetMediaType,
-          sample,
-          seconds,
-        ])
-      : '';
-    const result = await playbackRuntime
-      .probe(
-        probeKey,
-        searchParams.get('priority') === 'play',
-        timeoutMs,
-        (networkTimeoutMs, signal) =>
-          probePlaybackUrl(targetUrl, {
-            request,
-            signal,
-            timeoutMs: networkTimeoutMs,
-            sample,
-            position: seconds,
-            referer: targetReferer,
-            mediaType: targetMediaType,
-          }),
-        forceRefresh,
-        PROBE_QUEUE_WAIT_MS,
-        deadline,
-      )
-      .catch(() =>
-        buildProbePartial({
-          message: '测速排队繁忙，未测网络，播放时继续验证',
-          failureKind: 'timeout',
-          mediaType: targetMediaType,
-        }),
-      );
-    return { canShare, result };
-  };
-
-  let { canShare: share, result: probeResult } = await runProbe(
-    playbackUrl,
-    resolution.referer,
-    resolution.mediaType,
-    searchParams.get('refresh') === '1',
-  );
-
-  // If probing a cached Bridge address already hits an upstream refused/expired
-  // status (401/403/404/410, never proxy signature errors or 502), force one
-  // refresh inside the same deadline before rejecting a recoverable candidate.
-  if (
-    bridge &&
-    !deadline.aborted &&
-    probeResult.status === 'failed' &&
-    shouldRefreshBridgeMedia({
-      rawUrl,
-      status: 'httpStatus' in probeResult ? probeResult.httpStatus : undefined,
-      mediaErrorKind:
-        'mediaErrorKind' in probeResult
-          ? probeResult.mediaErrorKind
-          : undefined,
-      alreadyRefreshed,
-    })
-  ) {
-    const refreshed = await resolveBridgeEpisode(rawUrl, {
+    const alreadyRefreshed = searchParams.get('mediaRefresh') === '1';
+    let bridge = await resolveBridgeEpisode(rawUrl, {
       username,
       origin,
       signal: deadline,
-      refresh: true,
-      failedVersion: bridge.mediaVersion,
-      auto: searchParams.get('auto') === '1',
+      // Only an explicit media refresh re-resolves; a manual speed test reuses
+      // the server's short-lived address.
+      refresh: alreadyRefreshed,
+      failedVersion: searchParams.get('failedVersion') || undefined,
+      auto,
       source,
-    }).catch(() => null);
-    if (refreshed && !refreshed.error && refreshed.resolvedUrl) {
+      guard: bridgeGuard,
+    });
+    if (bridge?.error) {
+      return probeDenied(bridge);
+    }
+    const internalPlaybackUrl = bridge
+      ? null
+      : resolveInternalPlaybackUrl(request, rawUrl);
+    let resolution = bridge
+      ? bridge
+      : internalPlaybackUrl
+        ? {
+            originalUrl: rawUrl,
+            resolvedUrl: internalPlaybackUrl,
+            mediaType: isLikelyHlsUrl(internalPlaybackUrl)
+              ? ('hls' as const)
+              : ('file' as const),
+            resolved: false,
+            referer: undefined,
+            contentType: undefined,
+          }
+        : await resolveExternalPlaybackUrl(rawUrl, { signal: deadline });
+    let playbackUrl = resolution.resolvedUrl || rawUrl;
+    let proxied = false;
+
+    if (!playbackUrl || resolution.mediaType === 'page') {
+      const prePartialFailure = bridgeGuard?.check();
+      if (prePartialFailure) return probeDenied(prePartialFailure);
+      return NextResponse.json(
+        {
+          ...buildProbePartial({
+            message:
+              resolution.error || '播放页已连通，等待播放时进一步解析媒体地址',
+            failureKind: 'resolver',
+            mediaType: resolution.mediaType,
+            resolvedUrl: playbackUrl || resolution.resolvedUrl,
+          }),
+          originalUrl: resolution.originalUrl || rawUrl,
+          playbackUrl,
+          resolved: resolution.resolved,
+          proxied,
+        },
+        {
+          headers: {
+            'Cache-Control': 'no-store',
+          },
+        },
+      );
+    }
+
+    let preferredMinHeight = 720;
+    try {
+      const config = await getConfig();
+      preferredMinHeight = config.SiteConfig.PreferredMinHeight ?? 720;
+      if (
+        !internalPlaybackUrl &&
+        source !== 'private_library' &&
+        isLikelyHlsUrl(playbackUrl) &&
+        ((bridge && resolution.referer) ||
+          (shouldUseServerSideEpisodeProxy(config, request) &&
+            !isSourceAdFilterDisabled(config, source)))
+      ) {
+        const proxiedUrl = buildFilterProxyUrl(
+          request,
+          playbackUrl,
+          resolution.referer,
+        );
+        proxied = proxiedUrl !== playbackUrl;
+        playbackUrl = proxiedUrl;
+      }
+    } catch {
+      // Keep the resolved direct URL when config lookup fails.
+    }
+
+    const afterConfigFailure = bridgeGuard?.check();
+    if (afterConfigFailure) return probeDenied(afterConfigFailure);
+
+    const sample = searchParams.get('sample') === '1';
+    const position = Number(searchParams.get('position'));
+    const seconds = Number.isFinite(position) ? Math.max(0, position) : 0;
+    if (!URL.canParse(playbackUrl, origin)) {
+      return NextResponse.json(
+        buildProbeFailure({
+          message: '播放地址格式错误',
+          failureKind: 'resolver',
+        }),
+        { status: 400 },
+      );
+    }
+    const runProbe = async (
+      targetUrl: string,
+      targetReferer: string | undefined,
+      targetMediaType: 'hls' | 'file' | 'page' | 'unknown',
+      forceRefresh: boolean,
+    ) => {
+      const parsedTarget = new URL(targetUrl, origin);
+      const canShare =
+        source &&
+        source !== 'private_library' &&
+        !parsedTarget.pathname.startsWith('/api/private-library/') &&
+        (parsedTarget.origin !== origin ||
+          (parsedTarget.pathname === '/api/proxy/m3u8-filter' &&
+            parsedTarget.searchParams.has('sig') &&
+            !parsedTarget.searchParams
+              .get('url')
+              ?.includes('/api/private-library/')));
+      const probeKey = canShare
+        ? JSON.stringify([
+            origin,
+            source,
+            targetUrl,
+            targetReferer,
+            targetMediaType,
+            sample,
+            seconds,
+          ])
+        : '';
+      const result = await playbackRuntime
+        .probe(
+          probeKey,
+          searchParams.get('priority') === 'play',
+          timeoutMs,
+          (networkTimeoutMs, signal) =>
+            probePlaybackUrl(targetUrl, {
+              request,
+              signal,
+              timeoutMs: networkTimeoutMs,
+              sample,
+              position: seconds,
+              referer: targetReferer,
+              mediaType: targetMediaType,
+            }),
+          forceRefresh,
+          PROBE_QUEUE_WAIT_MS,
+          deadline,
+        )
+        .catch(() =>
+          buildProbePartial({
+            message: '测速排队繁忙，未测网络，播放时继续验证',
+            failureKind: 'timeout',
+            mediaType: targetMediaType,
+          }),
+        );
+      return { canShare, result };
+    };
+
+    let { canShare: share, result: probeResult } = await runProbe(
+      playbackUrl,
+      resolution.referer,
+      resolution.mediaType,
+      searchParams.get('refresh') === '1',
+    );
+
+    if (bridgeGuard) {
+      const afterProbeFailure = await bridgeGuard.verify();
+      if (afterProbeFailure) return probeDenied(afterProbeFailure);
+    }
+
+    // If probing a cached Bridge address already hits an upstream refused/expired
+    // status (401/403/404/410, never proxy signature errors or 502), force one
+    // refresh inside the same deadline before rejecting a recoverable candidate.
+    if (
+      bridge &&
+      probeResult.status === 'failed' &&
+      shouldRefreshBridgeMedia({
+        rawUrl,
+        status: 'httpStatus' in probeResult ? probeResult.httpStatus : undefined,
+        mediaErrorKind:
+          'mediaErrorKind' in probeResult
+            ? probeResult.mediaErrorKind
+            : undefined,
+        alreadyRefreshed,
+      })
+    ) {
+      if (deadline.aborted) {
+        return probeBridgeFailure({
+          error: 'Bridge 媒体刷新超时或已取消',
+          bridgeCode: 'timeout',
+          failureKind: 'timeout',
+        });
+      }
+      let refreshThrew = false;
+      const refreshed = await resolveBridgeEpisode(rawUrl, {
+        username,
+        origin,
+        signal: deadline,
+        refresh: true,
+        failedVersion: bridge.mediaVersion,
+        auto,
+        source,
+        guard: bridgeGuard,
+      }).catch(() => {
+        refreshThrew = true;
+        return null;
+      });
+      if (bridgeGuard) {
+        const afterRefreshGuard = await bridgeGuard.verify();
+        if (afterRefreshGuard) return probeDenied(afterRefreshGuard);
+      }
+      if (
+        !refreshed ||
+        refreshed.error ||
+        refreshed.resolved !== true ||
+        !refreshed.resolvedUrl ||
+        !URL.canParse(refreshed.resolvedUrl, origin)
+      ) {
+        const aborted = deadline.aborted;
+        return probeBridgeFailure({
+          error:
+            refreshed?.error ||
+            (aborted
+              ? 'Bridge 媒体刷新超时或已取消'
+              : refreshThrew
+                ? 'Bridge 媒体刷新异常'
+                : 'Bridge 媒体刷新未返回有效地址'),
+          bridgeCode:
+            refreshed?.bridgeCode || (aborted ? 'timeout' : 'invalid'),
+          failureKind:
+            aborted || refreshed?.bridgeCode === 'timeout'
+              ? 'timeout'
+              : 'resolver',
+        });
+      }
       bridge = refreshed;
       resolution = refreshed;
       playbackUrl = refreshed.resolvedUrl;
@@ -363,52 +451,72 @@ export async function GET(request: NextRequest) {
       } catch {
         // Keep the refreshed direct URL when config lookup fails.
       }
-      if (URL.canParse(playbackUrl, origin)) {
-        const rerun = await runProbe(
-          playbackUrl,
-          refreshed.referer,
-          refreshed.mediaType,
-          true,
-        );
-        share = rerun.canShare;
-        probeResult = rerun.result;
+      const afterRefreshConfigFailure = bridgeGuard?.check();
+      if (afterRefreshConfigFailure)
+        return probeDenied(afterRefreshConfigFailure);
+      if (!URL.canParse(playbackUrl, origin)) {
+        return probeBridgeFailure({
+          error: 'Bridge 刷新后的播放地址格式错误',
+          bridgeCode: 'invalid',
+          failureKind: 'resolver',
+        });
+      }
+      const rerun = await runProbe(
+        playbackUrl,
+        refreshed.referer,
+        refreshed.mediaType,
+        true,
+      );
+      share = rerun.canShare;
+      probeResult = rerun.result;
+      if (bridgeGuard) {
+        const afterSecondProbeFailure = await bridgeGuard.verify();
+        if (afterSecondProbeFailure)
+          return probeDenied(afterSecondProbeFailure);
       }
     }
-  }
-  if (share && probeResult.status === 'ok') {
-    playbackRuntime.observe(
-      source,
-      normalizeResolutionLevel(probeResult.quality),
-      false,
-    );
-  }
-  const hints = playbackRuntime.hints(source);
-  const effectiveTarget = selectEffectivePlaybackTarget({
-    playbackUrl,
-    resolvedUrl: probeResult.resolvedUrl,
-    proxied,
-  });
 
-  return NextResponse.json(
-    {
-      ...probeResult,
-      preferredMinHeight,
-      cooling: hints.cooling,
-      observedHeight: hints.observedHeight,
-      originalUrl: resolution.originalUrl || rawUrl,
-      playbackUrl: effectiveTarget.playbackUrl,
-      resolvedUrl: effectiveTarget.resolvedUrl,
-      mediaType: probeResult.mediaType || resolution.mediaType,
-      resolved: resolution.resolved,
-      proxied: effectiveTarget.proxied,
-      contentType: resolution.contentType,
-      referer: resolution.referer,
-      ...(bridge?.mediaVersion ? { mediaVersion: bridge.mediaVersion } : {}),
-    },
-    {
-      headers: {
-        'Cache-Control': 'no-store',
+    // Final synchronous guard check with zero awaits before constructing response.
+    const finalSyncFailure = bridgeGuard?.check();
+    if (finalSyncFailure) return probeDenied(finalSyncFailure);
+
+    if (share && probeResult.status === 'ok') {
+      playbackRuntime.observe(
+        source,
+        normalizeResolutionLevel(probeResult.quality),
+        false,
+      );
+    }
+    const hints = playbackRuntime.hints(source);
+    const effectiveTarget = selectEffectivePlaybackTarget({
+      playbackUrl,
+      resolvedUrl: probeResult.resolvedUrl,
+      proxied,
+    });
+
+    return NextResponse.json(
+      {
+        ...probeResult,
+        preferredMinHeight,
+        cooling: hints.cooling,
+        observedHeight: hints.observedHeight,
+        originalUrl: resolution.originalUrl || rawUrl,
+        playbackUrl: effectiveTarget.playbackUrl,
+        resolvedUrl: effectiveTarget.resolvedUrl,
+        mediaType: probeResult.mediaType || resolution.mediaType,
+        resolved: resolution.resolved,
+        proxied: effectiveTarget.proxied,
+        contentType: resolution.contentType,
+        referer: resolution.referer,
+        ...(bridge?.mediaVersion ? { mediaVersion: bridge.mediaVersion } : {}),
       },
-    },
-  );
+      {
+        headers: {
+          'Cache-Control': 'no-store',
+        },
+      },
+    );
+  } finally {
+    bridgeGuard?.release();
+  }
 }

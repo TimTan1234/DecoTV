@@ -64,3 +64,25 @@
 - 证据类别：已完成源码修复；已通过单元测试/模拟网络、页面级模拟（B01–B24）、适配层黑盒（13 项）、生产 standalone 构建、隔离 Chromium + 模拟 Bridge + 本地真实 HLS（核心 3 场景连续 3 轮 9/9 + 其余 9 项矩阵 + 原生 CMS 10/10 + P1A 试播）；真实 Meow 插件与第三方真实源**未验证**。
 - 回归：`tsc`、`lint:strict`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；`jest --runInBand` 65 套 646 例全部通过；`tvbox-playback-cache-lifecycle.test.js` 14/14 连续 3 轮通过。
 - 结论：**生产 Bridge 维持 No-Go**（保留 Meow 运行时 JAR 摘要证明、真实插件复测、`arm64`/NAS、真实弱网、GPL-3.0 合规与生产出网策略阻断项）。
+
+## P1B 第五轮精准修复（2026-12-13）
+
+针对 `73f83de` 中 **P1-B03 剩余的异步撤销与权限变化竞态**（覆盖初始 `findApiSite()`、过期引用 `verifyBridgeEpisode()` 与共享 `pending` 等待全异步周期），引入同步登记的 `ResolveContext` 与 `forgetBridgeMedia(keep, scope)` 全量失效机制，彻底消除撤销后立即同参数重批的 ABA 竞态与共享请求下的权限串扰。完整记录见 [tvbox-bridge-round5-fix.md](tvbox-bridge-round5-fix.md)（提交复审材料，不代表独立复审通过）。
+
+- 证据类别：修复前 `R5-01`–`R5-12` 11/12 确定性复现失败；修复后 `tvbox-playback-cache-lifecycle.test.js` 连续 3 轮 26/26 通过；`tsc`、`lint:strict`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；全量 Jest 65 套 658 例通过；Meow 黑盒 13/13 通过；隔离 Chromium P1B 10 场景、原生 CMS 10/10 与 P1A 试播回归全部通过；真实插件与第三方真实源未验证。
+- 结论：**生产 Bridge 维持 No-Go**（保留 Meow 运行时 JAR 摘要证明、真实插件复测、`arm64`/NAS、弱网、GPL-3.0 合规、出网隔离与多副本跨进程失效阻断项）。
+
+## P1B 第六轮精准修复（2026-12-13）
+
+针对 **P1-B04**（HTTP 响应阶段撤销竞态）与 **P2-B02**（撤销错误码分类失效），在 `playback-cache.ts` 新增请求级 `createBridgeResolveGuard()` 并接入 `/api/playback/probe`、`/api/playback/resolve`、`/api/tvbox/episode`，同时修复 `getBridgeSites()` 在 `await currentBridgeIdentity()` 后的用户权限复查与 `revokedCode` 初始值/优先级逻辑。完整记录见 [tvbox-bridge-round6-fix.md](tvbox-bridge-round6-fix.md)（提交复审材料，不代表独立复审通过）。
+
+- 证据类别：修复前 `R6-01`–`R6-15` 15/15 确定性失败；修复后 43 例生命周期测试连续 3 轮全通过；`tsc`、`lint:strict`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；全量 Jest 66 套 675 例通过；Meow 黑盒 13/13 通过；隔离 Chromium 原生 CMS 10/10、P1A 试播与 Bridge 播放/刷新/自动恢复/停机场景通过；真实插件与第三方真实源未验证。
+- 结论：单实例内尚未返回的 HTTP 请求已受保护（不含已交付客户端的直链、已缓冲流及多副本广播）；**生产 Bridge 维持 No-Go**。
+
+## 第七轮（最终收尾）精准修复（2026-12-13，提交复审材料）
+
+详见 [tvbox-bridge-round7-fix.md](tvbox-bridge-round7-fix.md)。
+
+- 修复范围：收口 [src/app/api/playback/probe/route.ts](../src/app/api/playback/probe/route.ts) 强制刷新失败分支（任意非成功刷新、异常、预算耗尽与权限变化均安全失败且零旧地址/代理/Referer/`mediaVersion` 泄漏）；修正 [src/app/api/search/route.ts](../src/app/api/search/route.ts) Bridge 宽限等待剩余预算钳制与 `bridgeTimedOut` 标记；新增 `R7-01`–`R7-10` 确定性回归。
+- 验证结果：修复前 `R7-01`–`R7-08` 与 `R7-10` 9/9 确定性失败；修复后 53 例生命周期测试连续 3 轮全通过；六组冷启动搜索对照实验 30/30 全部 `< 6000ms`（最大 5795ms）；`tsc`、`lint:strict`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；全量 Jest **66 套 685 例**通过；Meow 黑盒 13/13 通过；隔离 Chromium Bridge 10/10（含 `search-timeout` `5764ms`）、原生 CMS 10 场景与 P1A 试播回归通过；真实插件与第三方真实源未验证。
+- 结论：源码层无阻塞 P0/P1；**生产 Bridge 维持 No-Go**。

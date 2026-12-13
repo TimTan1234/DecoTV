@@ -27,10 +27,13 @@ import { yellowWords } from '@/lib/yellow';
 
 /** How long a finished CMS answer waits for Bridge sites still searching. */
 const BRIDGE_SEARCH_GRACE_MS = 2500;
+/** Margin reserved for response assembly so Bridge wait never overshoots its budget. */
+const BRIDGE_RESPONSE_MARGIN_MS = 250;
 
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
+  const requestStartedAt = Date.now();
   // 使用统一的认证函数，支持本地模式和数据库模式
   const authResult = verifyApiAuth(request);
   if (!authResult.isValid) {
@@ -132,22 +135,33 @@ export async function GET(request: NextRequest) {
   const bridgeResults: any[][] = [];
   let resolvedBridgeSites: typeof cmsSites = [];
   const bridgeController = new AbortController();
+  let bridgeTimedOut = false;
+  let bridgeDone = false;
   const bridgeWork = bridgeActive
     ? (async () => {
         const startedAt = Date.now();
+        const bridgeBudgetSignal = AbortSignal.timeout(BRIDGE_SEARCH_BUDGET_MS);
         const bridgeSignal = AbortSignal.any([
           signal,
           bridgeController.signal,
-          AbortSignal.timeout(BRIDGE_SEARCH_BUDGET_MS),
+          bridgeBudgetSignal,
         ]);
         const sites = (await getBridgeSites(username)).filter(
           (site) => !shouldFilterAdult || !site.is_adult,
         );
         resolvedBridgeSites = sites;
-        if (!sites.length || bridgeSignal.aborted) return;
+        if (!sites.length || bridgeSignal.aborted) {
+          if (bridgeBudgetSignal.aborted && !signal.aborted) {
+            bridgeTimedOut = true;
+          }
+          return;
+        }
         const remainingBudget =
           BRIDGE_SEARCH_BUDGET_MS - (Date.now() - startedAt);
-        if (remainingBudget <= 0) return;
+        if (remainingBudget <= 0) {
+          bridgeTimedOut = true;
+          return;
+        }
         const perSiteSignal = AbortSignal.any([
           bridgeSignal,
           AbortSignal.timeout(remainingBudget),
@@ -159,22 +173,45 @@ export async function GET(request: NextRequest) {
               promise.then((items) => bridgeResults.push(items)),
             ),
         );
-      })().catch(() => undefined)
+        if (bridgeBudgetSignal.aborted && !signal.aborted) {
+          bridgeTimedOut = true;
+        }
+      })()
+        .catch(() => undefined)
+        .finally(() => {
+          bridgeDone = true;
+        })
     : null;
   let bridgeLate = false;
 
   try {
     const results = await Promise.allSettled(searchPromises);
     if (bridgeWork) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      bridgeLate = await Promise.race([
-        bridgeWork.then(() => false),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(true), BRIDGE_SEARCH_GRACE_MS);
-        }),
-      ]);
-      clearTimeout(timer);
-      if (bridgeLate) bridgeController.abort();
+      if (bridgeDone) {
+        bridgeLate = bridgeTimedOut;
+      } else {
+        const elapsed = Date.now() - requestStartedAt;
+        const remainingForResponse = Math.max(
+          0,
+          BRIDGE_SEARCH_BUDGET_MS - BRIDGE_RESPONSE_MARGIN_MS - elapsed,
+        );
+        const graceMs = Math.min(BRIDGE_SEARCH_GRACE_MS, remainingForResponse);
+        if (graceMs <= 0) {
+          bridgeLate = true;
+          bridgeController.abort();
+        } else {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timedOutInGrace = await Promise.race([
+            bridgeWork.then(() => false),
+            new Promise<boolean>((resolve) => {
+              timer = setTimeout(() => resolve(true), graceMs);
+            }),
+          ]);
+          clearTimeout(timer);
+          bridgeLate = timedOutInGrace || bridgeTimedOut;
+          if (timedOutInGrace) bridgeController.abort();
+        }
+      }
     }
     const apiSites = [...cmsSites, ...resolvedBridgeSites];
     const successResults = results
