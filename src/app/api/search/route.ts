@@ -13,12 +13,20 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
+import { bridgeSettings } from '@/lib/tvbox/bridge-client';
+import {
+  BRIDGE_SEARCH_BUDGET_MS,
+  getBridgeSites,
+} from '@/lib/tvbox/source-adapters';
 import {
   buildResolutionFilterFromSearchParams,
   filterSearchResultsByResolution,
   formatResolutionLabel,
 } from '@/lib/video-quality';
 import { yellowWords } from '@/lib/yellow';
+
+/** How long a finished CMS answer waits for Bridge sites still searching. */
+const BRIDGE_SEARCH_GRACE_MS = 2500;
 
 export const runtime = 'nodejs';
 
@@ -76,7 +84,9 @@ export async function GET(request: NextRequest) {
     MAX_SEARCH_SOURCES,
   );
   const expansionSites = await getExpansionSources(username, firstRoundSites);
-  const apiSites = expand ? expansionSites : firstRoundSites;
+  const cmsSites = expand ? expansionSites : firstRoundSites;
+  const bridgeActive =
+    !expand && Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings());
 
   // 将搜索关键词规范化为简体中文，提升繁体用户搜索体验
   let normalizedQuery = query;
@@ -99,10 +109,13 @@ export async function GET(request: NextRequest) {
   // 对每个站点，尝试搜索所有关键词
   let overloaded = false;
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)]);
-  const searchPromises = apiSites.flatMap((site) =>
+  const searchSite = (
+    site: (typeof cmsSites)[number],
+    siteSignal: AbortSignal = signal,
+  ) =>
     searchQueries.map((q) =>
       searchFromApi(site, q, {
-        signal,
+        signal: siteSignal,
         onLocalOverload: () => {
           overloaded = true;
         },
@@ -110,15 +123,64 @@ export async function GET(request: NextRequest) {
         console.warn(`搜索失败 ${site.name} (query: ${q}):`, err.message);
         return []; // 返回空数组而不是抛出错误
       }),
-    ),
-  );
+    );
+  // Start CMS searches immediately; never block them on Bridge identity cold start.
+  const searchPromises = cmsSites.flatMap((site) => searchSite(site));
+  // Bridge identity lookup, queuing, search and detail fan-out run in parallel
+  // within Bridge's own total budget; once CMS finishes, Bridge gets at most
+  // BRIDGE_SEARCH_GRACE_MS.
+  const bridgeResults: any[][] = [];
+  let resolvedBridgeSites: typeof cmsSites = [];
+  const bridgeController = new AbortController();
+  const bridgeWork = bridgeActive
+    ? (async () => {
+        const startedAt = Date.now();
+        const bridgeSignal = AbortSignal.any([
+          signal,
+          bridgeController.signal,
+          AbortSignal.timeout(BRIDGE_SEARCH_BUDGET_MS),
+        ]);
+        const sites = (await getBridgeSites(username)).filter(
+          (site) => !shouldFilterAdult || !site.is_adult,
+        );
+        resolvedBridgeSites = sites;
+        if (!sites.length || bridgeSignal.aborted) return;
+        const remainingBudget =
+          BRIDGE_SEARCH_BUDGET_MS - (Date.now() - startedAt);
+        if (remainingBudget <= 0) return;
+        const perSiteSignal = AbortSignal.any([
+          bridgeSignal,
+          AbortSignal.timeout(remainingBudget),
+        ]);
+        await Promise.allSettled(
+          sites
+            .flatMap((site) => searchSite(site, perSiteSignal))
+            .map((promise) =>
+              promise.then((items) => bridgeResults.push(items)),
+            ),
+        );
+      })().catch(() => undefined)
+    : null;
+  let bridgeLate = false;
 
   try {
     const results = await Promise.allSettled(searchPromises);
+    if (bridgeWork) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      bridgeLate = await Promise.race([
+        bridgeWork.then(() => false),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(true), BRIDGE_SEARCH_GRACE_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (bridgeLate) bridgeController.abort();
+    }
+    const apiSites = [...cmsSites, ...resolvedBridgeSites];
     const successResults = results
       .filter((result) => result.status === 'fulfilled')
       .map((result) => (result as PromiseFulfilledResult<any>).value);
-    let flattenedResults = successResults.flat();
+    let flattenedResults = [...successResults, ...bridgeResults].flat();
 
     // 去重：根据 source 和 id 去重
     const uniqueResultsMap = new Map<string, any>();
@@ -170,7 +232,11 @@ export async function GET(request: NextRequest) {
             !hasTitleMatch(flattenedResults, normalizedQuery || query),
         };
 
-    const partial = overloaded ? { partialReason: 'local-overload' } : {};
+    const partial = overloaded
+      ? { partialReason: 'local-overload' }
+      : bridgeLate
+        ? { partialReason: 'bridge-timeout' }
+        : {};
     if (flattenedResults.length === 0) {
       // no cache if empty
       return NextResponse.json(

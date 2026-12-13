@@ -1,0 +1,100 @@
+# EXPERIMENTAL / UNVERIFIED Meow PoC overlay template: DecoTV -> adapter ->
+# isolated Meow apiserver. NOT production ready (see README.md).
+# This repository does not ship a root docker-compose.yml; combine this overlay
+# with your own DecoTV compose file (adjusting the `decotv-core` service name
+# if yours differs).
+#
+#   export TVBOX_BRIDGE_TOKEN=$(openssl rand -hex 32)
+#   export TVBOX_BRIDGE_CONFIG_ID=fty-reviewed-2026-12
+#   export BRIDGE_PLUGIN_SHA256=$(sha256sum /srv/meow-approved/spider.jar | cut -d' ' -f1)
+#   export BRIDGE_REVISION=1
+#   export BRIDGE_APPROVED_SOURCES=BttwooGuard,NmyswvGuard
+#   export MEOW_IMAGE=meow-apiserver@sha256:<digest>
+#   export ADAPTER_IMAGE=tvbox-bridge-meow@sha256:<digest>
+#   export MEOW_APPROVED_DIR=/srv/meow-approved  # reviewed config + JAR, mounted :ro
+#   export MEOW_RUNTIME_DATA=/srv/meow-runtime   # writable runtime cache only (uid 65532)
+#   export MEOW_GUARD_LIBS=/srv/guard-libs       # untrimmed Guard natives, mounted :ro
+#   docker compose -f <your-decotv-compose.yml> -f deploy/tvbox-bridge-meow/compose.yml \
+#     --profile tvbox-bridge-meow up -d
+#
+# The JAR, subscription, decoded config and tokens live only in the host
+# paths above; none of them belong in the repository or in an image.
+
+services:
+  decotv-core:
+    environment:
+      - TVBOX_BRIDGE_URL=http://tvbox-bridge-adapter:8080
+      - TVBOX_BRIDGE_TOKEN=${TVBOX_BRIDGE_TOKEN:?set TVBOX_BRIDGE_TOKEN}
+      - TVBOX_BRIDGE_CONFIG_ID=${TVBOX_BRIDGE_CONFIG_ID:?set TVBOX_BRIDGE_CONFIG_ID}
+    networks:
+      - tvbox-bridge-internal
+
+  tvbox-bridge-adapter:
+    profiles: ['tvbox-bridge-meow']
+    image: ${ADAPTER_IMAGE:?set ADAPTER_IMAGE (deploy/tvbox-bridge-meow, pinned by digest)}
+    user: '65532:65532'
+    read_only: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
+    environment:
+      - MEOW_URL=http://tvbox-meow:9979
+      - BRIDGE_TOKEN=${TVBOX_BRIDGE_TOKEN:?set TVBOX_BRIDGE_TOKEN}
+      - BRIDGE_CONFIG_ID=${TVBOX_BRIDGE_CONFIG_ID:?set TVBOX_BRIDGE_CONFIG_ID}
+      - BRIDGE_PLUGIN_SHA256=${BRIDGE_PLUGIN_SHA256:?set BRIDGE_PLUGIN_SHA256}
+      - BRIDGE_PLUGIN_PATH=/approved/spider.jar
+      - BRIDGE_CONFIG_PATH=/approved/config.json
+      - BRIDGE_REVISION=${BRIDGE_REVISION:?set BRIDGE_REVISION}
+      - BRIDGE_APPROVED_SOURCES=${BRIDGE_APPROVED_SOURCES:-}
+    volumes:
+      # Read-only reviewed plugin JAR and config: hashed by the adapter at
+      # startup and on registry refresh so identity binds to actual artifacts.
+      - ${MEOW_APPROVED_DIR:?set MEOW_APPROVED_DIR}:/approved:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec
+    networks:
+      - tvbox-bridge-internal
+      # The adapter sniffs extensionless media types with strict public-IP checks.
+      - tvbox-bridge-egress
+
+  tvbox-meow:
+    profiles: ['tvbox-bridge-meow']
+    image: ${MEOW_IMAGE:?set MEOW_IMAGE pinned by digest}
+    user: '65532:65532'
+    read_only: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    cpus: 1
+    mem_limit: 768m
+    pids_limit: 128
+    environment:
+      # Guard decrypts into user.home; without these it fails under a
+      # non-root, read-only container (user.home=?).
+      - HOME=/data
+      - _JAVA_OPTIONS=-Duser.home=/data -Djava.io.tmpdir=/work/tmp
+    volumes:
+      # Read-only reviewed plugin JAR and config (separate from writable cache).
+      - ${MEOW_APPROVED_DIR:?set MEOW_APPROVED_DIR}:/approved:ro
+      # Writable runtime cache directory only (owned by 65532:65532).
+      # PRODUCTION BLOCKER: upstream Meow 20bd82b reads /data and does not emit
+      # runtime-loaded spiderJarSha256 in /api/health; verify Meow only loads
+      # /approved:ro before any non-experimental use.
+      - ${MEOW_RUNTIME_DATA:?set MEOW_RUNTIME_DATA}:/data
+      # Meow's trim-guard-libs.sh strips natives/linux_64/libunicorn_java.so
+      # from unicorn-1.0.15.jar; mount the untrimmed Guard libraries instead.
+      # The in-image path depends on the Meow build; verify it before use.
+      - ${MEOW_GUARD_LIBS:?set MEOW_GUARD_LIBS}:/app/guard-libs:ro
+    tmpfs:
+      # Guard extracts and maps libunicorn.so here, so it cannot be noexec.
+      - /work/tmp:size=64m,mode=0700,uid=65532,gid=65532,exec
+      - /tmp:size=16m,mode=1777,noexec
+    networks:
+      - tvbox-bridge-internal
+      - tvbox-bridge-egress
+
+networks:
+  tvbox-bridge-internal:
+    internal: true
+  tvbox-bridge-egress: {}

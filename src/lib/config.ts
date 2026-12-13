@@ -14,6 +14,12 @@ import {
 
 export interface ApiSite {
   tvboxManaged?: boolean;
+  /** Set only for approved TVBox Bridge sources; `api` is then an opaque bridge:// identity. */
+  bridgeSourceId?: string;
+  bridgeRevision?: number;
+  bridgeIdentity?: string;
+  /** Owner allowed this Bridge site in automatic source selection. */
+  bridgeAuto?: boolean;
   requestPolicy?: 'public' | 'configured';
   endpointRevision?: number;
   key: string;

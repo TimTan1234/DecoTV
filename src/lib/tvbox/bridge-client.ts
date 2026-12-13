@@ -1,0 +1,453 @@
+import { randomUUID } from 'node:crypto';
+
+import { createHttpLane, PublicHttpError } from '../public-http-queue';
+
+/**
+ * Client for the optional TVBox Bridge (internal versioned HTTP JSON, /v1).
+ *
+ * The Bridge address is deployer configuration (TVBOX_BRIDGE_URL), not
+ * subscription content, so it may point at a private network address. It is a
+ * separate trust boundary: requests never follow redirects, carry a service
+ * token, have bounded bodies and their own small concurrency lanes so a slow
+ * Bridge cannot consume CMS capacity. Playback resolution has its own lane so
+ * a burst of searches cannot starve the request a viewer is waiting on.
+ */
+
+export type BridgeStage = 'health' | 'sources' | 'search' | 'detail' | 'play';
+
+export class BridgeError extends Error {
+  constructor(
+    readonly code: string,
+    readonly stage: BridgeStage,
+    readonly retryable = false,
+    readonly status?: number,
+  ) {
+    super(code);
+  }
+}
+
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+const FAILURES_TO_OPEN = 3;
+const OPEN_MS = 30_000;
+const HEALTH_TTL_MS = 30_000;
+/** Out-of-band identity refresh interval; requests carry the identity in-band. */
+export const IDENTITY_TTL_MS = 60_000;
+/** Maximum age a cached identity may be served stale before conservatively failing closed. */
+export const IDENTITY_MAX_STALE_MS = 5 * 60_000;
+const IDENTITY_BACKOFF_BASE_MS = 5_000;
+const IDENTITY_BACKOFF_MAX_MS = 60_000;
+const IDENTITY_TIMEOUT_MS = 3000;
+/** The adapter answers with its own timeout before ours fires. */
+const ADAPTER_MARGIN_MS = 500;
+
+export function bridgeSettings() {
+  const raw = process.env.TVBOX_BRIDGE_URL?.trim();
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password
+  )
+    return null;
+  url.search = '';
+  url.hash = '';
+  return {
+    url: url.href.replace(/\/+$/, ''),
+    token: process.env.TVBOX_BRIDGE_TOKEN || '',
+    configId: process.env.TVBOX_BRIDGE_CONFIG_ID?.trim() || 'default',
+  };
+}
+
+export type BridgeHealth = {
+  ready: boolean;
+  version?: string;
+  capabilities?: string[];
+  error?: string;
+};
+
+/** What an approval binds to: the adapter's revision label and its verifiable digest. */
+export type BridgeIdentity = { revision: number; identity: string };
+
+type Counters = {
+  overload: number;
+  cancelled: number;
+  upstream: number;
+  transport: number;
+};
+type State = {
+  lanes: Record<'search' | 'play', ReturnType<typeof createHttpLane>>;
+  failures: number;
+  openUntil: number;
+  health?: { at: number; value: BridgeHealth };
+  identity?: { at: number; value: BridgeIdentity; url: string };
+  identityPending?: Promise<BridgeIdentity | null>;
+  identityBackoff: { failures: number; nextRetryAt: number };
+  counters: Counters;
+};
+const globalBridge = globalThis as typeof globalThis & {
+  decotvTvboxBridgeV2?: State;
+};
+const state = (globalBridge.decotvTvboxBridgeV2 ??= {
+  // Small lanes with fast rejection: a saturated Bridge degrades to "no results".
+  lanes: { search: createHttpLane(3, 6), play: createHttpLane(2, 8) },
+  failures: 0,
+  openUntil: 0,
+  identityBackoff: { failures: 0, nextRetryAt: 0 },
+  counters: { overload: 0, cancelled: 0, upstream: 0, transport: 0 },
+});
+state.identityBackoff ??= { failures: 0, nextRetryAt: 0 };
+
+/** Local overload, caller cancellation, upstream site faults and Bridge transport faults, counted apart. */
+export function bridgeCounters(): Counters {
+  return { ...state.counters };
+}
+
+/**
+ * Circuit breaker for the Bridge process itself: only transport failures,
+ * Bridge-level 503/429 and our own deadline open it. A single plugin site
+ * failing (502/504 from the adapter) is tracked per site instead.
+ */
+export function bridgeCircuitOpen(now = Date.now()) {
+  return now < state.openUntil;
+}
+
+function noteTransportFailure() {
+  state.counters.transport += 1;
+  state.failures += 1;
+  if (state.failures >= FAILURES_TO_OPEN) {
+    state.openUntil = Date.now() + OPEN_MS;
+    state.failures = 0;
+  }
+}
+
+function noteSuccess() {
+  state.failures = 0;
+  state.openUntil = 0;
+}
+
+async function readJson(response: Response, stage: BridgeStage) {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new BridgeError('limit', stage);
+    }
+    chunks.push(value);
+  }
+  if (!length) return null;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    throw new BridgeError('protocol', stage);
+  }
+}
+
+const IDENTITY_CODES = new Set([
+  'identity-mismatch',
+  'revision-mismatch',
+  'plugin-digest-mismatch',
+  'runtime-plugin-digest-mismatch',
+]);
+
+async function call(
+  stage: BridgeStage,
+  path: string,
+  body: Record<string, unknown> | undefined,
+  { signal, timeoutMs }: { signal?: AbortSignal; timeoutMs: number },
+): Promise<unknown> {
+  const settings = bridgeSettings();
+  if (!settings) throw new BridgeError('not-configured', stage);
+  if (stage !== 'health' && stage !== 'sources' && bridgeCircuitOpen())
+    throw new BridgeError('unavailable', stage, true, 503);
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let release: () => void;
+  try {
+    release =
+      await state.lanes[
+        stage === 'search' || stage === 'detail' ? 'search' : 'play'
+      ](abort);
+  } catch (error) {
+    if (signal?.aborted) {
+      state.counters.cancelled += 1;
+      throw signal.reason;
+    }
+    // Queue wait ran out or the lane is full: a local overload, not a Bridge fault.
+    state.counters.overload += 1;
+    throw error instanceof PublicHttpError
+      ? error
+      : new PublicHttpError('overloaded');
+  }
+  const requestId = randomUUID();
+  try {
+    const response = await fetch(`${settings.url}/v1${path}`, {
+      method: body ? 'POST' : 'GET',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: abort,
+      headers: {
+        accept: 'application/json',
+        'x-request-id': requestId,
+        ...(settings.token && { authorization: `Bearer ${settings.token}` }),
+        ...(body && { 'content-type': 'application/json' }),
+      },
+      body: body
+        ? JSON.stringify({
+            ...body,
+            requestId,
+            timeoutMs: Math.max(1000, timeoutMs - ADAPTER_MARGIN_MS),
+            configId: settings.configId,
+          })
+        : undefined,
+    });
+    const data = await readJson(response, stage);
+    if (!response.ok) {
+      const error =
+        data && typeof data === 'object'
+          ? (data as Record<string, unknown>)
+          : {};
+      const code =
+        typeof error.code === 'string'
+          ? error.code.slice(0, 64)
+          : `http-${response.status}`;
+      if (response.status === 503 || response.status === 429)
+        noteTransportFailure();
+      else if (response.status >= 500) state.counters.upstream += 1;
+      // The adapter enforces identity on every call; drop our cached view so
+      // the next lookup re-reads it instead of retrying a stale approval.
+      if (IDENTITY_CODES.has(code)) {
+        state.identity = undefined;
+        state.identityBackoff = { failures: 0, nextRetryAt: 0 };
+      }
+      throw new BridgeError(
+        code,
+        stage,
+        error.retryable === true,
+        response.status,
+      );
+    }
+    noteSuccess();
+    return data;
+  } catch (error) {
+    if (error instanceof BridgeError) throw error;
+    // Caller cancellation (late result, recovery deadline) is not a Bridge fault.
+    if (signal?.aborted) {
+      state.counters.cancelled += 1;
+      throw signal.reason;
+    }
+    noteTransportFailure();
+    throw new BridgeError(
+      deadline.aborted ? 'timeout' : 'network',
+      stage,
+      true,
+    );
+  } finally {
+    release();
+  }
+}
+
+export async function bridgeHealth(
+  signal?: AbortSignal,
+): Promise<BridgeHealth> {
+  const cached = state.health;
+  if (cached && Date.now() - cached.at < HEALTH_TTL_MS) return cached.value;
+  let value: BridgeHealth;
+  try {
+    const data = (await call('health', '/health', undefined, {
+      signal,
+      timeoutMs: 3000,
+    })) as Record<string, unknown> | null;
+    value = {
+      ready: data?.ready === true,
+      version:
+        typeof data?.version === 'string'
+          ? data.version.slice(0, 64)
+          : undefined,
+      capabilities: Array.isArray(data?.capabilities)
+        ? data.capabilities
+            .filter((item): item is string => typeof item === 'string')
+            .slice(0, 32)
+        : undefined,
+    };
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    value = {
+      ready: false,
+      error: error instanceof BridgeError ? error.code : 'network',
+    };
+  }
+  state.health = { at: Date.now(), value };
+  return value;
+}
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+export type RegistrySource = {
+  id: string;
+  name: string;
+  /** Why the Bridge refuses to execute this site; absent means eligible. */
+  reason?: string;
+  adult: unknown;
+};
+
+/**
+ * The Bridge registry for the deployer-pinned config. `identity` is a digest
+ * the adapter derives from its plugin, configuration and site list; it must
+ * be present, because approvals bind to it.
+ */
+export async function fetchBridgeRegistry(signal?: AbortSignal) {
+  const settings = bridgeSettings();
+  const data = record(
+    await call(
+      'sources',
+      `/sources?${new URLSearchParams({ configId: settings?.configId || '' })}`,
+      undefined,
+      { signal, timeoutMs: 8000 },
+    ),
+  );
+  if (data?.pluginVerified === false) {
+    throw new BridgeError('plugin-digest-mismatch', 'sources', false, 409);
+  }
+  const revision = Number(data?.revision);
+  const identity = typeof data?.identity === 'string' ? data.identity : '';
+  if (
+    !data ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    !/^[\w:.-]{16,128}$/.test(identity) ||
+    data.configId !== settings?.configId
+  )
+    throw new BridgeError('protocol', 'sources');
+  const seen = new Set<string>();
+  const sources: RegistrySource[] = [];
+  for (const item of (Array.isArray(data.sources) ? data.sources : []).slice(
+    0,
+    500,
+  )) {
+    const entry = record(item);
+    const id = typeof entry?.sourceId === 'string' ? entry.sourceId.trim() : '';
+    if (!entry || !id || id.length > 256 || seen.has(id)) continue;
+    seen.add(id);
+    const name =
+      typeof entry.name === 'string' && entry.name.trim()
+        ? entry.name
+            .replace(/\p{Cc}/gu, '')
+            .trim()
+            .slice(0, 80)
+        : id.slice(0, 80);
+    const capabilities = record(entry.capabilities);
+    const capable =
+      capabilities?.search === true &&
+      capabilities?.detail === true &&
+      capabilities?.play === true;
+    sources.push({
+      id,
+      name,
+      reason:
+        typeof entry.unavailableReason === 'string' && entry.unavailableReason
+          ? entry.unavailableReason.slice(0, 200)
+          : capable
+            ? undefined
+            : '缺少搜索、详情或播放能力',
+      adult: entry.adult,
+    });
+  }
+  const value = { revision, identity };
+  if (settings) {
+    state.identity = { at: Date.now(), value, url: settings.url };
+    state.identityBackoff = { failures: 0, nextRetryAt: 0 };
+  }
+  return { ...value, configId: settings?.configId || '', sources };
+}
+
+/**
+ * Current Bridge identity with bounded stale-while-revalidate and failure
+ * backoff: at most one registry read per IDENTITY_TTL_MS, failing closed once
+ * cached identity exceeds IDENTITY_MAX_STALE_MS, and backing off exponentially
+ * when the Bridge is unreachable so offline Bridges never cause request storms.
+ */
+export async function currentBridgeIdentity(): Promise<BridgeIdentity | null> {
+  const settings = bridgeSettings();
+  if (!settings) return null;
+  const now = Date.now();
+  const cached =
+    state.identity?.url === settings.url ? state.identity : undefined;
+  const refresh = () =>
+    (state.identityPending ??= fetchBridgeRegistry(
+      AbortSignal.timeout(IDENTITY_TIMEOUT_MS),
+    )
+      .then((registry) => ({
+        revision: registry.revision,
+        identity: registry.identity,
+      }))
+      .catch(() => {
+        const failures = state.identityBackoff.failures + 1;
+        const delay = Math.min(
+          IDENTITY_BACKOFF_MAX_MS,
+          IDENTITY_BACKOFF_BASE_MS * 2 ** (failures - 1),
+        );
+        state.identityBackoff = {
+          failures,
+          nextRetryAt: Date.now() + delay,
+        };
+        return null;
+      })
+      .finally(() => {
+        state.identityPending = undefined;
+      }));
+  if (cached) {
+    const age = now - cached.at;
+    if (age < IDENTITY_TTL_MS) return cached.value;
+    if (age < IDENTITY_MAX_STALE_MS) {
+      if (now >= state.identityBackoff.nextRetryAt) void refresh();
+      return cached.value;
+    }
+    // Cached identity exceeded max staleness: fail closed and require fresh read.
+    state.identity = undefined;
+  }
+  if (state.identityPending) return state.identityPending;
+  if (now < state.identityBackoff.nextRetryAt) return null;
+  return refresh();
+}
+
+/** Forget cached identity, health and backoff, e.g. after an owner changes approvals. */
+export function resetBridgeIdentity() {
+  state.identity = undefined;
+  state.health = undefined;
+  state.identityBackoff = { failures: 0, nextRetryAt: 0 };
+}
+
+type Scoped = { sourceId: string; revision: number; identity: string };
+type Options = { signal?: AbortSignal; timeoutMs: number };
+
+export const bridgeApi = {
+  sources: (signal?: AbortSignal) => fetchBridgeRegistry(signal),
+  search: (body: Scoped & { query: string; page: number }, options: Options) =>
+    call('search', '/search', body, options),
+  detail: (body: Scoped & { videoId: string }, options: Options) =>
+    call('detail', '/detail', body, options),
+  play: (
+    body: Scoped & {
+      videoId: string;
+      lineId: string;
+      episodeId: string;
+      scope: string;
+    },
+    options: Options,
+  ) => call('play', '/play', body, options),
+};

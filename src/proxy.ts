@@ -160,6 +160,7 @@ function isPublicModeAllowedPath(pathname: string): boolean {
     '/api/cover',
     '/api/proxy',
     '/api/playback',
+    '/api/tvbox/episode',
     '/api/tmdb',
     '/api/source-browser',
   ];

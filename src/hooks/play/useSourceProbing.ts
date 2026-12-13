@@ -69,6 +69,14 @@ import {
   rankBackupSources,
 } from '@/lib/player/source-ranking';
 import { applyThroughputHistory } from '@/lib/player/source-throughput';
+import {
+  isAutoSelectable,
+  isBridgeEpisodeUrl,
+  isUserSelectedSource,
+  type MediaErrorKind,
+  shouldKeepUserSelectedBridge,
+  shouldRefreshBridgeMedia,
+} from '@/lib/tvbox/bridge-policy';
 import { type SearchResult } from '@/lib/types';
 import {
   formatVideoLoadSpeed,
@@ -93,6 +101,7 @@ export interface PlaybackResolveResponse {
   mediaType?: 'hls' | 'file' | 'page' | 'unknown';
   resolved?: boolean;
   proxied?: boolean;
+  mediaVersion?: string;
   error?: string;
 }
 
@@ -130,6 +139,46 @@ export interface MoreSourcesState {
 }
 
 const SOURCE_PROBE_AUTO_CONCURRENCY = 2;
+const BRIDGE_REFRESH_BURST_MAX = 4;
+const BRIDGE_REFRESH_BURST_WINDOW_MS = 10_000;
+const MAX_SUPERSEDED_BRIDGE_URLS = 16;
+
+function normalizeBridgeMediaUrl(raw?: string): string {
+  if (!raw) return '';
+  try {
+    const origin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'http://bridge.invalid';
+    const parsed = new URL(raw.trim(), origin);
+    if (
+      parsed.pathname === '/api/proxy/m3u8-filter' ||
+      parsed.pathname === '/api/proxy/m3u8-asset' ||
+      parsed.pathname === '/api/proxy/m3u8'
+    ) {
+      const inner = parsed.searchParams.get('url');
+      if (inner) return inner.trim().split('#')[0];
+    }
+    return parsed.href.split('#')[0];
+  } catch {
+    return raw.trim().split('#')[0];
+  }
+}
+
+function bridgeMediaDirPrefix(normalizedUrl: string): string {
+  if (!normalizedUrl) return '';
+  try {
+    const parsed = new URL(normalizedUrl);
+    const idx = parsed.pathname.lastIndexOf('/');
+    return idx >= 0
+      ? `${parsed.origin}${parsed.pathname.slice(0, idx + 1)}`
+      : parsed.origin;
+  } catch {
+    return '';
+  }
+}
+/** One forced Bridge re-resolution; spent from the following recovery budget. */
+const BRIDGE_REFRESH_TIMEOUT_MS = 5000;
 const SOURCE_PROBE_MANUAL_CONCURRENCY = 2;
 const SOURCE_PROBE_TIMEOUT_MS = 5000;
 const SOURCE_PROBE_MANUAL_TIMEOUT_MS = 10000;
@@ -276,10 +325,12 @@ interface UseSourceProbingOptions {
     generation: number;
     kind: PlaybackIntentKind;
     preference?: InitialPlaybackPreference;
+    userSelectedTarget?: { source: string; id: string };
   };
   intentRef?: MutableRefObject<{
     generation: number;
     kind: PlaybackIntentKind;
+    userSelectedTarget?: { source: string; id: string };
   }>;
   getPlaybackPosition?: () => { position: number; duration: number };
   resetProgress?: (position: number, duration: number) => void;
@@ -475,6 +526,15 @@ export function useSourceProbing({
     typeof setInterval
   > | null>(null);
   const directPlaybackRetryKeysRef = useRef<Set<string>>(new Set());
+  const bridgeRefreshKeysRef = useRef<Set<string>>(new Set());
+  const supersededBridgeVersionsRef = useRef<Set<string>>(new Set());
+  const supersededBridgeUrlsRef = useRef<Array<{ url: string; dir: string }>>(
+    [],
+  );
+  const bridgeRefreshHistoryRef = useRef<number[]>([]);
+  // A recovery that follows a failed Bridge refresh keeps the refresh's start
+  // as its own, so the refresh is spent from the same 18 s budget.
+  const recoveryStartRef = useRef<number | undefined>(undefined);
   const autoSwitchToNextVerifiedSourceRef = useRef<
     (
       reason: string,
@@ -492,15 +552,60 @@ export function useSourceProbing({
   const recoveryMediaRef = useRef<
     { target?: VerifiedSwitchTarget; url: string; playing: boolean } | undefined
   >(undefined);
+  const activeBridgeRefreshRef = useRef<{
+    generation: number;
+    pageGeneration?: number;
+    source: string;
+    id: string;
+    episodeIndex: number;
+    startedAt: number;
+    deadline: number;
+    phase: 'resolving' | 'confirming';
+    publishedUrl?: string;
+    playing: boolean;
+    userSeek?: { position: number; duration: number };
+    controller: AbortController;
+    deadlineTimer: ReturnType<typeof setTimeout>;
+    confirmTimer?: ReturnType<typeof setInterval>;
+  } | null>(null);
+  const clearActiveBridgeRefresh = (clearBudget = false) => {
+    const active = activeBridgeRefreshRef.current;
+    if (active) {
+      clearTimeout(active.deadlineTimer);
+      if (active.confirmTimer) clearInterval(active.confirmTimer);
+      active.controller.abort();
+      activeBridgeRefreshRef.current = null;
+    }
+    if (clearBudget) {
+      recoveryStartRef.current = undefined;
+    }
+  };
+  const notifyBridgeRefreshUserSeek = (seek: {
+    position: number;
+    duration: number;
+  }) => {
+    if (activeBridgeRefreshRef.current) {
+      activeBridgeRefreshRef.current.userSeek = seek;
+    }
+  };
   const markRecoveryPlaying = () => {
-    const media = recoveryMediaRef.current;
-    if (
-      ownsPublishedMedia() &&
-      media &&
-      media.target === recoveryRef.current?.activeTarget &&
-      media.url === videoUrl
-    ) {
-      media.playing = true;
+    if (ownsPublishedMedia()) {
+      const media = recoveryMediaRef.current;
+      if (
+        media &&
+        media.target === recoveryRef.current?.activeTarget &&
+        media.url === videoUrl
+      ) {
+        media.playing = true;
+      }
+      const refresh = activeBridgeRefreshRef.current;
+      if (
+        refresh &&
+        refresh.phase === 'confirming' &&
+        refresh.publishedUrl === videoUrl
+      ) {
+        refresh.playing = true;
+      }
     }
   };
   // A URL can repeat across generations (1 → 2 → 1). Bind callbacks to
@@ -514,6 +619,7 @@ export function useSourceProbing({
         id: string;
         index: number;
         url: string;
+        mediaVersion?: string;
       }
     | undefined
   >(undefined);
@@ -568,6 +674,11 @@ export function useSourceProbing({
   useEffect(() => {
     recoveryGenerationRef.current += 1;
     sourceProbeRunIdRef.current += 1;
+    clearActiveBridgeRefresh(true);
+    bridgeRefreshKeysRef.current.clear();
+    supersededBridgeVersionsRef.current.clear();
+    supersededBridgeUrlsRef.current = [];
+    bridgeRefreshHistoryRef.current = [];
     setSourceTestingKeys(new Set());
     sourceVideoInfoMapRef.current = new Map();
     setSourceVideoInfoMap(new Map());
@@ -576,6 +687,11 @@ export function useSourceProbing({
     preferProbeControllerRef.current?.abort();
     return () => {
       recoveryGenerationRef.current += 1;
+      clearActiveBridgeRefresh(true);
+      bridgeRefreshKeysRef.current.clear();
+      supersededBridgeVersionsRef.current.clear();
+      supersededBridgeUrlsRef.current = [];
+      bridgeRefreshHistoryRef.current = [];
       if (recoveryRef.current) closeRecovery(recoveryRef.current);
     };
   }, [sessionScope, searchTitle]);
@@ -583,6 +699,11 @@ export function useSourceProbing({
   useEffect(
     () => () => {
       publishedMedia.current = undefined;
+      clearActiveBridgeRefresh(true);
+      bridgeRefreshKeysRef.current.clear();
+      supersededBridgeVersionsRef.current.clear();
+      supersededBridgeUrlsRef.current = [];
+      bridgeRefreshHistoryRef.current = [];
       preferProbeControllerRef.current?.abort();
     },
     [],
@@ -598,8 +719,16 @@ export function useSourceProbing({
       rawUrl: string,
       sourceKey?: string,
       signal?: AbortSignal,
+      /** Bridge only: skip the server's short-lived address (refused media). */
+      mediaRefresh = false,
+      /** Automatic path: server re-checks current autoRecovery policy. */
+      auto = false,
+      /** Version token of the refused Bridge media address being refreshed. */
+      failedVersion?: string,
     ): Promise<PlaybackResolveResponse & { playbackUrl: string }> => {
       const trimmedUrl = (rawUrl || '').trim();
+      // Bridge references are never media: never cached here, never played raw.
+      const bridgeReference = isBridgeEpisodeUrl(trimmedUrl);
       if (!trimmedUrl) {
         return {
           playbackUrl: '',
@@ -611,16 +740,18 @@ export function useSourceProbing({
         };
       }
 
-      const immediatePlayback = selectImmediatePlaybackUrl({
-        rawUrl: trimmedUrl,
-        sourceKey,
-        currentSourceKey: currentSourceRef.current,
-        cache: playbackUrlCacheRef.current,
-        origin:
-          typeof window !== 'undefined'
-            ? window.location.origin
-            : 'http://localhost',
-      });
+      const immediatePlayback = bridgeReference
+        ? null
+        : selectImmediatePlaybackUrl({
+            rawUrl: trimmedUrl,
+            sourceKey,
+            currentSourceKey: currentSourceRef.current,
+            cache: playbackUrlCacheRef.current,
+            origin:
+              typeof window !== 'undefined'
+                ? window.location.origin
+                : 'http://localhost',
+          });
       if (immediatePlayback) {
         return {
           playbackUrl: immediatePlayback.url,
@@ -638,6 +769,11 @@ export function useSourceProbing({
       params.set('url', trimmedUrl);
       const effectiveSource = sourceKey || currentSourceRef.current;
       if (effectiveSource) params.set('source', effectiveSource);
+      if (bridgeReference && mediaRefresh) params.set('mediaRefresh', '1');
+      if (bridgeReference && mediaRefresh && failedVersion) {
+        params.set('failedVersion', failedVersion);
+      }
+      if (bridgeReference && auto) params.set('auto', '1');
 
       try {
         if (typeof window !== 'undefined') {
@@ -654,14 +790,25 @@ export function useSourceProbing({
           cache: 'no-store',
           signal,
         });
-        if (!response.ok) {
+        if (!response.ok && !bridgeReference) {
           throw new Error(`播放地址解析失败：${response.status}`);
         }
 
         const payload = (await response.json()) as PlaybackResolveResponse;
         const resolvedUrl = payload.playbackUrl || payload.resolvedUrl || '';
+        if (bridgeReference && (!response.ok || payload.error || !resolvedUrl))
+          return {
+            ...payload,
+            playbackUrl: '',
+            resolvedUrl: '',
+            originalUrl: trimmedUrl,
+            mediaType: 'unknown',
+            resolved: false,
+            error: payload.error || '无法解析 Bridge 集数',
+          };
         if (resolvedUrl && payload.mediaType !== 'page') {
-          playbackUrlCacheRef.current.set(cacheKey, resolvedUrl);
+          if (!bridgeReference)
+            playbackUrlCacheRef.current.set(cacheKey, resolvedUrl);
           return {
             ...payload,
             playbackUrl: resolvedUrl,
@@ -689,6 +836,15 @@ export function useSourceProbing({
         if (isAbortError(error)) throw error;
       }
 
+      if (bridgeReference)
+        return {
+          playbackUrl: '',
+          resolvedUrl: '',
+          originalUrl: trimmedUrl,
+          mediaType: 'unknown',
+          resolved: false,
+          error: '无法解析 Bridge 集数',
+        };
       return {
         playbackUrl: trimmedUrl,
         resolvedUrl: trimmedUrl,
@@ -701,18 +857,6 @@ export function useSourceProbing({
     [currentSourceRef],
   );
 
-  const resolvePlaybackUrl = useCallback(
-    async (
-      rawUrl: string,
-      sourceKey?: string,
-      signal?: AbortSignal,
-    ): Promise<string> => {
-      const resolution = await resolvePlaybackSource(rawUrl, sourceKey, signal);
-      return resolution.playbackUrl || resolution.resolvedUrl || rawUrl || '';
-    },
-    [resolvePlaybackSource],
-  );
-
   const probePlaybackSourceOnServer = useCallback(
     async (
       rawUrl: string,
@@ -722,9 +866,12 @@ export function useSourceProbing({
       position = 0,
       sample = false,
       priority?: 'play' | 'manual',
+      auto = false,
     ): Promise<PlaybackProbeResponse> => {
       const params = new URLSearchParams();
       params.set('url', rawUrl);
+      // The server re-checks automatic eligibility of Bridge sources.
+      if (auto) params.set('auto', '1');
       params.set('timeoutMs', String(timeoutMs));
       if (priority === 'play') params.set('priority', 'play');
       if (priority === 'manual') params.set('refresh', '1');
@@ -822,6 +969,8 @@ export function useSourceProbing({
         sample?: boolean;
         /** 浏览器直连播放时，在浏览器里实测速度（只用于起播前和手动测速） */
         browser?: boolean;
+        /** Automatic selection (not a source the user picked). */
+        auto?: boolean;
       } = {},
     ): Promise<VideoSourceTestResult> => {
       const sourceKey = getSourceProbeKey(source);
@@ -902,6 +1051,7 @@ export function useSourceProbing({
             options.position,
             options.sample,
             !track ? 'play' : force ? 'manual' : undefined,
+            options.auto === true,
           );
           if (probeController.signal.aborted) {
             throw new DOMException('Aborted', 'AbortError');
@@ -916,7 +1066,11 @@ export function useSourceProbing({
             serverProbe.playbackUrl || serverProbe.resolvedUrl || '';
           const mediaType = (serverProbe.mediaType ||
             'unknown') as PlaybackMediaType;
-          if (playbackUrl && mediaType !== 'page') {
+          if (
+            playbackUrl &&
+            mediaType !== 'page' &&
+            !isBridgeEpisodeUrl(episodeUrl)
+          ) {
             playbackUrlCacheRef.current.set(
               `${source.source}|${episodeUrl}`,
               playbackUrl,
@@ -1063,6 +1217,7 @@ export function useSourceProbing({
             force: options.force,
             sample: options.mode === 'manual',
             browser: options.mode === 'manual',
+            auto: options.mode === 'auto',
             timeoutMs: options.timeoutMs,
             signal,
           });
@@ -1553,6 +1708,11 @@ export function useSourceProbing({
         position,
         sample: true,
         browser: true,
+        // Only a source explicitly chosen by the user or their history skips auto=1.
+        auto: !isUserSelectedSource(
+          source,
+          intentRef?.current.userSelectedTarget,
+        ),
       });
       if (
         !compatibleDuration(
@@ -1716,12 +1876,14 @@ export function useSourceProbing({
     }
 
     seedCachedProbeResults(availableSources);
-    const sourcesToProbe = isAppendOnly
-      ? availableSources.filter(
-          (source) =>
-            !sourceVideoInfoMapRef.current.has(getSourceProbeKey(source)),
-        )
-      : availableSources;
+    const sourcesToProbe = (
+      isAppendOnly
+        ? availableSources.filter(
+            (source) =>
+              !sourceVideoInfoMapRef.current.has(getSourceProbeKey(source)),
+          )
+        : availableSources
+    ).filter(isAutoSelectable);
     void runSourceProbeQueue(sourcesToProbe, {
       mode: 'auto',
       force: false,
@@ -1769,9 +1931,11 @@ export function useSourceProbing({
 
   // 换源列表里排名前 2 的源提前建立连接，切过去时少等一次握手
   useEffect(() => {
-    pickTopSources(availableSources, sourceVideoInfoMap, 2).forEach((source) =>
-      preconnectManifest(getSourceEpisodeUrl(source)),
-    );
+    pickTopSources(
+      availableSources.filter(isAutoSelectable),
+      sourceVideoInfoMap,
+      2,
+    ).forEach((source) => preconnectManifest(getSourceEpisodeUrl(source)));
   }, [
     availableSources,
     sourceVideoInfoMap,
@@ -1823,11 +1987,23 @@ export function useSourceProbing({
             intent.kind === 'auto-next'
           : episodePreferenceKeyRef.current !== undefined);
       episodePreferenceKeyRef.current = generation;
+      const isUserSelected = (source: { source: string; id: string }) =>
+        !transaction &&
+        isUserSelectedSource(source, intentRef?.current.userSelectedTarget);
+      const keepUserSelectedBridge =
+        !transaction &&
+        shouldKeepUserSelectedBridge(
+          detail,
+          intentRef?.current.userSelectedTarget,
+        );
+      const detailEligible = isUserSelected(detail) || isAutoSelectable(detail);
       const candidatesForEpisode = () =>
         [
-          detail,
+          ...(detailEligible ? [detail] : []),
           ...availableSourcesRef.current.filter(
-            (source) => getSourceProbeKey(source) !== getSourceProbeKey(detail),
+            (source) =>
+              getSourceProbeKey(source) !== getSourceProbeKey(detail) &&
+              isAutoSelectable(source),
           ),
         ].filter(
           (source) =>
@@ -1880,7 +2056,9 @@ export function useSourceProbing({
         return;
       }
       let best = candidates.includes(detail) ? detail : candidates[0];
-      if (shouldPrefer && candidates.length > 1) {
+      const keepManualBridge =
+        keepUserSelectedBridge && candidates.includes(detail);
+      if (shouldPrefer && !keepManualBridge && candidates.length > 1) {
         setIsVideoLoading(true);
         best = await preferBestSource(
           candidates,
@@ -1924,11 +2102,56 @@ export function useSourceProbing({
         if (!current() || result === 'success') return;
       }
       const raw = detail.episodes?.[currentEpisodeIndex]?.trim();
-      const url = raw
-        ? await resolvePlaybackUrl(raw, detail.source, signal)
+      const autoResolve = !isUserSelected(detail);
+      const resolved = raw
+        ? await resolvePlaybackSource(
+            raw,
+            detail.source,
+            signal,
+            false,
+            autoResolve,
+          )
+        : null;
+      const url = resolved
+        ? isBridgeEpisodeUrl(raw)
+          ? resolved.playbackUrl || ''
+          : resolved.playbackUrl || resolved.resolvedUrl || raw || ''
         : '';
       if (!current()) return;
-      if (!url) throw new Error('播放地址为空');
+      if (!url) {
+        if (!transaction && isBridgeEpisodeUrl(raw)) {
+          const fallbackCandidates = candidatesForEpisode().filter(
+            (candidate) => candidate !== detail,
+          );
+          if (fallbackCandidates.length) {
+            let fallback = fallbackCandidates[0];
+            if (optimizationEnabled && fallbackCandidates.length > 1) {
+              fallback = await preferBestSource(
+                fallbackCandidates,
+                fallbackCandidates.slice(0, 3),
+                selectionIndex,
+                initialPreference?.position ?? 0,
+                fallback,
+                reference,
+                savedTitle,
+                initialPreference?.expectedDuration,
+              ).catch(() => fallback);
+            }
+            if (!current()) return;
+            const switched = await latestSwitch.current(
+              fallback.source,
+              fallback.id,
+              fallback.title,
+              fallback,
+              undefined,
+              initialPreference?.position ?? 0,
+              matchEpisode(fallback, selectionIndex, reference, savedTitle),
+            );
+            if (!current() || switched === 'success') return;
+          }
+        }
+        throw new Error('播放地址为空');
+      }
       if (transaction && isSamePlayerMedia(url, videoUrl)) {
         recoveryTargetFailure.current?.();
         return;
@@ -1940,6 +2163,7 @@ export function useSourceProbing({
         id: detail.id,
         index: currentEpisodeIndex,
         url,
+        mediaVersion: resolved?.mediaVersion,
       };
       if (transaction)
         recoveryMediaRef.current = { target, url, playing: false };
@@ -1983,6 +2207,8 @@ export function useSourceProbing({
       detailRef.current?.episodes?.[episodeIndex] ||
       detailRef.current?.episodes?.[0] ||
       '';
+    // A Bridge address unwrapped from the proxy loses its required Referer.
+    if (isBridgeEpisodeUrl(rawEpisodeUrl)) return false;
     if (rawEpisodeUrl) {
       playbackUrlCacheRef.current.set(
         `${activeSource}|${rawEpisodeUrl}`,
@@ -2005,6 +2231,281 @@ export function useSourceProbing({
     return true;
   };
 
+  /**
+   * A refused Bridge media address (expired signature or token) is
+   * re-resolved once per failure cycle, skipping the server's cached
+   * address. Refresh, publish, startup, sustained decode confirmation and any
+   * subsequent fallback recovery all share one absolute 18-second deadline
+   * established on the first failure.
+   */
+  const refreshBridgeMedia = (
+    reason: string,
+    failure: {
+      status?: number;
+      mediaErrorKind?: MediaErrorKind;
+      nativeCode?: number;
+      url?: string;
+      mediaVersion?: string;
+    },
+  ) => {
+    if (recoveryRef.current || !ownsPublishedMedia()) return false;
+    const activeSource = currentSourceRef.current;
+    const activeId = currentIdRef.current;
+    const episodeIndex = currentEpisodeIndexRef.current;
+    const generation = recoveryGenerationRef.current;
+    const pageGeneration = intentRef?.current.generation;
+    const published = publishedMedia.current;
+    // Ignore late errors belonging to an already-superseded media version or URL.
+    if (
+      failure.mediaVersion &&
+      ((published?.mediaVersion &&
+        failure.mediaVersion !== published.mediaVersion) ||
+        supersededBridgeVersionsRef.current.has(failure.mediaVersion))
+    ) {
+      return true;
+    }
+    if (failure.url && supersededBridgeUrlsRef.current.length > 0) {
+      const failedNorm = normalizeBridgeMediaUrl(failure.url);
+      const currentNorm = normalizeBridgeMediaUrl(published?.url);
+      const failedDir = bridgeMediaDirPrefix(failedNorm);
+      const currentDir = bridgeMediaDirPrefix(currentNorm);
+      const isStaleUrl = supersededBridgeUrlsRef.current.some(
+        (prev) =>
+          (prev.url === failedNorm && failedNorm !== currentNorm) ||
+          (Boolean(prev.dir) &&
+            failedDir === prev.dir &&
+            prev.dir !== currentDir),
+      );
+      if (isStaleUrl) return true;
+    }
+    const existingRefresh = activeBridgeRefreshRef.current;
+    if (
+      existingRefresh &&
+      existingRefresh.generation === generation &&
+      existingRefresh.source === activeSource &&
+      existingRefresh.id === activeId &&
+      existingRefresh.episodeIndex === episodeIndex
+    ) {
+      // Absorb concurrent HLS errors while the single refresh request is in flight.
+      if (existingRefresh.phase === 'resolving') return true;
+      // The refreshed URL itself failed before sustained playback: stop waiting
+      // on it and hand off to normal recovery with the original deadline intact.
+      const originalStart = existingRefresh.startedAt;
+      clearActiveBridgeRefresh(false);
+      recoveryStartRef.current = originalStart;
+      return false;
+    }
+    const rawUrl = detailRef.current?.episodes?.[episodeIndex]?.trim();
+    const key = `${published?.generation}|${activeSource}|${activeId}|${episodeIndex}`;
+    const now = performance.now();
+    bridgeRefreshHistoryRef.current = bridgeRefreshHistoryRef.current.filter(
+      (ts) => now - ts < BRIDGE_REFRESH_BURST_WINDOW_MS,
+    );
+    const stormBlocked =
+      bridgeRefreshHistoryRef.current.length >= BRIDGE_REFRESH_BURST_MAX;
+    if (
+      !rawUrl ||
+      stormBlocked ||
+      !shouldRefreshBridgeMedia({
+        rawUrl,
+        ...failure,
+        alreadyRefreshed: bridgeRefreshKeysRef.current.has(key),
+      })
+    )
+      return false;
+    bridgeRefreshKeysRef.current.add(key);
+    bridgeRefreshHistoryRef.current.push(now);
+    const failedUrlNorm = normalizeBridgeMediaUrl(published?.url);
+    const failedVersion = published?.mediaVersion;
+    const startedAt = Math.min(recoveryStartRef.current ?? Infinity, now);
+    const deadline =
+      startedAt + PLAYBACK_SEARCH_DEFAULTS.emergencySearchBudgetMs;
+    recoveryStartRef.current = startedAt;
+    const remainingMs = () => Math.max(0, deadline - performance.now());
+
+    const controller = new AbortController();
+    const ownsRefresh = () =>
+      activeBridgeRefreshRef.current?.controller === controller &&
+      !recoveryRef.current &&
+      generation === recoveryGenerationRef.current &&
+      currentSourceRef.current === activeSource &&
+      currentIdRef.current === activeId &&
+      currentEpisodeIndexRef.current === episodeIndex &&
+      (!intentRef || intentRef.current.generation === pageGeneration) &&
+      (!activeBridgeRefreshRef.current?.publishedUrl ||
+        publishedMedia.current?.url ===
+          activeBridgeRefreshRef.current.publishedUrl);
+
+    const failDeadline = () => {
+      if (!ownsRefresh()) return;
+      clearActiveBridgeRefresh(true);
+      terminalRecoveryGeneration.current = generation;
+      publishedMedia.current = undefined;
+      playerRef.current?.hls?.stopLoad();
+      playerRef.current?.pause?.();
+      setVideoUrl('');
+      setIsVideoLoading(false);
+      setError?.(`${reason}，恢复预算已用尽，请重试或继续搜索`);
+    };
+
+    if (remainingMs() <= 0) {
+      terminalRecoveryGeneration.current = generation;
+      publishedMedia.current = undefined;
+      recoveryStartRef.current = undefined;
+      playerRef.current?.hls?.stopLoad();
+      playerRef.current?.pause?.();
+      setVideoUrl('');
+      setIsVideoLoading(false);
+      setError?.(`${reason}，恢复预算已用尽，请重试或继续搜索`);
+      return true;
+    }
+
+    const deadlineTimer = setTimeout(failDeadline, remainingMs());
+    const refreshState = {
+      generation,
+      pageGeneration,
+      source: activeSource,
+      id: activeId,
+      episodeIndex,
+      startedAt,
+      deadline,
+      phase: 'resolving' as 'resolving' | 'confirming',
+      publishedUrl: undefined as string | undefined,
+      playing: false,
+      userSeek: undefined as { position: number; duration: number } | undefined,
+      controller,
+      deadlineTimer,
+      confirmTimer: undefined as ReturnType<typeof setInterval> | undefined,
+    };
+    activeBridgeRefreshRef.current = refreshState;
+
+    setVideoLoadingStage('sourceChanging');
+    setIsVideoLoading(true);
+    showToast(`${reason}，正在刷新 Bridge 播放地址`, 'info');
+    const resolveTimeout = Math.min(BRIDGE_REFRESH_TIMEOUT_MS, remainingMs());
+    const resolveTimer = setTimeout(() => controller.abort(), resolveTimeout);
+    const recover = () => {
+      if (!ownsRefresh()) return;
+      clearActiveBridgeRefresh(false);
+      recoveryStartRef.current = startedAt;
+      autoSwitchToNextVerifiedSourceRef.current(reason, 'resolver');
+    };
+    const isAutoRefresh = !isUserSelectedSource(
+      { source: activeSource, id: activeId },
+      intentRef?.current.userSelectedTarget,
+    );
+    void resolvePlaybackSource(
+      rawUrl,
+      activeSource,
+      controller.signal,
+      true,
+      isAutoRefresh,
+      published?.mediaVersion,
+    )
+      .then((result) => {
+        if (!ownsRefresh()) return;
+        const url = result.playbackUrl;
+        if (!url || result.error || !published || remainingMs() <= 0)
+          return recover();
+        const origin = getPlaybackPosition?.();
+        if (origin && resetProgress)
+          resetProgress(origin.position, origin.duration);
+        else resumeTimeRef.current ??= playerRef.current?.currentTime ?? 0;
+        if (failedVersion) {
+          supersededBridgeVersionsRef.current.add(failedVersion);
+          if (
+            supersededBridgeVersionsRef.current.size >
+            MAX_SUPERSEDED_BRIDGE_URLS
+          ) {
+            const oldest = supersededBridgeVersionsRef.current
+              .values()
+              .next().value;
+            if (oldest) supersededBridgeVersionsRef.current.delete(oldest);
+          }
+        }
+        if (failedUrlNorm) {
+          supersededBridgeUrlsRef.current.push({
+            url: failedUrlNorm,
+            dir: bridgeMediaDirPrefix(failedUrlNorm),
+          });
+          if (
+            supersededBridgeUrlsRef.current.length > MAX_SUPERSEDED_BRIDGE_URLS
+          ) {
+            supersededBridgeUrlsRef.current.shift();
+          }
+        }
+        setMediaCycle(++publication.current);
+        publishedMedia.current = {
+          ...published,
+          url,
+          mediaVersion: result.mediaVersion,
+        };
+        refreshState.phase = 'confirming';
+        refreshState.publishedUrl = url;
+        setVideoUrl(url);
+
+        // Confirm sustained playback on the refreshed address within the same
+        // 18-second budget; obtaining a new URL alone does not end recovery.
+        let anchorSeek = refreshState.userSeek;
+        let anchorTime: number | undefined;
+        let anchorFrames: number | undefined;
+        refreshState.confirmTimer = setInterval(() => {
+          if (!ownsRefresh()) return;
+          if (remainingMs() <= 0) {
+            failDeadline();
+            return;
+          }
+          const userSeek = refreshState.userSeek;
+          if (anchorSeek !== userSeek) {
+            anchorSeek = userSeek;
+            anchorTime = undefined;
+            anchorFrames = undefined;
+          }
+          const video = playerRef.current?.video;
+          if (
+            !refreshState.playing ||
+            !video ||
+            video.paused ||
+            video.seeking ||
+            video.ended ||
+            video.readyState < 2 ||
+            !video.videoWidth ||
+            !video.videoHeight ||
+            resumeTimeRef.current
+          ) {
+            anchorTime = undefined;
+            return;
+          }
+          const frameQuality = video.getVideoPlaybackQuality?.();
+          const frames =
+            frameQuality &&
+            frameQuality.totalVideoFrames -
+              (frameQuality.droppedVideoFrames || 0);
+          if (anchorTime === undefined) {
+            anchorTime = video.currentTime;
+            anchorFrames = frames;
+            return;
+          }
+          if (video.currentTime - anchorTime >= 0.35) {
+            if (
+              frames === undefined ||
+              anchorFrames === undefined ||
+              frames > anchorFrames
+            ) {
+              // Sustained playback confirmed: close this failure cycle so a
+              // later independent expiry on the new version can refresh once.
+              bridgeRefreshKeysRef.current.delete(key);
+              clearActiveBridgeRefresh(true);
+              setIsVideoLoading(false);
+            }
+          }
+        }, 200);
+      })
+      .catch(recover)
+      .finally(() => clearTimeout(resolveTimer));
+    return true;
+  };
+
   const clearPlaybackVisualWatchdog = () => {
     if (playbackVisualWatchdogTimerRef.current) {
       clearInterval(playbackVisualWatchdogTimerRef.current);
@@ -2022,7 +2523,8 @@ export function useSourceProbing({
 
   const markPlaybackVisible = () => {
     markPlaybackCanStart();
-    if (!recoveryRef.current) setIsVideoLoading(false);
+    if (!recoveryRef.current && !activeBridgeRefreshRef.current)
+      setIsVideoLoading(false);
     const video = playerRef.current?.video as HTMLVideoElement | undefined;
     if (video && video.videoWidth > 0 && video.videoHeight > 0) {
       clearPlaybackVisualWatchdog();
@@ -2076,7 +2578,7 @@ export function useSourceProbing({
     const index = currentEpisodeIndexRef.current;
     return rankByHistoryAndQuality(
       rankBackupSources(
-        availableSourcesRef.current,
+        availableSourcesRef.current.filter(isAutoSelectable),
         sourceVideoInfoMapRef.current,
         index,
         getSourceProbeKey({
@@ -2356,6 +2858,7 @@ export function useSourceProbing({
                 position: video.currentTime,
                 force: true,
                 track: false,
+                auto: true,
                 signal: checks.signal,
               })
                 .then((result) => {
@@ -2397,6 +2900,7 @@ export function useSourceProbing({
             ]?.trim();
           const candidates = rankByHistoryAndQuality(
             availableSourcesRef.current.filter((source) => {
+              if (!isAutoSelectable(source)) return false;
               const index = matchEpisode(
                 source,
                 currentEpisodeIndexRef.current,
@@ -2427,6 +2931,7 @@ export function useSourceProbing({
                     force: true,
                     sample: true,
                     track: false,
+                    auto: true,
                     timeoutMs: 10000,
                     signal: checks.signal,
                   }),
@@ -2630,7 +3135,11 @@ export function useSourceProbing({
         episode: episodeIndex,
       });
       const originalDetail = detailRef.current;
-      const startedAt = performance.now();
+      const startedAt = Math.min(
+        recoveryStartRef.current ?? Infinity,
+        performance.now(),
+      );
+      recoveryStartRef.current = undefined;
       const transaction: RecoveryTransaction = {
         transactionId: ++transactionSequence.current,
         sessionId: sessionKey,
@@ -2650,7 +3159,8 @@ export function useSourceProbing({
         recoveryRef.current === transaction &&
         generation === recoveryGenerationRef.current &&
         pageGeneration === intentRef?.current.generation;
-      const remaining = () => transaction.deadline - performance.now();
+      const remaining = () =>
+        Math.max(0, transaction.deadline - performance.now());
       const valid = () => ownsState() && !signal.aborted && remaining() > 0;
       let lastFailure = '';
       const diagnostic = (phase: string, positionDelta = 0) => {
@@ -2682,9 +3192,14 @@ export function useSourceProbing({
       };
       recoveryRef.current = transaction;
       diagnostic('started');
+      const initialRemaining = remaining();
+      if (initialRemaining <= 0) {
+        finish(`${reason}，恢复预算已用尽，请重试或继续搜索`);
+        return true;
+      }
       const deadlineTimer = setTimeout(
         () => finish(`${reason}，恢复预算已用尽，请重试或继续搜索`),
-        PLAYBACK_SEARCH_DEFAULTS.emergencySearchBudgetMs,
+        initialRemaining,
       );
       signal.addEventListener('abort', () => clearTimeout(deadlineTimer), {
         once: true,
@@ -2826,6 +3341,12 @@ export function useSourceProbing({
         }
       };
 
+      // The target of a manual switch, if any; set when the attempt starts.
+      let preferredTarget: VerifiedSwitchTarget | null = null;
+      const isPreferred = (candidate: SearchResult) =>
+        candidate.source === preferredTarget?.source &&
+        candidate.id === preferredTarget.id;
+
       const validateTarget = async (
         candidate: SearchResult,
         candidateIndex: number,
@@ -2847,6 +3368,7 @@ export function useSourceProbing({
               episodeUrl: candidate.episodes[candidateIndex],
               timeoutMs: probeTimeout,
               signal: controller.signal,
+              auto: !isPreferred(candidate),
             }),
             controller.signal,
           );
@@ -2861,7 +3383,7 @@ export function useSourceProbing({
 
       void (async () => {
         let searchStarted = false;
-        const preferred = switchTargetRef.current;
+        preferredTarget = switchTargetRef.current;
         switchTargetRef.current = null;
         const reference = originalDetail;
         // Reserve the next free validation slot for incremental results.
@@ -2870,16 +3392,19 @@ export function useSourceProbing({
           availableSourcesRef.current.map(getSourceProbeKey),
         );
         const priority = (candidate: SearchResult) =>
-          candidate.source === preferred?.source &&
-          candidate.id === preferred.id
+          isPreferred(candidate)
             ? 2
             : Number(!initialKeys.has(getSourceProbeKey(candidate)));
         const pending = new Map<string, ReturnType<typeof validateTarget>>();
         while (valid()) {
-          const candidates = [
-            ...getBackups(),
-            ...availableSourcesRef.current,
-          ].sort((a, b) => priority(b) - priority(a));
+          // A manually chosen target is the only Bridge source allowed
+          // without the owner's automatic-recovery permission.
+          const candidates = [...getBackups(), ...availableSourcesRef.current]
+            .filter(
+              (candidate) =>
+                isPreferred(candidate) || isAutoSelectable(candidate),
+            )
+            .sort((a, b) => priority(b) - priority(a));
           for (const candidate of candidates) {
             if (!valid() || pending.size >= 2) break;
             const key = getSourceProbeKey(candidate);
@@ -2925,7 +3450,11 @@ export function useSourceProbing({
           if (!completed) continue;
           const { candidate, candidateIndex, result } = completed;
           pending.delete(getSourceProbeKey(candidate));
-          if (!valid()) return;
+          if (!valid()) {
+            if (ownsState() && remaining() <= 0)
+              finish(`${reason}，恢复预算已用尽，请重试或继续搜索`);
+            return;
+          }
           // A parallel candidate may have sampled the old position while
           // the current target was starting. Reuse its slot for a fresh check.
           const userSeek = transaction.userSeek;
@@ -2970,7 +3499,11 @@ export function useSourceProbing({
             evidence: result.speedKBps ? 'throughput' : 'media',
             durationSeconds: result.durationSeconds,
           });
-          if (!valid()) return;
+          if (!valid()) {
+            if (ownsState() && remaining() <= 0)
+              finish(`${reason}，恢复预算已用尽，请重试或继续搜索`);
+            return;
+          }
           if (confirmed) {
             showToast(`已恢复播放：${candidate.source_name}`, 'info');
             finish();
@@ -2984,6 +3517,8 @@ export function useSourceProbing({
           );
         }
         if (valid()) finish(`${reason}，没有可恢复的播放线路`);
+        else if (ownsState() && remaining() <= 0)
+          finish(`${reason}，恢复预算已用尽，请重试或继续搜索`);
       })().catch(() => finish(`${reason}，恢复失败`));
       return true;
     };
@@ -3017,6 +3552,8 @@ export function useSourceProbing({
     searchMoreSources,
     preferBestSource,
     retryCurrentSourceDirectly,
+    refreshBridgeMedia,
+    notifyBridgeRefreshUserSeek,
     clearPlaybackVisualWatchdog,
     markPlaybackCanStart,
     markPlaybackVisible,

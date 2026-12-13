@@ -42,6 +42,11 @@ import {
 } from '@/lib/player/playback-session';
 import { sortByPlaybackHistory } from '@/lib/player/source-cooldown';
 import { recordSourceThroughput } from '@/lib/player/source-throughput';
+import {
+  extractHlsMediaFailure,
+  isAutoSelectable,
+  isUserSelectedSource,
+} from '@/lib/tvbox/bridge-policy';
 import { SearchResult } from '@/lib/types';
 import { generateCacheKey, globalCache } from '@/lib/unified-cache';
 import { useAudioTracks } from '@/hooks/play/useAudioTracks';
@@ -255,6 +260,7 @@ function PlayPageClient() {
     generation: number;
     kind: PlaybackIntentKind;
     preference?: InitialPlaybackPreference;
+    userSelectedTarget?: { source: string; id: string };
   }>({
     generation: 0,
     kind: 'initial',
@@ -265,11 +271,13 @@ function PlayPageClient() {
   const beginIntent = (
     kind: PlaybackIntentKind,
     preference?: InitialPlaybackPreference,
+    userSelectedTarget?: { source: string; id: string },
   ) => {
     const intent = {
       generation: intentRef.current.generation + 1,
       kind,
       preference,
+      userSelectedTarget,
     };
     intentRef.current = intent;
     setPlaybackIntent(intent);
@@ -562,7 +570,14 @@ function PlayPageClient() {
     void saveCurrentPlayProgress();
     resetProgress(0, 0);
     pendingSwitch.current = null;
-    beginIntent(kind);
+    const prevUserTarget = intentRef.current.userSelectedTarget;
+    const preservedUserTarget =
+      prevUserTarget &&
+      prevUserTarget.source === currentSourceRef.current &&
+      prevUserTarget.id === currentIdRef.current
+        ? prevUserTarget
+        : undefined;
+    beginIntent(kind, undefined, preservedUserTarget);
     setError(null);
     setCurrentEpisodeIndex(episodeNumber);
   };
@@ -656,7 +671,12 @@ function PlayPageClient() {
         return 'rejected';
       }
       void saveCurrentPlayProgress();
-      if (!verifiedTarget) beginIntent('manual-source');
+      if (!verifiedTarget) {
+        beginIntent('manual-source', undefined, {
+          source: newSource,
+          id: newId,
+        });
+      }
       setError(null);
       setVideoLoadingStage('sourceChanging');
       setIsVideoLoading(true);
@@ -711,6 +731,8 @@ function PlayPageClient() {
     handleManualSourceSpeedTest,
     searchMoreSources,
     retryCurrentSourceDirectly,
+    refreshBridgeMedia,
+    notifyBridgeRefreshUserSeek,
     clearPlaybackVisualWatchdog,
     recoveryRef,
     recoveryDiagnostic,
@@ -877,8 +899,16 @@ function PlayPageClient() {
     };
     const fetchSourcesData = async (
       query: string,
-      episodeIndex: Promise<{ index: number; title?: string }>,
+      episodeIndex: Promise<{
+        index: number;
+        title?: string;
+        historyTarget?: { source: string; id: string } | null;
+      }>,
     ): Promise<SearchResult[]> => {
+      const explicitTarget =
+        currentSource && currentId && !needPreferRef.current
+          ? { source: currentSource, id: currentId }
+          : null;
       const identity = { year: videoYear, searchType };
       const cachedSources = consumeDetailSourcesCache(target.title, identity);
       const valid = (results: SearchResult[]) =>
@@ -908,15 +938,15 @@ function PlayPageClient() {
           resolve([...collected]);
         };
         const consider = async () => {
-          const { index, title } = await episodeIndex;
-          if (
-            settled ||
-            !collected.some(
-              (item) => matchEpisode(item, index, null, title) >= 0,
-            )
-          )
-            return;
-          if (collected.length >= 3) finish();
+          const { index, title, historyTarget } = await episodeIndex;
+          const canCount = (item: SearchResult) =>
+            (isAutoSelectable(item) ||
+              isUserSelectedSource(item, explicitTarget) ||
+              isUserSelectedSource(item, historyTarget)) &&
+            matchEpisode(item, index, null, title) >= 0;
+          const eligibleCount = collected.filter(canCount).length;
+          if (settled || eligibleCount === 0) return;
+          if (eligibleCount >= 3) finish();
           else if (!timer) timer = setTimeout(finish, 350);
         };
         roundTimer = setTimeout(
@@ -1041,6 +1071,9 @@ function PlayPageClient() {
             explicitEpisodeIndex === null
               ? history?.episode_title
               : explicitEpisodeTitle,
+          historyTarget: history
+            ? { source: history.source, id: history.id }
+            : null,
         })),
       );
       const explicitPromise =
@@ -1068,6 +1101,17 @@ function PlayPageClient() {
         explicitEpisodeIndex === null
           ? matchedHistory?.episode_title
           : explicitEpisodeTitle;
+      const explicitTarget =
+        currentSource && currentId && !needPreferRef.current
+          ? { source: currentSource, id: currentId }
+          : null;
+      const historyTargetIdentity = matchedHistory
+        ? { source: matchedHistory.source, id: matchedHistory.id }
+        : null;
+      const canUseInitially = (item: SearchResult) =>
+        isAutoSelectable(item) ||
+        isUserSelectedSource(item, explicitTarget) ||
+        isUserSelectedSource(item, historyTargetIdentity);
       const matchingReference = (items: SearchResult[]) =>
         items.find(
           (item) =>
@@ -1077,6 +1121,7 @@ function PlayPageClient() {
       const hasEpisode = (items: SearchResult[]) =>
         items.some(
           (item) =>
+            canUseInitially(item) &&
             matchEpisode(
               item,
               targetIndex,
@@ -1212,6 +1257,7 @@ function PlayPageClient() {
                         year: videoYear,
                         searchType,
                       }) &&
+                      canUseInitially(result) &&
                       matchEpisode(
                         result,
                         targetIndex,
@@ -1279,6 +1325,7 @@ function PlayPageClient() {
         matchEpisode(item, targetIndex, reference, savedTitle);
       let detailData: SearchResult = sourcesInfo[0];
       let preference: InitialPlaybackPreference | undefined;
+      let userSelectedTarget: { source: string; id: string } | undefined;
       // 指定源和id且无需优选
       if (currentSource && currentId && !needPreferRef.current) {
         const target = sourcesInfo.find(
@@ -1288,9 +1335,11 @@ function PlayPageClient() {
         if (target && resolveIndex(target) >= 0) {
           startupReasonRef.current = '指定源具备目标剧集';
           detailData = target;
+          userSelectedTarget = { source: target.source, id: target.id };
         } else {
+          // 指定源缺集后的自动回退：严格受自动选源授权约束，不得自动选中 bridge_auto=false 的 Bridge。
           const fallback = sourcesInfo.find(
-            (source) => resolveIndex(source) >= 0,
+            (source) => isAutoSelectable(source) && resolveIndex(source) >= 0,
           );
           if (fallback) {
             startupReasonRef.current = '指定源缺集，改用匹配剧集';
@@ -1302,20 +1351,30 @@ function PlayPageClient() {
           }
         }
       } else {
-        const candidates = sourcesInfo.filter(
-          (source) => resolveIndex(source) >= 0,
+        const historyTarget = sourcesInfo.find(
+          (source) =>
+            isUserSelectedSource(source, historyTargetIdentity) &&
+            resolveIndex(source) >= 0,
         );
+        const autoCandidates = sourcesInfo.filter(
+          (source) => isAutoSelectable(source) && resolveIndex(source) >= 0,
+        );
+        const candidates =
+          historyTarget && !autoCandidates.includes(historyTarget)
+            ? [historyTarget, ...autoCandidates]
+            : autoCandidates;
         if (!candidates.length) {
           setError(`暂无第 ${targetIndex + 1} 集的可用播放源`);
           setLoading(false);
           return;
         }
-        const historyTarget = candidates.find(
-          (source) =>
-            source.source === matchedHistory?.source &&
-            source.id === matchedHistory?.id,
-        );
-        detailData = historyTarget || sortByPlaybackHistory(candidates)[0];
+        detailData = historyTarget || sortByPlaybackHistory(autoCandidates)[0];
+        if (detailData === historyTarget) {
+          userSelectedTarget = {
+            source: historyTarget.source,
+            id: historyTarget.id,
+          };
+        }
         if (optimizationEnabled && !isPrivateLibrarySource(detailData.source)) {
           startupReasonRef.current = '按目标位置预检并排序';
           preference = {
@@ -1353,6 +1412,7 @@ function PlayPageClient() {
           ? 'history-resume'
           : 'initial',
         preference,
+        userSelectedTarget,
       );
       setNeedPrefer(false);
       setCurrentSource(detailData.source);
@@ -1583,6 +1643,7 @@ function PlayPageClient() {
     progressReadyRef.current = false;
     if (recoveryRef.current)
       recoveryRef.current.userSeek = { position, duration };
+    notifyBridgeRefreshUserSeek({ position, duration });
   };
 
   // Both timeupdate and a completed explicit seek can finish alignment.
@@ -1717,6 +1778,12 @@ function PlayPageClient() {
       if (!code || code === 1) return;
     }
     const reason = '播放器无法加载当前播放源';
+    if (
+      refreshBridgeMedia(reason, {
+        nativeCode: playerRef.current?.video?.error?.code,
+      })
+    )
+      return;
     if (retryCurrentSourceDirectly(reason)) return;
     autoSwitchToNextVerifiedSourceRef.current(reason);
   };
@@ -1767,6 +1834,9 @@ function PlayPageClient() {
           return;
         }
         hls.stopLoad();
+        // A refused signed Bridge address (manifest, playlist or fragment)
+        // gets one fresh resolution before switching sources.
+        if (refreshBridgeMedia(message, extractHlsMediaFailure(data))) return;
         if (retryCurrentSourceDirectly(message)) return;
         // 分片下载慢：没有备用源时恢复加载，继续缓冲而不是报错
         if (

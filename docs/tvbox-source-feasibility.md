@@ -183,3 +183,19 @@ flowchart LR
 - 饭太硬固定公开样本复读仍为 55 条 Type 3。P1A 分类展示其中 36 条需要 Bridge，19 条声明禁搜。真实饭太硬接口仍待提供。
 - 摸鱼儿指定 URL 再次返回 HTTP 401。P1A 将此显示为读取失败，批准记录及旧源池保持有效。站点数、运行时依赖和播放结果未知。
 - 抽样发现二月红、1 号 VIP 和金鹰存在符合 CMS 结构的端点。二月红和 1 号 VIP 共享同一条通过抽测的端点。站点目录及集数结构证据足以支持批准登记，实际媒体访问和起播需要独立证据。
+
+## P1B 真实插件 PoC 更新（2026-12-13）
+
+本轮使用经站长授权的饭太硬样本（解码 JSON SHA-256 前缀 `8259eee365cc`，50 条 Type 3，spider JAR MD5 `260ed9feb9da3e76147be7ee9e017005`）在隔离容器中对 Meow `20bd82b` 与 [deploy/tvbox-bridge-meow](../deploy/tvbox-bridge-meow/README.md) 进行了端到端实测，详见 [tvbox-bridge-poc.md](tvbox-bridge-poc.md)。
+
+- **实测结果**：绕过 Meow `trim-guard-libs.sh` 原生库裁剪缺陷并设置 `_JAVA_OPTIONS=-Duser.home=/data` 后，50 条站点在 `1 vCPU / 768 MiB` 隔离容器内完成加载；抽测 6 条点播 CSP 与 1 条 JS 站，仅 `BttwooGuard` 在 Chromium 中完成 4K（`3840×1608`）真实起播、6 秒持续解码、切集、拖动与熔断恢复，`NmyswvGuard` 部分剧集返回 `parse=0` HLS、部分返回 `422 unsupported-media`，其余 4 条 CSP 与 `虎牙js`（缺 `drpy` 运行时）均未跑通。
+- **结论不变**：DecoTV P1B 契约与适配层实现 **Go**；**生产 Bridge 维持 No-Go**（仍缺 `arm64`/NAS 实测、Meow 构建修复、摸鱼儿有效样本与 GPL-3.0/出网策略落地）。
+
+## P1B 第二轮集中修复（2026-12-13）
+
+独立审查提出的 6 项 P1 与 4 项 P2 已在代码中修复，逐项文件、证据与风险见 [tvbox-bridge-final-review.md](tvbox-bridge-final-review.md)（复审材料，不代表复审通过）。本节之前的内容为历史记录，保留不改。
+
+- 证据类别：单元/模拟网络、页面级模拟、适配层黑盒已执行；浏览器 + 模拟 Bridge + 本地 HLS 与真实插件**本轮未执行**，交由其他人测试。
+- 回归：`tsc`、`lint:strict`、`git diff --check` 退出 0；`jest --runInBand` 64 套 606 例通过；适配层 13 项检查通过。
+- 结论：**生产 Bridge 维持 No-Go。**
+- 50 条授权样本的分类算术已更正为 18 + 2 + 10 + 20；早期 55 条为公开样本，两者不可混用。724 ms 为失败终态，不是自动换源成功。

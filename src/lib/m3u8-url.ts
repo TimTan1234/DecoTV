@@ -3,14 +3,10 @@
 export function getBaseUrl(m3u8Url: string): string {
   try {
     const url = new URL(m3u8Url);
-    if (url.pathname.endsWith('.m3u8')) {
-      url.pathname = url.pathname.substring(
-        0,
-        url.pathname.lastIndexOf('/') + 1,
-      );
-    } else if (!url.pathname.endsWith('/')) {
-      url.pathname += '/';
-    }
+    // RFC 3986 base: the playlist's directory, as the browser resolves it.
+    // Extensionless playlists (signed Bridge/CDN addresses such as
+    // /play/abc?token=x) must not gain a trailing segment.
+    url.pathname = url.pathname.substring(0, url.pathname.lastIndexOf('/') + 1);
     return url.protocol + '//' + url.host + url.pathname;
   } catch {
     return m3u8Url.endsWith('/') ? m3u8Url : m3u8Url + '/';

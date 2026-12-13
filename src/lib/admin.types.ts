@@ -208,6 +208,26 @@ export interface PoolCandidate extends SourceConfigEntry {
   nextProbeAt?: string;
 }
 
+/**
+ * Optional TVBox Bridge approvals. The Bridge address and credentials come
+ * from deployment environment variables, never from this stored config.
+ */
+export interface TvboxBridgeConfig {
+  enabled: boolean;
+  /** Allow approved Bridge sources to join playback recovery searches. */
+  autoRecovery?: boolean;
+  configId: string;
+  revision: number;
+  /**
+   * Digest of the Bridge plugin, configuration and site registry that was
+   * reviewed. Approvals without it (saved before identities existed) are
+   * never used and must be re-approved.
+   */
+  identity?: string;
+  updatedAt: string;
+  sources: { id: string; key: string; name: string; is_adult?: boolean }[];
+}
+
 export type SearchResultLoadMode = 'infinite' | 'pagination';
 
 export interface AdminConfig {
@@ -255,6 +275,7 @@ export interface AdminConfig {
   SourceHeartbeatConfig?: SourceHeartbeatConfig;
   SourcePoolConfig?: SourcePoolConfig;
   SourcePool?: PoolCandidate[];
+  TvboxBridgeConfig?: TvboxBridgeConfig;
   CustomCategories: {
     name?: string;
     type: 'movie' | 'tv';

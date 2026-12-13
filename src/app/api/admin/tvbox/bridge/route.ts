@@ -1,0 +1,238 @@
+import { type NextRequest, NextResponse } from 'next/server';
+
+import type { TvboxBridgeConfig } from '@/lib/admin.types';
+import { persistAdminConfigMutation } from '@/lib/admin-config-mutation';
+import { getConfig } from '@/lib/config';
+import { isAdultSite } from '@/lib/source-pool';
+import { authorizeTvboxOwner, readInput } from '@/lib/tvbox/admin';
+import {
+  BridgeError,
+  bridgeHealth,
+  bridgeSettings,
+  fetchBridgeRegistry,
+  resetBridgeIdentity,
+} from '@/lib/tvbox/bridge-client';
+import { forgetBridgeMedia } from '@/lib/tvbox/playback-cache';
+import { TvboxRequestError } from '@/lib/tvbox/snapshots';
+import {
+  bridgeSiteKey,
+  bridgeStageSnapshot,
+  forgetBridgeSites,
+} from '@/lib/tvbox/source-adapters';
+
+export const runtime = 'nodejs';
+
+const noStore = { 'Cache-Control': 'private, no-store' };
+const json = (body: object, status = 200) =>
+  NextResponse.json(body, { status, headers: noStore });
+
+/** Sites the Bridge has registered for the deployer-pinned config. */
+async function remoteSources(signal: AbortSignal) {
+  const registry = await fetchBridgeRegistry(signal);
+  return {
+    configId: registry.configId,
+    revision: registry.revision,
+    identity: registry.identity,
+    sources: registry.sources.map(({ adult, ...source }) => ({
+      ...source,
+      is_adult: isAdultSite({
+        key: source.id,
+        name: source.name,
+        api: '',
+        is_adult: adult === true,
+      }),
+    })),
+  };
+}
+
+/** Approval state for the admin UI; an approval that no longer matches is never used. */
+function approvalState(
+  saved: TvboxBridgeConfig | null | undefined,
+  remote?: { configId: string; revision: number; identity: string },
+) {
+  if (!saved) return 'none';
+  if (!saved.identity) return 'legacy';
+  if (!remote) return 'unverified';
+  return saved.configId === remote.configId &&
+    saved.revision === remote.revision &&
+    saved.identity === remote.identity
+    ? 'current'
+    : 'stale';
+}
+
+function failure(error: unknown) {
+  if (error instanceof TvboxRequestError)
+    return json({ error: error.message }, error.status);
+  if (error instanceof BridgeError)
+    return json({ error: `Bridge 请求失败（${error.code}）` }, 502);
+  if (error instanceof Error && error.message.includes('版本冲突'))
+    return json({ error: '配置已经变更，请刷新后重试' }, 409);
+  return json({ error: 'Bridge 管理请求失败' }, 500);
+}
+
+const conflict = (message: string) =>
+  new TvboxRequestError('bridge', 409, message);
+
+export async function GET(request: NextRequest) {
+  try {
+    const { auth } = authorizeTvboxOwner(request);
+    const settings = bridgeSettings();
+    const config = await getConfig();
+    const saved = config.TvboxBridgeConfig ?? null;
+    const base = {
+      configured: Boolean(settings),
+      configId: settings?.configId,
+      localMode: auth.isLocalMode,
+      saved,
+      // Optimistic concurrency token for the stored approval block.
+      adminVersion: saved?.updatedAt ?? '',
+    };
+    if (!settings) return json({ ...base, approval: approvalState(saved) });
+    const signal = AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(10000),
+    ]);
+    const health = await bridgeHealth(signal);
+    let remote;
+    let remoteError;
+    try {
+      remote = await remoteSources(signal);
+    } catch (error) {
+      if (request.signal.aborted) throw error;
+      remoteError = error instanceof BridgeError ? error.code : 'invalid';
+    }
+    return json({
+      ...base,
+      approval: approvalState(saved, remote),
+      health,
+      remote,
+      remoteError,
+      stages: bridgeStageSnapshot(),
+    });
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/**
+ * Two kinds of change:
+ *
+ * - `restrict` only ever narrows the stored approval (disable the Bridge,
+ *   disable automatic recovery, revoke sites or clear all). It needs neither
+ *   the Bridge nor TVBOX_BRIDGE_URL, so an owner can shut a broken or removed
+ *   Bridge off. Fields that would widen access are ignored by construction.
+ * - `approve` (default) binds a reviewed registry: configId, revision and
+ *   identity must equal what the owner saw, and every selected site must be
+ *   eligible in the registry re-read now. Any difference is a 409.
+ *
+ * Both require the stored block to be unchanged since the owner loaded it.
+ */
+export async function POST(request: NextRequest) {
+  try {
+    const { auth } = authorizeTvboxOwner(request);
+    if (auth.isLocalMode)
+      throw new TvboxRequestError('bridge', 403, 'Bridge 需要数据库存储模式');
+    const body = await readInput(request);
+    const config = await getConfig();
+    const saved = config.TvboxBridgeConfig;
+    if (
+      typeof body.adminVersion !== 'string' ||
+      body.adminVersion !== (saved?.updatedAt ?? '')
+    )
+      throw conflict('Bridge 批准已被其他管理员修改，请刷新后重试');
+
+    let next: TvboxBridgeConfig;
+    if (body.action === 'restrict') {
+      if (!saved) return json({ ok: true, saved: null });
+      const revoke = new Set(
+        (Array.isArray(body.revoke) ? body.revoke : []).filter(
+          (id): id is string => typeof id === 'string',
+        ),
+      );
+      next = {
+        ...saved,
+        enabled: saved.enabled && body.enabled !== false,
+        autoRecovery:
+          saved.autoRecovery === true && body.autoRecovery !== false,
+        sources:
+          body.clear === true
+            ? []
+            : saved.sources.filter((source) => !revoke.has(source.id)),
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      const settings = bridgeSettings();
+      if (!settings)
+        throw new TvboxRequestError(
+          'bridge',
+          409,
+          '服务端未配置 TVBOX_BRIDGE_URL',
+        );
+      if (
+        body.configId !== settings.configId ||
+        typeof body.expectedRevision !== 'number' ||
+        typeof body.expectedIdentity !== 'string'
+      )
+        throw conflict('批准必须基于当前审阅的 Bridge 配置');
+      const approved = new Set(
+        (Array.isArray(body.approved) ? body.approved : [])
+          .filter((id): id is string => typeof id === 'string')
+          .slice(0, 500),
+      );
+      // Re-read the registry; approvals bind to what the owner reviewed.
+      const remote = await remoteSources(
+        AbortSignal.any([request.signal, AbortSignal.timeout(10000)]),
+      );
+      if (
+        remote.configId !== body.configId ||
+        remote.revision !== body.expectedRevision ||
+        remote.identity !== body.expectedIdentity
+      )
+        throw conflict('Bridge 插件或配置已在审阅后变更，请刷新并重新审阅');
+      const eligible = new Map(
+        remote.sources
+          .filter((source) => !source.reason)
+          .map((source) => [source.id, source]),
+      );
+      const refused = [...approved].filter((id) => !eligible.has(id));
+      if (refused.length)
+        throw conflict(
+          `以下站点当前不可批准：${refused.slice(0, 5).join('、')}`,
+        );
+      next = {
+        enabled: body.enabled === true,
+        autoRecovery: body.autoRecovery === true,
+        configId: settings.configId,
+        revision: remote.revision,
+        identity: remote.identity,
+        updatedAt: new Date().toISOString(),
+        sources: remote.sources
+          .filter((source) => approved.has(source.id))
+          .map((source) => ({
+            id: source.id,
+            key: bridgeSiteKey(settings.configId, source.id),
+            name: source.name,
+            is_adult: source.is_adult,
+          })),
+      };
+    }
+    request.signal.throwIfAborted();
+    config.TvboxBridgeConfig = next;
+    await persistAdminConfigMutation(config);
+    // Old candidates, media addresses and stage records stop with the approval.
+    const keep = new Set(
+      next.enabled ? next.sources.map((source) => source.key) : [],
+    );
+    forgetBridgeMedia(
+      keep,
+      next.enabled
+        ? { revision: next.revision, identity: next.identity }
+        : undefined,
+    );
+    forgetBridgeSites(keep);
+    resetBridgeIdentity();
+    return json({ ok: true, saved: next, adminVersion: next.updatedAt });
+  } catch (error) {
+    return failure(error);
+  }
+}

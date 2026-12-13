@@ -57,6 +57,7 @@ import { AlertModal, showError, useAlertModal } from './AlertModal';
 import PlaybackActivity from './PlaybackActivity';
 import SourcePoolDetails from './SourcePoolDetails';
 import { buttonStyles } from './styles';
+import TvboxBridge from './TvboxBridge';
 import TvboxSubscriptions from './TvboxSubscriptions';
 import TvboxTrial from './TvboxTrial';
 import type { DataSource } from './types';
@@ -1759,6 +1760,7 @@ const VideoSourceConfig = ({
             refreshConfig={refreshConfig}
           />
         )}
+      {isOwner && <TvboxBridge refreshConfig={refreshConfig} />}
       {/* 说明提示区域 */}
       {sources.some((s) => s.from === 'config') && (
         <div className='bg-[var(--accent-soft)] border border-[var(--accent)]/25 rounded-lg p-4'>

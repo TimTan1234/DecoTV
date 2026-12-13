@@ -4,6 +4,7 @@ import { getAuthInfoFromCookie, verifyApiAuth } from '@/lib/auth';
 import { getDetailFromApi } from '@/lib/downstream';
 import { rewriteEpisodesForAdFilter } from '@/lib/episode-rewriter';
 import { findApiSite } from '@/lib/search-expansion';
+import { BridgeError } from '@/lib/tvbox/bridge-client';
 
 export const runtime = 'nodejs';
 
@@ -45,7 +46,10 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const result = await getDetailFromApi(apiSite, id);
+    const result = await getDetailFromApi(apiSite, id, {
+      username,
+      signal: request.signal,
+    });
 
     const finalResult = await rewriteEpisodesForAdFilter(result, request);
 
@@ -55,6 +59,22 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
+    if (
+      error instanceof BridgeError &&
+      (error.code === 'metadata-unavailable' ||
+        error.code === 'metadata-mismatch')
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            error.code === 'metadata-mismatch'
+              ? '无法确认影片身份（插件元数据与记录不匹配）'
+              : '插件详情缺少影片标题且无法可靠恢复元数据',
+          code: error.code,
+        },
+        { status: 422, headers: { 'Cache-Control': 'private, no-store' } },
+      );
+    }
     return NextResponse.json(
       {
         error: '读取详情失败',

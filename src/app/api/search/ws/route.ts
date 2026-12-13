@@ -22,6 +22,11 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
+import { bridgeSettings } from '@/lib/tvbox/bridge-client';
+import {
+  BRIDGE_SEARCH_BUDGET_MS,
+  getBridgeSites,
+} from '@/lib/tvbox/source-adapters';
 import {
   buildResolutionFilterFromSearchParams,
   filterSearchResultsByResolution,
@@ -101,6 +106,10 @@ export async function GET(request: NextRequest) {
         firstRoundSites,
       )
     : [];
+  const interactiveBridge =
+    !expand &&
+    !playbackRequest &&
+    Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings());
   const apiSites = playback
     ? canFilterSeen
       ? continuation
@@ -192,7 +201,7 @@ export async function GET(request: NextRequest) {
       const allResults: any[] = [];
 
       // 没有可搜的源（例如 expand=1 但候选池为空）：直接完成，否则流永远不会关闭
-      if (apiSites.length === 0) {
+      if (apiSites.length === 0 && !interactiveBridge) {
         const completeEvent = `data: ${JSON.stringify({
           type: 'complete',
           totalResults: 0,
@@ -209,14 +218,16 @@ export async function GET(request: NextRequest) {
         return;
       }
 
-      // 为每个源创建搜索 Promise
-      const searchPromises = apiSites.map(async (site) => {
+      const runSiteSearch = async (
+        site: (typeof apiSites)[number],
+        timeoutMs = 20000,
+      ) => {
         let overloaded = false;
         try {
           // 对每个站点，尝试搜索所有关键词
           const siteSignal = AbortSignal.any([
             searchSignal,
-            AbortSignal.timeout(20000),
+            AbortSignal.timeout(timeoutMs),
           ]);
           const siteResultsPromises = searchQueries.map((q) =>
             searchFromApi(site, q, {
@@ -319,34 +330,49 @@ export async function GET(request: NextRequest) {
               return; // 连接已关闭，停止处理
             }
           }
+        } finally {
+          completedSources += 1;
         }
+      };
 
-        // 等该站点的结果改写和发送完成，再允许结束搜索流。
-        completedSources += 1;
-        if (completedSources === apiSites.length) {
-          if (!streamClosed) {
-            // 发送最终完成事件
-            const completeEvent = `data: ${JSON.stringify({
-              type: 'complete',
-              totalResults: allResults.length,
-              completedSources,
-              timestamp: Date.now(),
-            })}\n\n`;
+      // 为每个 CMS 源立即创建搜索 Promise；交互式 Bridge 身份读取与搜索并行，
+      // 绝不阻塞 CMS 首批 SSE 结果。
+      const searchPromises = apiSites.map((site) => runSiteSearch(site));
+      const bridgeTask = interactiveBridge
+        ? (async () => {
+            const startedAt = Date.now();
+            const bridgeSites = (await getBridgeSites(username)).filter(
+              (site) => !shouldFilterAdult || !site.is_adult,
+            );
+            if (!bridgeSites.length || streamClosed || searchSignal.aborted)
+              return;
+            const remainingBudget =
+              BRIDGE_SEARCH_BUDGET_MS - (Date.now() - startedAt);
+            if (remainingBudget <= 0) return;
+            await Promise.allSettled(
+              bridgeSites.map((site) => runSiteSearch(site, remainingBudget)),
+            );
+          })().catch(() => undefined)
+        : Promise.resolve();
 
-            if (safeEnqueue(encoder.encode(completeEvent))) {
-              // 只有在成功发送完成事件后才关闭流
-              try {
-                controller.close();
-              } catch (error) {
-                console.warn('Failed to close controller:', error);
-              }
-            }
+      // 等待所有搜索完成后再发送 complete 事件并关闭流
+      await Promise.allSettled([...searchPromises, bridgeTask]);
+      if (!streamClosed) {
+        const completeEvent = `data: ${JSON.stringify({
+          type: 'complete',
+          totalResults: allResults.length,
+          completedSources,
+          timestamp: Date.now(),
+        })}\n\n`;
+
+        if (safeEnqueue(encoder.encode(completeEvent))) {
+          try {
+            controller.close();
+          } catch (error) {
+            console.warn('Failed to close controller:', error);
           }
         }
-      });
-
-      // 等待所有搜索完成
-      await Promise.allSettled(searchPromises);
+      }
     },
 
     cancel() {

@@ -1,0 +1,68 @@
+# Optional TVBox Bridge (P1B) - GENERIC EXPERIMENTAL / UNVERIFIED overlay
+# template. Without this file DecoTV runs exactly as before (single container,
+# no Bridge). This repository does not ship a root docker-compose.yml; combine
+# this overlay with your own DecoTV compose file (adjusting `decotv-core` if
+# your service name differs).
+#
+# Usage, together with your existing DecoTV compose file:
+#   TVBOX_BRIDGE_IMAGE=registry/bridge@sha256:<digest> \
+#   TVBOX_BRIDGE_TOKEN=<random secret, 32+ chars> \
+#   TVBOX_BRIDGE_CONFIG_ID=<config id> \
+#   docker compose -f <your-decotv-compose.yml> -f deploy/tvbox-bridge.compose.yml \
+#     --profile tvbox-bridge up -d
+#
+# The Bridge image must implement the DecoTV /v1 contract
+# (GET /v1/health, GET /v1/sources, POST /v1/search|detail|play), verify the
+# bearer token, report a verifiable `identity` digest from /v1/sources and
+# reject every executing call whose identity, revision or source approval does
+# not match (409/403). DecoTV approvals bind to that identity; a changed plugin,
+# configuration or site list stops them until the owner re-approves.
+# Subscription refreshes in DecoTV never download or replace plugins.
+#
+# For the Meow PoC adapter (separate template with the Meow backend), see
+# deploy/tvbox-bridge-meow/compose.yml and deploy/tvbox-bridge-meow/README.md.
+#
+# Isolation: non-root, read-only root filesystem, no capabilities, no new
+# privileges, CPU/memory/PID limits, no published ports, no Docker socket, no
+# host data and none of DecoTV's secrets. Compose cannot enforce an egress
+# allow-list: put the egress network behind a firewall or proxy policy. Until
+# that policy exists, run this only as an experiment on a host whose network
+# you control; it is not production ready.
+
+services:
+  decotv-core:
+    environment:
+      - TVBOX_BRIDGE_URL=http://tvbox-bridge:8080
+      - TVBOX_BRIDGE_TOKEN=${TVBOX_BRIDGE_TOKEN:?set TVBOX_BRIDGE_TOKEN}
+      - TVBOX_BRIDGE_CONFIG_ID=${TVBOX_BRIDGE_CONFIG_ID:?set TVBOX_BRIDGE_CONFIG_ID}
+    networks:
+      - tvbox-bridge-internal
+
+  tvbox-bridge:
+    profiles: ['tvbox-bridge']
+    image: ${TVBOX_BRIDGE_IMAGE:?set TVBOX_BRIDGE_IMAGE to an image pinned by digest}
+    container_name: decotv-tvbox-bridge
+    restart: unless-stopped
+    user: '65532:65532'
+    read_only: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    # Starting point for load tests, not a capacity commitment.
+    cpus: 1
+    mem_limit: 768m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    environment:
+      - BRIDGE_TOKEN=${TVBOX_BRIDGE_TOKEN:?set TVBOX_BRIDGE_TOKEN}
+      - BRIDGE_CONFIG_ID=${TVBOX_BRIDGE_CONFIG_ID:?set TVBOX_BRIDGE_CONFIG_ID}
+    networks:
+      - tvbox-bridge-internal
+      - tvbox-bridge-egress
+
+networks:
+  # DecoTV <-> Bridge only; no route to the outside world.
+  tvbox-bridge-internal:
+    internal: true
+  # Bridge outbound traffic to upstream sites; apply host egress policy here.
+  tvbox-bridge-egress: {}

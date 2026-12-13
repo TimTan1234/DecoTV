@@ -2,6 +2,11 @@ import { isClientDirectConfigured } from './player/direct-manifest';
 import { fetchWithValidatedRedirects } from './proxy-security';
 import { isLocalHttpFailure, PublicHttpError } from './public-http-queue';
 import { getEffectiveRequestOrigin } from './request-protocol';
+import {
+  MEDIA_ERROR_HEADER,
+  type MediaErrorKind,
+  parseMediaErrorKind,
+} from './tvbox/bridge-policy';
 
 type PlaybackProbeStatus = 'ok' | 'partial' | 'failed';
 type PlaybackProbeFailureKind =
@@ -33,6 +38,8 @@ export interface PlaybackProbeResult {
   mediaType?: PlaybackProbeMediaType;
   failureKind?: PlaybackProbeFailureKind;
   mediaFingerprint?: string;
+  httpStatus?: number;
+  mediaErrorKind?: MediaErrorKind;
 }
 
 /** 分片所在主机（代理地址取 url 参数里的上游地址） */
@@ -139,6 +146,8 @@ function buildResult(input: {
   failureKind?: PlaybackProbeFailureKind;
   resolvedUrl?: string;
   mediaType?: PlaybackProbeMediaType;
+  httpStatus?: number;
+  mediaErrorKind?: MediaErrorKind;
 }): PlaybackProbeResult {
   return {
     quality: input.quality || '未知',
@@ -157,6 +166,8 @@ function buildResult(input: {
     resolvedUrl: input.resolvedUrl,
     mediaType: input.mediaType,
     failureKind: input.failureKind,
+    httpStatus: input.httpStatus,
+    mediaErrorKind: input.mediaErrorKind,
   };
 }
 
@@ -638,6 +649,10 @@ async function probeMediaBytes(
       pingTime: responseInfo.elapsedMs,
       resolvedUrl: url,
       mediaType,
+      httpStatus: responseInfo.response.status,
+      mediaErrorKind: parseMediaErrorKind(
+        responseInfo.response.headers.get(MEDIA_ERROR_HEADER),
+      ),
     });
   }
 
@@ -775,6 +790,10 @@ async function probeHlsPlaybackUrl(
       pingTime: playlistInfo.elapsedMs,
       resolvedUrl: url,
       mediaType: 'hls',
+      httpStatus: playlistInfo.response.status,
+      mediaErrorKind: parseMediaErrorKind(
+        playlistInfo.response.headers.get(MEDIA_ERROR_HEADER),
+      ),
     });
   }
 

@@ -17,6 +17,8 @@ import { resolveExternalPlaybackUrl } from '@/lib/playback-url-resolver';
 import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
 import { findApiSite } from '@/lib/search-expansion';
+import { shouldRefreshBridgeMedia } from '@/lib/tvbox/bridge-policy';
+import { resolveBridgeEpisode } from '@/lib/tvbox/playback-cache';
 import { normalizeResolutionLevel } from '@/lib/video-quality';
 
 export const runtime = 'nodejs';
@@ -148,19 +150,41 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const internalPlaybackUrl = resolveInternalPlaybackUrl(request, rawUrl);
-  const resolution = internalPlaybackUrl
-    ? {
-        originalUrl: rawUrl,
-        resolvedUrl: internalPlaybackUrl,
-        mediaType: isLikelyHlsUrl(internalPlaybackUrl)
-          ? ('hls' as const)
-          : ('file' as const),
-        resolved: false,
-        referer: undefined,
-        contentType: undefined,
-      }
-    : await resolveExternalPlaybackUrl(rawUrl, { signal: deadline });
+  const alreadyRefreshed = searchParams.get('mediaRefresh') === '1';
+  let bridge = await resolveBridgeEpisode(rawUrl, {
+    username,
+    origin: getEffectiveRequestOrigin(request),
+    signal: deadline,
+    // Only an explicit media refresh re-resolves; a manual speed test reuses
+    // the server's short-lived address.
+    refresh: alreadyRefreshed,
+    failedVersion: searchParams.get('failedVersion') || undefined,
+    auto: searchParams.get('auto') === '1',
+    source,
+  });
+  if (bridge?.error) {
+    return NextResponse.json(
+      buildProbeFailure({ message: bridge.error, failureKind: 'resolver' }),
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+  const internalPlaybackUrl = bridge
+    ? null
+    : resolveInternalPlaybackUrl(request, rawUrl);
+  let resolution = bridge
+    ? bridge
+    : internalPlaybackUrl
+      ? {
+          originalUrl: rawUrl,
+          resolvedUrl: internalPlaybackUrl,
+          mediaType: isLikelyHlsUrl(internalPlaybackUrl)
+            ? ('hls' as const)
+            : ('file' as const),
+          resolved: false,
+          referer: undefined,
+          contentType: undefined,
+        }
+      : await resolveExternalPlaybackUrl(rawUrl, { signal: deadline });
   let playbackUrl = resolution.resolvedUrl || rawUrl;
   let proxied = false;
 
@@ -195,8 +219,9 @@ export async function GET(request: NextRequest) {
       !internalPlaybackUrl &&
       source !== 'private_library' &&
       isLikelyHlsUrl(playbackUrl) &&
-      shouldUseServerSideEpisodeProxy(config, request) &&
-      !isSourceAdFilterDisabled(config, source)
+      ((bridge && resolution.referer) ||
+        (shouldUseServerSideEpisodeProxy(config, request) &&
+          !isSourceAdFilterDisabled(config, source)))
     ) {
       const proxiedUrl = buildFilterProxyUrl(
         request,
@@ -223,52 +248,133 @@ export async function GET(request: NextRequest) {
       { status: 400 },
     );
   }
-  const target = new URL(playbackUrl, origin);
-  const share =
-    source &&
-    source !== 'private_library' &&
-    !target.pathname.startsWith('/api/private-library/') &&
-    (target.origin !== origin ||
-      (target.pathname === '/api/proxy/m3u8-filter' &&
-        target.searchParams.has('sig') &&
-        !target.searchParams.get('url')?.includes('/api/private-library/')));
-  const key = share
-    ? JSON.stringify([
-        origin,
-        source,
-        playbackUrl,
-        resolution.referer,
-        resolution.mediaType,
-        sample,
-        seconds,
-      ])
-    : '';
-  const probeResult = await playbackRuntime
-    .probe(
-      key,
-      searchParams.get('priority') === 'play',
-      timeoutMs,
-      (networkTimeoutMs, signal) =>
-        probePlaybackUrl(playbackUrl, {
-          request,
-          signal,
-          timeoutMs: networkTimeoutMs,
+  const runProbe = async (
+    targetUrl: string,
+    targetReferer: string | undefined,
+    targetMediaType: 'hls' | 'file' | 'page' | 'unknown',
+    forceRefresh: boolean,
+  ) => {
+    const parsedTarget = new URL(targetUrl, origin);
+    const canShare =
+      source &&
+      source !== 'private_library' &&
+      !parsedTarget.pathname.startsWith('/api/private-library/') &&
+      (parsedTarget.origin !== origin ||
+        (parsedTarget.pathname === '/api/proxy/m3u8-filter' &&
+          parsedTarget.searchParams.has('sig') &&
+          !parsedTarget.searchParams
+            .get('url')
+            ?.includes('/api/private-library/')));
+    const probeKey = canShare
+      ? JSON.stringify([
+          origin,
+          source,
+          targetUrl,
+          targetReferer,
+          targetMediaType,
           sample,
-          position: seconds,
-          referer: resolution.referer,
-          mediaType: resolution.mediaType,
+          seconds,
+        ])
+      : '';
+    const result = await playbackRuntime
+      .probe(
+        probeKey,
+        searchParams.get('priority') === 'play',
+        timeoutMs,
+        (networkTimeoutMs, signal) =>
+          probePlaybackUrl(targetUrl, {
+            request,
+            signal,
+            timeoutMs: networkTimeoutMs,
+            sample,
+            position: seconds,
+            referer: targetReferer,
+            mediaType: targetMediaType,
+          }),
+        forceRefresh,
+        PROBE_QUEUE_WAIT_MS,
+        deadline,
+      )
+      .catch(() =>
+        buildProbePartial({
+          message: '测速排队繁忙，未测网络，播放时继续验证',
+          failureKind: 'timeout',
+          mediaType: targetMediaType,
         }),
-      searchParams.get('refresh') === '1',
-      PROBE_QUEUE_WAIT_MS,
-      deadline,
-    )
-    .catch(() =>
-      buildProbePartial({
-        message: '测速排队繁忙，未测网络，播放时继续验证',
-        failureKind: 'timeout',
-        mediaType: resolution.mediaType,
-      }),
-    );
+      );
+    return { canShare, result };
+  };
+
+  let { canShare: share, result: probeResult } = await runProbe(
+    playbackUrl,
+    resolution.referer,
+    resolution.mediaType,
+    searchParams.get('refresh') === '1',
+  );
+
+  // If probing a cached Bridge address already hits an upstream refused/expired
+  // status (401/403/404/410, never proxy signature errors or 502), force one
+  // refresh inside the same deadline before rejecting a recoverable candidate.
+  if (
+    bridge &&
+    !deadline.aborted &&
+    probeResult.status === 'failed' &&
+    shouldRefreshBridgeMedia({
+      rawUrl,
+      status: 'httpStatus' in probeResult ? probeResult.httpStatus : undefined,
+      mediaErrorKind:
+        'mediaErrorKind' in probeResult
+          ? probeResult.mediaErrorKind
+          : undefined,
+      alreadyRefreshed,
+    })
+  ) {
+    const refreshed = await resolveBridgeEpisode(rawUrl, {
+      username,
+      origin,
+      signal: deadline,
+      refresh: true,
+      failedVersion: bridge.mediaVersion,
+      auto: searchParams.get('auto') === '1',
+      source,
+    }).catch(() => null);
+    if (refreshed && !refreshed.error && refreshed.resolvedUrl) {
+      bridge = refreshed;
+      resolution = refreshed;
+      playbackUrl = refreshed.resolvedUrl;
+      proxied = false;
+      try {
+        const config = await getConfig();
+        if (
+          source !== 'private_library' &&
+          isLikelyHlsUrl(playbackUrl) &&
+          (refreshed.referer ||
+            (shouldUseServerSideEpisodeProxy(config, request) &&
+              !isSourceAdFilterDisabled(config, source)))
+        ) {
+          const proxiedUrl = buildFilterProxyUrl(
+            request,
+            playbackUrl,
+            refreshed.referer,
+          );
+          proxied = proxiedUrl !== playbackUrl;
+          playbackUrl = proxiedUrl;
+        }
+      } catch {
+        // Keep the refreshed direct URL when config lookup fails.
+      }
+      if (URL.canParse(playbackUrl, origin)) {
+        const rerun = await runProbe(
+          playbackUrl,
+          refreshed.referer,
+          refreshed.mediaType,
+          true,
+        );
+        share = rerun.canShare;
+        probeResult = rerun.result;
+      }
+    }
+  }
   if (share && probeResult.status === 'ok') {
     playbackRuntime.observe(
       source,
@@ -297,6 +403,7 @@ export async function GET(request: NextRequest) {
       proxied: effectiveTarget.proxied,
       contentType: resolution.contentType,
       referer: resolution.referer,
+      ...(bridge?.mediaVersion ? { mediaVersion: bridge.mediaVersion } : {}),
     },
     {
       headers: {

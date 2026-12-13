@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 
 import { getAuthSecret } from '@/lib/auth';
 
-function getM3U8ProxySecret(): string | null {
+export function getM3U8ProxySecret(): string | null {
   const explicit =
     process.env.M3U8_PROXY_SIGNING_SECRET ||
     process.env.AUTH_SECRET ||

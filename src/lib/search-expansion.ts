@@ -18,6 +18,7 @@ import {
   isUsableCandidate,
 } from './source-pool';
 import { sourceEnabled } from './source-pool-model';
+import { getBridgeSites } from './tvbox/source-adapters';
 
 /** 正式源 + 候选源，搜索时最多用到的源数。 */
 export const MAX_EXPANDED_SEARCH_SOURCES = Math.max(
@@ -110,7 +111,14 @@ export async function getPlaybackExpansionSources(
   )
     .map(toApiSite)
     .forEach(add);
-  return dedupeSearchSites(continuation);
+  // Bridge sources come last and only when the owner allowed them in recovery,
+  // so their latency never displaces CMS candidates inside the 18 s budget.
+  return [
+    ...dedupeSearchSites(continuation),
+    ...(await getBridgeSites(username, { playback: true })).filter(
+      (site) => !site.is_adult,
+    ),
+  ];
 }
 
 /** 按 key 找源：先找用户可用的正式源，找不到再找可用候选源。候选源不会因此转为正式源。 */
@@ -125,5 +133,6 @@ export async function findApiSite(
   const candidate = (await getUserPool(username)).find(
     (c) => c.key === key && isExpansionCandidate(c),
   );
-  return candidate && toApiSite(candidate);
+  if (candidate) return toApiSite(candidate);
+  return (await getBridgeSites(username)).find((site) => site.key === key);
 }

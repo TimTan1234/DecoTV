@@ -112,6 +112,12 @@ export interface SearchResult {
   connector_id?: string;
   connector_type?: 'openlist' | 'emby' | 'jellyfin' | 'xiaoya';
   source_item_id?: string;
+  /**
+   * TVBox Bridge results only: whether the owner allowed this Bridge site in
+   * automatic source selection when the result was produced. The server
+   * re-checks it on every automatic probe, so a stale value can only exclude.
+   */
+  bridge_auto?: boolean;
   private_audio_streams?: Array<{
     index: number;
     display_title?: string;

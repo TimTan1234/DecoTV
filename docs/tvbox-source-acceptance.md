@@ -105,3 +105,86 @@ Node 22.22.1、Next.js 16.1.0、pnpm 10.14.0、Chrome for Testing 159.0.8154.6�
 ### 第二轮继续条件
 
 **具备进入下一轮独立复审条件。** 4 项 P1 与 2 项 P2 均已在隔离环境中完成实现与验证；第三方真实影视源起播、真实 NAS / 弱网 / 多浏览器 / 私有库实机验证以及饭太硬/摸鱼儿有效上游样本仍列为未验证范围。
+
+## P1B 验收（可选 Bridge 与播放集成，2026-12-13）
+
+基于 `3f8f3cd` 之上的 P1B 本地实现（`src/lib/tvbox/{bridge-client,source-adapters,playback-cache}.ts`、`/api/tvbox/episode`、`/api/admin/tvbox/bridge` 等）。本轮严格区分**单元 / 模拟网络**、**本地模拟 Bridge**、**本地真实 HLS** 与**第三方真实源**，不将模拟或本地 fixture 结果外推为真实插件或第三方源可播。
+
+### 环境与基线
+
+- **环境版本**：Node `v22.22.1`、Next.js `16.1.0`、pnpm `10.14.0`、Playwright `chromium-1255`（`/home/tim/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`）、`redis:7-alpine`（仅绑 `127.0.0.1:46380`）、本地 TEST-NET-3 HLS fixture（`http://203.0.113.3:8000/index.m3u8` 与 `http://203.0.113.1:8001/subscription.json`）。
+- **修改前基线**：
+  - `node_modules/.bin/jest --runInBand --silent --modulePathIgnorePatterns='/.next/'`：62 套、562 例通过（84.598s）。
+  - `npm run typecheck`、`npm run lint:strict`：均退出 0，0 错误、0 警告。
+- **修改后回归**：
+  - `node_modules/.bin/jest --runInBand --silent --modulePathIgnorePatterns='/.next/'`：63 套、586 例通过（88.193s；新增 `__tests__/tvbox-bridge.test.js` 1 套 24 例，未改动或删除任何既有断言）。
+  - `npm run typecheck`、`npm run lint:strict`、`git diff --check`：均退出 0。
+  - `node scripts/generate-manifest.js && node scripts/generate-version-metadata.js && DOCKER_BUILD=1 node_modules/.bin/next build`：退出 0，生成 `.next/standalone/server.js`（未构建 Docker 镜像，未提交或推送）。
+
+### 新增单元与模拟网络用例清单（`__tests__/tvbox-bridge.test.js`，24 例）
+
+| 分组              | 用例数 | 覆盖范围与断言                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------- | -----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bridge-client`   |      7 | `TVBOX_BRIDGE_URL` 缺失/带凭据/非 `http(s)` 抛 `not-configured`；请求体含 `requestId`/`timeoutMs`/`configId`、Bearer 令牌、`x-request-id`、`redirect: 'error'`；>1 MiB 抛 `limit`、非法 JSON 抛 `protocol`、非 2xx 读取 `code`/`retryable`；连续 3 次 5xx/网络失败熔断 30 秒且跳过其他阶段（4xx 不计入，成功清零）；调用方取消抛 `signal.reason` 且不计入熔断；并发上限 4、排队 16、第 21 个抛 `PublicHttpError('overloaded')`、取消排队释放槽位；`bridgeHealth` 缓存 30 秒。                                                                                                                                 |
+| `source-adapters` |      7 | `encodeBridgeVideoId`/`decodeBridgeVideoId` 往返与 `/^[\w-]+$/`、非法或 >512 长度返回空；`parseBridgeEpisodeReference` 路径/同源/`s`/`v`/`l`/`e` 校验；`bridgeApiSites` 在未部署、`enabled=false`、`configId` 不一致、熔断打开时返回空；`getBridgeSites` 校验 `playback` 需 `autoRecovery` 与用户 `enabledApis` 授权；`getBridgeDetail` 选最多集线路、按 `order` 排序、仅输出 `/api/tvbox/episode` 引用、非 `http(s)` 海报置空；`searchBridge` 按标题匹配度只对前 3 条拉详情、丢弃失败详情、`includeUnplayable`、缓存命中与超时负缓存；`searchFromApi` 错误返回 `[]` 且 `overloaded` 触发 `onLocalOverload`。 |
+| `playback-cache`  |      4 | 拒绝私网 IP、带凭据 URL、未知 `type`、非 `Referer` 头（忽略 `User-Agent`）、`file` + `Referer`；TTL 取上游过期减 30 秒（上限 5 分钟，未知 60 秒，已过期返回失败）；按用户隔离缓存、同键并发合并、`refresh=true` 强制刷新、首调用方取消不影响次调用方；无 `.m3u8` 后缀追加 `#.m3u8` 且 `isLikelyHlsUrl` 对直连与 `buildFilterProxyUrl` 均返回 `true`、`scope` 为 32 位哈希且不含用户名与 `source` 字段。                                                                                                                                                                                                       |
+| `routes`          |      6 | `/api/playback/resolve` 失败返回 502/`playbackUrl: ""`/`no-store`，带 `Referer` 的 HLS 即使关闭广告过滤仍走签名代理；`/api/playback/probe` 返回 `failureKind: 'resolver'` 且透传 `refresh=1`；`/api/tvbox/episode` 401/400/502/302 及代理 `Location`；`/api/admin/tvbox/bridge` 站长/跨站/本地模式 403、未配置 409、仅保存可用且已勾选站点并绑定远端 `revision`；`/api/search` 与 `/api/search/ws` 将 Bridge 置于 CMS 前 N 之外、`playback=1` 首轮不含 Bridge、仅开 `autoRecovery` 后在续搜末尾加入、成人过滤生效；`findApiSite` 找到已批准 Bridge 站点且 `/api/detail` 接受 `b` 开头编码 ID。                |
+
+### 验证命令与真实结果
+
+| 验证项                                | 验证类别                       | 命令与实际结果                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 单元与模拟网络（Jest）                | 单元 / 模拟网络                | `node_modules/.bin/jest __tests__/tvbox-bridge.test.js --runInBand`：1 套 24 例全部通过（1.984s）。                                                                                                                                                                                                                                                                                                        |
+| 后台健康与站点审批                    | 本地模拟 Bridge                | 隔离 Redis（`127.0.0.1:46380`）+ standalone（`127.0.0.1:43130`）+ `scripts/fixtures/tvbox-bridge-mock.cjs`（`127.0.0.1:18080`，媒体为 `http://203.0.113.3:8000/index.m3u8`）：`GET /api/admin/tvbox/bridge` 返回 `health={ready:true,version:"mock-1"}`，`login-site` 原因 `需要账号授权` 且 `/admin` 界面复选框为 `disabled`；勾选 `demo` 并启用后保存，分配 `bridge_93fe8027006565af`（`revision: 1`）。 |
+| 搜索、详情、`slow` 与 `late`          | 本地模拟 Bridge                | `GET /api/search?q=测试` 返回 `id=bL3ZvZC8xLmh0bWw`；`/api/detail` 返回 3 条 `/api/tvbox/episode` 引用；`?q=slow` 在 `6015ms` 结束，CMS 结果（`local-cms-mock`）不受影响；`?q=late` 在客户端 1.5s 离开后 10s 才响应的迟到结果未写入页面。                                                                                                                                                                  |
+| `ep-1` 解码与播放记录                 | 本地模拟 Bridge + 本地真实 HLS | `/api/playback/resolve` 返回 `http://203.0.113.3:8000/index.m3u8`（`hls`）；Chromium `/play` 实播解码 `320×180`，`currentTime` `0.319s→1.525s`、有效帧 `16→46`；`/api/playrecords` 写入键 `bridge_93fe8027006565af+bL3ZvZC8xLmh0bWw`（`index=1, play_time=1`），非签名 URL。                                                                                                                               |
+| `expired`/`login` 与 `autoRecovery`   | 本地模拟 Bridge                | `expired` 返回 502（`Bridge 返回的媒体地址已过期`、`playbackUrl:""`）；`login` 返回 502（`Bridge 解析失败（auth-required）`、`playbackUrl:""`）；`/api/search/ws?playback=1&expand=1` 在 `autoRecovery=false` 时不含 Bridge，开启后包含 Bridge 且受原有截止时间约束。                                                                                                                                      |
+| 停服熔断与 30 秒恢复                  | 本地模拟 Bridge                | 停掉模拟 Bridge 并触发 3 次失败后熔断打开，期间搜索 `tripSearchMs=2514ms` 跳过 Bridge 且 CMS 正常；重启模拟服务等待 30.5s 后恢复返回 `bridge_93fe8027006565af`。                                                                                                                                                                                                                                           |
+| `revision=2` 失效与 409 不熔断        | 本地模拟 Bridge                | 将模拟服务 `revision` 改为 `2` 后，后台读取到 `saved.revision=1`、`remote.revision=2`；连续 4 次搜索触发 409 `revision-mismatch` 后再次读取 `/api/admin/tvbox/bridge` 无 `remoteError`，确认 409 未打开熔断。                                                                                                                                                                                              |
+| OrionTV 风格直连 `/api/tvbox/episode` | 本地模拟 Bridge + 本地真实 HLS | 不经过 `resolve` 直接请求 `/api/tvbox/episode`，返回 `302` 且 `Location` 指向 `/api/proxy/m3u8-filter?...`，跟随跳转返回 `200` 与 `7603` 字节 `#EXTM3U` 清单。                                                                                                                                                                                                                                             |
+| 三种部署模式对照                      | 本地模拟 Bridge / 本地 HLS     | 未部署 Bridge（`TVBOX_BRIDGE_URL` 未设）：`configured=false`，CMS 搜索正常、`bridgeHits=0`；已部署但 `enabled=false`：CMS 搜索正常、`bridgeHitsDuringSearch=0`；已启用：见上。前两种模式行为与 P1A 一致。                                                                                                                                                                                                  |
+| `verify-playback-recovery.cjs` 回归   | 本地真实 HLS                   | 以 `NEXT_PUBLIC_AUTH_MODE=public` 对 35 秒本地 HLS fixture 运行全组 10 场景：`next`、`rapid`、`history`、`slow`、`manual`、`auto`、`burst`、`zero`、`failure` 全部一次通过；`late` 在整组连跑时遇到一次既有双重回跳超时后，单独复跑 `node scripts/verify-playback-recovery.cjs late` 通过（`playing 1.257→1.767s`，帧数 `41→53`，`confirmed 2453 ms`，`play_time=1 / total_time=35`）。                    |
+| `verify-tvbox-trial.cjs` 回归         | 本地真实 HLS                   | 对隔离 Redis 与 `http://203.0.113.1:8001/subscription.json` 运行：停滞集数失败无证据，真实 HLS 解码 `320×180`（`1.019s→1.659s`、帧数 `29→45`、`observedMs=5704`、`decodedFrames=108`、`historyWrites=0`），两轮健康复核后显式晋升通过。                                                                                                                                                                    |
+| 第三方真实影视源与真实插件            | 第三方真实源                   | **未验证**。未接入真实插件运行时，未对饭太硬、摸鱼儿或外部影视源执行真实拉流与起播。                                                                                                                                                                                                                                                                                                                       |
+
+### 缺陷与修复记录
+
+- 本轮 P1B 源码未发现阻断性实现缺陷，未修改生产源码（仅新增 `__tests__/tvbox-bridge.test.js` 并在本文追加验收记录）。
+- 验证 `verify-playback-recovery.cjs` 整组连跑时，`late` 场景复现了第二轮验收文档已记录的既有偶发双重回跳，单独复跑 `late` 稳定通过。
+
+### 已知缺口现状核对（仅记录现状，未修改）
+
+1. **签名被拒后的自动单次刷新未接入探测重试**：`src/app/api/playback/probe/route.ts` 仅在显式传入 `refresh=1` 时向 `resolveBridgeEpisode` 透传刷新，未在分片/清单返回 403 等签名拒绝时自动触发单次刷新重试。
+2. **不支持凭据受限媒体句柄及 MP4 Referer/Range 代理**：`src/lib/tvbox/playback-cache.ts` 拒绝 `file` 类型携带 `Referer`（返回 `unsupported-headers`），且仅 `m3u8-filter` 代理支持 `Referer`。
+3. **浏览器可能拿到签名 URL**：`/api/playback/resolve` 与 `/api/tvbox/episode` 在直连或经 `buildFilterProxyUrl` 包装后会将上游签名 URL 或代理签名参数交付给客户端。
+4. **站点健康状态仅存单进程内存**：`bridgeStageSnapshot` 与熔断器状态保存在 `globalThis.decotvBridgeStages` 和 `globalThis.decotvTvboxBridge` 进程内存中，多副本间不共享。
+5. **`#.m3u8` 片段提示对 `m3u8-filter` 代理与相对路径的影响**：`playback-cache.ts` 对无 `.m3u8` 后缀的 HLS 地址追加 `#.m3u8`，`buildFilterProxyUrl` 会对包含该片段的完整 `upstreamUrl` 签名且 `verifyM3U8ProxySignature` 可通过校验；但在 `src/lib/m3u8-url.ts` 的 `getBaseUrl` 中，若原路径不以 `.m3u8` 或 `/` 结尾（即使带 `#.m3u8` 片段），会向 `pathname` 末尾追加 `/`，可能改变相对分片路径的基准目录。
+
+### 未验证范围与结论
+
+- **未验证范围**：真实插件运行时（JAR/JS/Python）、饭太硬与摸鱼儿代表站搜索/详情/播放、真实 NAS 设备及 arm64/amd64 双架构容器隔离实测、真实弱网与多浏览器兼容性。
+- **结论**：**P1B 独立审查 Go，生产 Bridge 维持 No-Go。** P1B 契约客户端、能力路由、短期播放缓存、路由与后台管理在单元/模拟网络、本地模拟 Bridge 与本地真实 HLS 回归中全部通过，且未破坏 P1A 与既有播放恢复行为；生产 Bridge 仍待真实插件运行时、插件摘要、容器隔离、双架构及代表站实播证据。
+
+## P1B 第二轮集中修复（2026-12-13）
+
+独立审查提出的 6 项 P1 与 4 项 P2 已在代码中修复，逐项文件、证据与风险见 [tvbox-bridge-final-review.md](tvbox-bridge-final-review.md)（复审材料，不代表复审通过）。本节之前的内容为历史记录，保留不改。
+
+- 证据类别：单元/模拟网络、页面级模拟、适配层黑盒已执行；浏览器 + 模拟 Bridge + 本地 HLS 与真实插件**本轮未执行**，交由其他人测试。
+- 回归：`tsc`、`lint:strict`、`git diff --check` 退出 0；`jest --runInBand` 64 套 606 例通过；适配层 13 项检查通过。
+- 结论：**生产 Bridge 维持 No-Go。**
+- 上文“已知缺口现状核对”第 1 项（签名被拒后自动单次刷新）已在第二轮修复，仅有页面级模拟证据（B04–B06）。
+
+## P1B 第三轮针对性修复验证（2026-12-13）
+
+针对第二轮独立复审的 6 项 P1 与 5 项 P2 完成修复并补充回归，完整对照见 [tvbox-bridge-final-review.md](tvbox-bridge-final-review.md) 第三轮章节（提交复审材料，不代表独立复审通过）。
+
+| 验证项                                                                                                                   | 证据类别                     | 实际结果                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `node_modules/.bin/tsc --noEmit -p .`                                                                                    | 静态检查                     | 退出 0                                                                                                                       |
+| `node_modules/.bin/eslint --max-warnings=0 src`                                                                          | 静态检查                     | 退出 0（0 错误、0 警告）                                                                                                     |
+| `node_modules/.bin/jest --runInBand --silent --modulePathIgnorePatterns='/.next/'`                                       | 单元 / 模拟网络 / 页面级模拟 | 64 套、623 例通过（56.117 s；含 `__tests__/tvbox-bridge.test.js` 45 例与 `__tests__/tvbox-bridge-playback.test.js` B01–B16） |
+| `node scripts/verify-tvbox-bridge-meow.mjs`                                                                              | 适配层黑盒                   | 13 项检查通过（含实际插件文件摘要核验与无扩展名嗅探出网边界）                                                                |
+| `DOCKER_BUILD=1 node_modules/.bin/next build`                                                                            | 生产构建                     | 退出 0（未污染 `public/VERSION.txt` 与 `public/version.json`）                                                               |
+| `git diff --check`                                                                                                       | 静态检查                     | 退出 0                                                                                                                       |
+| 真实 Chromium 浏览器验收（`verify-tvbox-bridge-playback.cjs`、`verify-playback-recovery.cjs`、`verify-tvbox-trial.cjs`） | 浏览器真实解码               | **未验证**（留待后续独立验收执行）                                                                                           |
+| 真实 Meow 插件容器 / 饭太硬真实源 / ARM64 / NAS / 弱网                                                                   | 真实第三方源与实机           | **未验证**（**生产 Bridge 维持 No-Go**）                                                                                     |

@@ -5,6 +5,7 @@ import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
 import { fetchPublicHttp, PublicHttpError } from '@/lib/public-http';
 import type { HttpLane } from '@/lib/public-http-queue';
 import { getCachedSearchPage, setCachedSearchPage } from '@/lib/search-cache';
+import { getBridgeDetail, searchBridge } from '@/lib/tvbox/source-adapters';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
 import { decorateSearchResultQuality } from '@/lib/video-quality';
@@ -223,6 +224,13 @@ export async function searchFromApi(
   query: string,
   options: SearchFromApiOptions = {},
 ): Promise<SearchResult[]> {
+  if (apiSite.bridgeSourceId) {
+    return searchBridge(apiSite, query, options).catch((error) => {
+      if (error instanceof PublicHttpError && error.code === 'overloaded')
+        options.onLocalOverload?.();
+      return [];
+    });
+  }
   try {
     const apiBaseUrl = apiSite.api;
     const apiUrl = buildCmsUrl(
@@ -336,8 +344,10 @@ export async function getDetailFromApi(
   id: string,
   options: Pick<SearchFromApiOptions, 'signal' | 'lane'> & {
     exactId?: boolean;
+    username?: string;
   } = {},
 ): Promise<SearchResult> {
+  if (apiSite.bridgeSourceId) return getBridgeDetail(apiSite, id, options);
   if (apiSite.detail) {
     return handleSpecialSourceDetail(id, apiSite);
   }

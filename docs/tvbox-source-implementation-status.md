@@ -53,3 +53,45 @@ flowchart LR
 ## P1B 进入条件
 
 先取得饭太硬的实际授权配置及可用的摸鱼儿响应。原生路径需要接入受控候选的首帧和持续帧验证以及实际样本测试。生产 Bridge 单独验收运行时、插件摘要和 Linux/NAS 隔离。Type 0、Type 2、Type 4 和依赖扩展请求头的 Type 1 各自记录协议证据后再实现。
+
+## P1B 可选 Bridge 与播放集成（代码已实现，未测试）
+
+基于 `3f8f3cd`。按兼容计划 P1B 契约实现可选 Bridge 接入。未设置 `TVBOX_BRIDGE_URL` 时行为与 P1A 相同，无需额外容器。本轮未运行测试、构建或浏览器验证，也未接入真实插件运行时。生产 Bridge 的 No-Go 结论不变，仍待运行时、插件摘要、隔离、许可和双架构验收。
+
+| 范围         | 实现                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 契约客户端   | `src/lib/tvbox/bridge-client.ts`。`/v1` 的 `health`、`sources`、`search`、`detail`、`play`。地址、令牌和 `configId` 只来自部署环境变量。请求带 `requestId`、`timeoutMs`、`configId` 和批准修订号，不跟随重定向，响应上限 1 MiB。独立通道并发 4、排队 16，满时快速拒绝并按本地过载处理。连续 3 次传输或 5xx 失败后熔断 30 秒，期间跳过全部 Bridge 站点。调用方取消不计为 Bridge 故障。 |
+| 能力路由     | `src/lib/tvbox/source-adapters.ts`。`searchFromApi` 和 `getDetailFromApi` 遇到 `bridgeSourceId` 时分派到 Bridge，原生 CMS 路径不变。影片 ID 用 base64url 编码以通过详情路由校验。搜索命中后，按标题匹配取前 3 条按需拉详情，使结果像 CMS 一样带集数。每条结果只取集数最多的一条线路。                                                                                                 |
+| 集数引用     | 集数为站内引用 `/api/tvbox/episode?s&v&l&e`，不写入插件 ID 或伪造的媒体地址。`/api/playback/resolve` 和 `/api/playback/probe` 按需解析引用，失败时返回结构化错误，不把引用当作媒体地址交给播放器。`/api/tvbox/episode` 对直接请求返回 302，服务原生客户端。                                                                                                                           |
+| 短期地址缓存 | `src/lib/tvbox/playback-cache.ts`。按用户、站点、Bridge 修订号、影片、线路和集数隔离。TTL 取上游过期时间减 30 秒，本地上限 5 分钟，未知过期为 60 秒。同键并发和刷新合并为一次调用。探测带 `refresh=1` 时强制刷新。Bridge 只收到服务端生成的用户作用域哈希。                                                                                                                           |
+| 媒体约束     | 只接受公网 HTTP(S) 的 `hls` 或 `file`。请求头白名单只有 `Referer`，仅通过已有的签名 HLS 代理生效。`User-Agent` 丢弃，其他请求头、带 Referer 的文件、代理引用和二次解析均返回结构化错误。URL 不像 HLS 时追加 `#.m3u8` 片段提示，该片段不会发往上游。                                                                                                                                   |
+| 搜索与恢复   | 普通搜索把已批准的 Bridge 站点追加在 CMS 质量前 N 之外，不挤占 CMS 名额。播放搜索的首轮只用 CMS。只有站长开启“允许参与自动换源”时，Bridge 站点才排在有界续搜末尾，并沿用原 18 秒预算、取消和迟到丢弃。受 `enabledApis` 限制的用户只能看到被显式授予的 Bridge key。成人过滤沿用现有规则。                                                                                              |
+| 健康         | 搜索、详情和解析各自在内存中记录成功、失败码和时间，在后台展示。Bridge 就绪与站点可播分开显示。未写入 `source-heartbeat`，也不改变 CMS 源池的健康统计。                                                                                                                                                                                                                               |
+| 后台         | `/api/admin/tvbox/bridge` 和 `TvboxBridge.tsx`，仅限站长和数据库模式。保存前重新读取 `/sources`，批准记录绑定当前修订号。Bridge 修订号变化后旧批准失效，需要重新确认。                                                                                                                                                                                                                |
+| 部署         | `deploy/tvbox-bridge.compose.yml` 是可选 profile。镜像按摘要固定，以非 root 运行，根文件系统只读，丢弃全部 capability，限制 CPU、内存和 PID，只接入内部网络。出网策略需要宿主防火墙或代理实施。`scripts/fixtures/tvbox-bridge-mock.cjs` 是契约模拟服务，不加载插件。                                                                                                                  |
+
+### 未完成与限制
+
+- 没有新增测试，也没有运行 typecheck 以外的检查。
+- 签名被拒后的自动单次刷新未接入探测重试，只依靠 TTL 和 `refresh=1`。
+- 不支持凭据受限媒体句柄、文件类媒体的 Referer 代理和 MP4 Range 代理。
+- Bridge 媒体交给浏览器的地址可能是签名 URL。
+- 健康状态只保存在单进程内存中，多副本之间不共享。
+- 真实插件、饭太硬与摸鱼儿代表站、NAS、弱网和三种部署模式的端到端验收待执行。
+
+## P1B 第二轮集中修复（2026-12-13）
+
+独立审查提出的 6 项 P1 与 4 项 P2 已在代码中修复，逐项文件、证据与风险见 [tvbox-bridge-final-review.md](tvbox-bridge-final-review.md)（复审材料，不代表复审通过）。本节之前的内容为历史记录，保留不改。
+
+- 证据类别：单元/模拟网络、页面级模拟、适配层黑盒已执行；浏览器 + 模拟 Bridge + 本地 HLS 与真实插件**本轮未执行**，交由其他人测试。
+- 回归：`tsc`、`lint:strict`、`git diff --check` 退出 0；`jest --runInBand` 64 套 606 例通过；适配层 13 项检查通过。
+- 结论：**生产 Bridge 维持 No-Go。**
+- 上文“短期地址缓存”“后台”行的描述已被第二轮替代：客户端不再缓存 Bridge 媒体地址，批准绑定 `configId`、修订号、身份摘要与 `adminVersion`，离线可收窄。
+
+## P1B 第三轮针对性修复（2026-12-13）
+
+针对第二轮独立复审的 6 项 P1 与 5 项 P2 完成收敛修复，详见 [tvbox-bridge-final-review.md](tvbox-bridge-final-review.md) 第三轮章节（提交复审材料，不代表复审通过）。
+
+- 核心变化：首次自动选源与缺集回退统一受 `isAutoSelectable` 与 `userSelectedTarget` 约束并在最终 `resolve` 透传 `auto=1`；短期媒体缓存改用不透明 `mediaVersion`/`failedVersion` 去重（移除 5 秒 `REFRESH_MERGE_MS`）；`m3u8-filter`/`m3u8-asset` 暴露结构化 `X-DecoTV-Media-Error` 与上游拒绝状态码，`/api/playback/probe` 支持探测期单次刷新；Bridge 刷新、首帧确认与回退恢复共享严格 18 秒硬截止；Meow 适配层强制校验只读 `BRIDGE_PLUGIN_PATH` 实际 SHA-256 并加固无扩展名媒体嗅探出网边界；`getBridgeDetail` 新增身份绑定元数据缓存与冷启动历史/收藏受控核验恢复；CMS 搜索与 Bridge 身份读取并行，`currentBridgeIdentity` 新增失败退避与 5 分钟最大陈旧失效。
+- 回归：`tsc`、`lint:strict`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；`jest --runInBand` 64 套 623 例通过；适配层黑盒 13 项通过。
+- 未验证范围：真实 Chromium 浏览器解码、真实插件容器、第三方真实源、ARM64/NAS 与弱网。**生产 Bridge 维持 No-Go。**

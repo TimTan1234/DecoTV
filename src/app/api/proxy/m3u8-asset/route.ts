@@ -7,6 +7,12 @@ import {
   normalizeHeaderUrl,
 } from '@/lib/proxy-security';
 import { isLocalHttpFailure, PublicHttpError } from '@/lib/public-http-queue';
+import {
+  classifyUpstreamHttpStatus,
+  MEDIA_ERROR_HEADER,
+  type MediaErrorKind,
+  UPSTREAM_STATUS_HEADER,
+} from '@/lib/tvbox/bridge-policy';
 
 export const runtime = 'nodejs';
 
@@ -30,16 +36,36 @@ function withCorsHeaders(headers: Headers) {
   );
   headers.set(
     'Access-Control-Expose-Headers',
-    'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+    `Content-Length, Content-Range, Accept-Ranges, Content-Type, ${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
   );
 }
 
-function jsonError(error: string, status: number, details?: string) {
+function jsonError(
+  error: string,
+  status: number,
+  options?: {
+    errorKind?: MediaErrorKind;
+    upstreamStatus?: number;
+    localOverload?: boolean;
+  },
+) {
   const headers = new Headers();
   withCorsHeaders(headers);
-  if (status === 503 && error === 'Local media request unavailable')
-    headers.set('X-DecoTV-Local-Overload', '1');
-  return NextResponse.json({ error, details }, { status, headers });
+  headers.set('Cache-Control', 'no-store');
+  if (options?.errorKind) headers.set(MEDIA_ERROR_HEADER, options.errorKind);
+  if (options?.upstreamStatus !== undefined)
+    headers.set(UPSTREAM_STATUS_HEADER, String(options.upstreamStatus));
+  if (options?.localOverload) headers.set('X-DecoTV-Local-Overload', '1');
+  return NextResponse.json(
+    {
+      error,
+      ...(options?.errorKind ? { errorKind: options.errorKind } : {}),
+      ...(options?.upstreamStatus !== undefined
+        ? { status: options.upstreamStatus }
+        : {}),
+    },
+    { status, headers },
+  );
 }
 
 function inferContentType(decodedUrl: string, kind: string | null) {
@@ -126,7 +152,9 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   }
 
   if (!verifyM3U8ProxySignature(decodedUrl, referer, searchParams.get('sig'))) {
-    return jsonError('Invalid signature', 403);
+    return jsonError('Invalid signature', 403, {
+      errorKind: 'proxy-invalid-signature',
+    });
   }
 
   const refererToSend = resolveReferer(decodedUrl, request, referer);
@@ -214,7 +242,7 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   }
 
   let upstream: Response | null = null;
-  let lastErrorMessage = '';
+  let lastErrorTimeout = false;
   for (const [index, attempt] of attempts
     .slice(0, MAX_UPSTREAM_ATTEMPTS)
     .entries()) {
@@ -246,28 +274,37 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
       ) {
         break;
       }
-      lastErrorMessage = `HTTP ${response.status}`;
       await response.body?.cancel().catch(() => undefined);
     } catch (e: any) {
       if (e instanceof PublicHttpError && e.code === 'unsafe')
         return jsonError('Invalid URL', 400);
       if (isLocalHttpFailure(e))
-        return jsonError('Local media request unavailable', 503);
-      lastErrorMessage = e?.message || 'unknown';
+        return jsonError('Local media request unavailable', 503, {
+          errorKind: 'proxy-local-overload',
+          localOverload: true,
+        });
+      lastErrorTimeout =
+        e?.name === 'TimeoutError' ||
+        e?.name === 'AbortError' ||
+        /timeout|timed out|abort/i.test(String(e?.message || ''));
       continue;
     }
   }
 
   if (!upstream) {
     return jsonError(
-      'Upstream fetch failed',
-      502,
-      lastErrorMessage || 'unknown',
+      lastErrorTimeout ? 'Upstream fetch timed out' : 'Upstream fetch failed',
+      lastErrorTimeout ? 504 : 502,
+      { errorKind: lastErrorTimeout ? 'upstream-timeout' : 'upstream-network' },
     );
   }
 
   if (!upstream.ok && upstream.status !== 206) {
-    return jsonError('Failed to fetch asset', upstream.status || 502);
+    const classified = classifyUpstreamHttpStatus(upstream.status);
+    return jsonError(classified.message, classified.proxyStatus, {
+      errorKind: classified.kind,
+      upstreamStatus: upstream.status,
+    });
   }
 
   const headers = new Headers();

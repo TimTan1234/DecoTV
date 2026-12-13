@@ -40,3 +40,27 @@
 | P1-04    | `src/app/api/proxy/cms/route.ts` 虽对 `trustedOrigin` 路径计算了私有策略，但成功 JSON/文本响应仍复用了带 `public, max-age=300` 的 `corsHeaders()`，存在私有 CMS 被共享缓存泄露风险。 | 统一计算 `cacheHeaders`：仅当配置加载成功、目标未命中任何已配置源、请求不含 `cookie` / `authorization` 且查询参数全部属于公共白名单（`ac/wd/pg/ids/t/h`）时才允许 `public, max-age=300, stale-while-revalidate=60` 与 CORS；其余所有私有、已配置源、带鉴权或异常响应（含 JSON、文本及错误）一律返回 `Cache-Control: private, no-store` 且不下发通配 CORS。                                                                                                                                                                                                                                                                                                         |
 | P2-01    | `src/lib/tvbox/admin.ts` 对已提交快照直接返回幂等结果而未校验当前 LocalStorage 版本，前端随后覆盖写入可能造成旧快照重放将 revision 2 回退至 revision 1。                             | 服务端在返回已提交快照前核对 `local` 的 `revision` 与 `signature`（仅允许匹配原提交前或原提交后的精确状态，否则返回 409 `conflict`）；前端 `TvboxSubscriptions.tsx` 在 Web Locks 锁内于提交前后两次读取并校验 `signature` 与 `revision` 单调递增，阻止多标签页并发或迟到重放覆盖新配置。                                                                                                                                                                                                                                                                                                                                                                           |
 | P2-02    | 多仓解析中任意单个子仓失败均阻止生成可提交预览，导致 9/10 成功时无法安全导入成功子仓。                                                                                               | 在 `src/lib/tvbox/parser.ts` 区分可恢复子仓局部故障（`recoverableChild: true`：`http/timeout/format/html/syntax/empty/encoding/network`）与必须阻断的根配置/安全/循环/超限故障；`admin.ts` 在局部故障且存在成功站点、且未更换订阅 URL 时签发 `partial: true` 预览，强制置空 `removed`、禁用 `removeMissing`、要求显式 `acceptPartial: true` 确认且保留失败子仓既有绑定与上次完整同步快照（`lastCompleteListing`/`lastSuccessAt`）。                                                                                                                                                                                                                                |
+
+## P1B 第二轮集中修复（2026-12-13）
+
+独立审查提出的 6 项 P1 与 4 项 P2 已在代码中修复，逐项文件、证据与风险见 [tvbox-bridge-final-review.md](tvbox-bridge-final-review.md)（复审材料，不代表复审通过）。本节之前的内容为历史记录，保留不改。
+
+- 证据类别：单元/模拟网络、页面级模拟、适配层黑盒已执行；浏览器 + 模拟 Bridge + 本地 HLS 与真实插件**本轮未执行**，交由其他人测试。
+- 回归：`tsc`、`lint:strict`、`git diff --check` 退出 0；`jest --runInBand` 64 套 606 例通过；适配层 13 项检查通过。
+- 结论：**生产 Bridge 维持 No-Go。**
+
+## P1B 第三轮针对性修复（2026-12-13）
+
+针对第二轮独立复审指出的 6 项 P1（P1-01 首次自动选源授权收口、P1-02 基于不透明 `mediaVersion`/`failedVersion` 的强制刷新去重、P1-03 HLS 代理上游错误分类与探测阶段单次刷新、P1-04 严格 18 秒统一恢复硬截止、P1-05 插件实际摘要核验与只读挂载分离、P1-06 缺失 `vod_name` 的身份绑定受控元数据恢复）和 5 项 P2（CMS 并行搜索、身份退避与最大陈旧期限、无扩展名媒体嗅探出网边界、部署模板一致性、还原构建版本文件）完成源码修复与回归补充。详细逐项记录与风险见 [tvbox-bridge-final-review.md](tvbox-bridge-final-review.md) 第三轮章节（提交复审材料，不代表复审通过）。
+
+- 证据类别：已完成源码修复；已通过单元测试/模拟网络、页面级模拟（B01–B16）、适配层黑盒（13 项）与生产构建；浏览器真实解码与真实第三方源起播**未验证**。
+- 回归：`tsc`、`lint:strict`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；`jest --runInBand` 64 套 623 例全部通过；`verify-tvbox-bridge-meow.mjs` 13 项通过。
+- 结论：**生产 Bridge 维持 No-Go**（保留 Meow 运行时加载摘要证明、双架构/NAS、弱网与真实浏览器/真实插件验收阻断项）。
+
+## P1B 第四轮精准修复（2026-12-13）
+
+针对独立集成验收报告 [tvbox-bridge-integration-acceptance.md](tvbox-bridge-integration-acceptance.md) 登记的 3 项 P1（`P1-B01` 同一集连续独立签名过期刷新、`P1-B02` 切集保留用户手动选定 Bridge、`P1-B03` 撤销批准失效在途缓存写回）与 1 项 P2（`P2-B01` `generation` Map 泄漏）完成精准源码修复、测试补全与隔离 Chromium 真实解码复验。完整记录见 [tvbox-bridge-round4-fix.md](tvbox-bridge-round4-fix.md)（提交复审材料，不代表独立复审通过）。
+
+- 证据类别：已完成源码修复；已通过单元测试/模拟网络、页面级模拟（B01–B24）、适配层黑盒（13 项）、生产 standalone 构建、隔离 Chromium + 模拟 Bridge + 本地真实 HLS（核心 3 场景连续 3 轮 9/9 + 其余 9 项矩阵 + 原生 CMS 10/10 + P1A 试播）；真实 Meow 插件与第三方真实源**未验证**。
+- 回归：`tsc`、`lint:strict`、`git diff --check`、`DOCKER_BUILD=1 next build` 退出 0；`jest --runInBand` 65 套 646 例全部通过；`tvbox-playback-cache-lifecycle.test.js` 14/14 连续 3 轮通过。
+- 结论：**生产 Bridge 维持 No-Go**（保留 Meow 运行时 JAR 摘要证明、真实插件复测、`arm64`/NAS、真实弱网、GPL-3.0 合规与生产出网策略阻断项）。

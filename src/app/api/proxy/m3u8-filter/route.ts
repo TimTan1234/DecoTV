@@ -19,6 +19,12 @@ import {
 } from '@/lib/proxy-security';
 import { isLocalHttpFailure, PublicHttpError } from '@/lib/public-http-queue';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
+import {
+  classifyUpstreamHttpStatus,
+  MEDIA_ERROR_HEADER,
+  type MediaErrorKind,
+  UPSTREAM_STATUS_HEADER,
+} from '@/lib/tvbox/bridge-policy';
 
 export const runtime = 'nodejs';
 
@@ -292,6 +298,40 @@ async function readTextWithLimit(
   return text;
 }
 
+function proxyErrorResponse(
+  error: string,
+  status: number,
+  errorKind: MediaErrorKind,
+  extra?: { upstreamStatus?: number; localOverload?: boolean },
+) {
+  const headers = new Headers();
+  headers.set('Cache-Control', 'no-store');
+  headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  headers.set('Access-Control-Allow-Headers', 'Content-Type, Range, Accept');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    `${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
+  );
+  headers.set(MEDIA_ERROR_HEADER, errorKind);
+  if (extra?.upstreamStatus !== undefined) {
+    headers.set(UPSTREAM_STATUS_HEADER, String(extra.upstreamStatus));
+  }
+  if (extra?.localOverload) {
+    headers.set('X-DecoTV-Local-Overload', '1');
+  }
+  return NextResponse.json(
+    {
+      error,
+      errorKind,
+      ...(extra?.upstreamStatus !== undefined
+        ? { status: extra.upstreamStatus }
+        : {}),
+    },
+    { status, headers },
+  );
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const url = searchParams.get('url');
@@ -313,7 +353,11 @@ export async function GET(request: Request) {
       searchParams.get('sig'),
     )
   ) {
-    return NextResponse.json({ error: 'Invalid signature' }, { status: 403 });
+    return proxyErrorResponse(
+      'Invalid signature',
+      403,
+      'proxy-invalid-signature',
+    );
   }
 
   const ua = request.headers.get('user-agent') || DEFAULT_UA;
@@ -403,7 +447,7 @@ export async function GET(request: Request) {
   }
 
   let upstream: Response | null = null;
-  let lastErrorMessage = '';
+  let lastErrorTimeout = false;
   for (const [index, attempt] of attempts
     .slice(0, MAX_UPSTREAM_ATTEMPTS)
     .entries()) {
@@ -432,41 +476,40 @@ export async function GET(request: Request) {
         break;
       }
 
-      lastErrorMessage = `HTTP ${response.status}`;
       await response.body?.cancel().catch(() => undefined);
     } catch (e: any) {
       if (e instanceof PublicHttpError && e.code === 'unsafe')
         return NextResponse.json({ error: 'Invalid URL' }, { status: 400 });
       if (isLocalHttpFailure(e))
-        return NextResponse.json(
-          { error: 'Local media request unavailable' },
-          {
-            status: 503,
-            headers: {
-              'X-DecoTV-Local-Overload': '1',
-              'Cache-Control': 'no-store',
-            },
-          },
+        return proxyErrorResponse(
+          'Local media request unavailable',
+          503,
+          'proxy-local-overload',
+          { localOverload: true },
         );
-      lastErrorMessage = e?.message || 'unknown';
+      lastErrorTimeout =
+        e?.name === 'TimeoutError' ||
+        e?.name === 'AbortError' ||
+        /timeout|timed out|abort/i.test(String(e?.message || ''));
       continue;
     }
   }
 
   if (!upstream) {
-    return NextResponse.json(
-      {
-        error: 'Upstream fetch failed',
-        details: lastErrorMessage || 'unknown',
-      },
-      { status: 502 },
+    return proxyErrorResponse(
+      lastErrorTimeout ? 'Upstream fetch timed out' : 'Upstream fetch failed',
+      lastErrorTimeout ? 504 : 502,
+      lastErrorTimeout ? 'upstream-timeout' : 'upstream-network',
     );
   }
 
   if (!upstream.ok) {
-    return NextResponse.json(
-      { error: 'Upstream returned non-OK', status: upstream.status },
-      { status: 502 },
+    const classified = classifyUpstreamHttpStatus(upstream.status);
+    return proxyErrorResponse(
+      classified.message,
+      classified.proxyStatus,
+      classified.kind,
+      { upstreamStatus: upstream.status },
     );
   }
 
@@ -474,16 +517,18 @@ export async function GET(request: Request) {
   try {
     content = await readTextWithLimit(upstream, MAX_PLAYLIST_BYTES);
   } catch (e: any) {
-    return NextResponse.json(
-      { error: e?.message || 'Unable to read playlist' },
-      { status: 502 },
+    return proxyErrorResponse(
+      e?.message || 'Unable to read playlist',
+      502,
+      'proxy-internal-error',
     );
   }
 
   if (!content.trimStart().startsWith('#EXTM3U')) {
-    return NextResponse.json(
-      { error: 'Upstream is not an m3u8 playlist' },
-      { status: 502 },
+    return proxyErrorResponse(
+      'Upstream is not an m3u8 playlist',
+      502,
+      'proxy-internal-error',
     );
   }
   // 跟随重定向后实际拿到内容的 URL，作为相对路径解析的 baseUrl
