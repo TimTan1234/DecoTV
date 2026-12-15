@@ -87,7 +87,10 @@ type Counters = {
   transport: number;
 };
 type State = {
-  lanes: Record<'search' | 'play', ReturnType<typeof createHttpLane>>;
+  lanes: Record<
+    'search' | 'detail' | 'play',
+    ReturnType<typeof createHttpLane>
+  >;
   failures: number;
   openUntil: number;
   health?: { at: number; value: BridgeHealth };
@@ -100,8 +103,13 @@ const globalBridge = globalThis as typeof globalThis & {
   decotvTvboxBridgeV2?: State;
 };
 const state = (globalBridge.decotvTvboxBridgeV2 ??= {
-  // Small lanes with fast rejection: a saturated Bridge degrades to "no results".
-  lanes: { search: createHttpLane(3, 6), play: createHttpLane(2, 8) },
+  // Keep detail fan-out from displacing pending searches. A 17-site burst
+  // can issue two query spellings or up to 51 details for a single spelling.
+  lanes: {
+    search: createHttpLane(4, 32),
+    detail: createHttpLane(3, 54),
+    play: createHttpLane(2, 8),
+  },
   failures: 0,
   openUntil: 0,
   identityBackoff: { failures: 0, nextRetryAt: 0 },
@@ -183,7 +191,7 @@ async function call(
   try {
     release =
       await state.lanes[
-        stage === 'search' || stage === 'detail' ? 'search' : 'play'
+        stage === 'search' || stage === 'detail' ? stage : 'play'
       ](abort);
   } catch (error) {
     if (signal?.aborted) {

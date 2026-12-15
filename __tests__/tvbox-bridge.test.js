@@ -434,7 +434,7 @@ describe('bridge-client', () => {
     expect(bridgeCounters().transport).toBe(before.transport);
   });
 
-  test('search lane: 3 active + 6 queued then overloaded; a saturated search lane never blocks playback resolution', async () => {
+  test('search lane: 4 active + 32 queued then overloaded; a saturated search lane never blocks playback resolution', async () => {
     const resolvers = [];
     fetchMock.mockImplementation(
       (url, init) =>
@@ -448,9 +448,9 @@ describe('bridge-client', () => {
     const scope = { sourceId: 'demo', revision: 1, identity: IDENTITY };
     const pending = [];
     const queued = [];
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 36; i++) {
       const c = new AbortController();
-      if (i >= 3) queued.push(c);
+      if (i >= 4) queued.push(c);
       pending.push(
         bridgeApi
           .search({ ...scope, query: `q${i}`, page: 1 }, { signal: c.signal, timeoutMs: 5000 })
@@ -458,7 +458,7 @@ describe('bridge-client', () => {
       );
     }
     await new Promise((r) => setTimeout(r, 0));
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     const before = bridgeCounters().overload;
     try {
       const rejected = await bridgeApi
@@ -477,8 +477,8 @@ describe('bridge-client', () => {
         .catch((e) => e);
       pending.push(play);
       await new Promise((r) => setTimeout(r, 0));
-      expect(fetchMock).toHaveBeenCalledTimes(4);
-      expect(resolvers[3].url).toBe(`${BRIDGE_URL}/v1/play`);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      expect(resolvers[4].url).toBe(`${BRIDGE_URL}/v1/play`);
 
       // Cancelling a queued search is counted as cancellation, not overload.
       queued[0].abort(new Error('cancel-queued'));
@@ -674,6 +674,39 @@ describe('source-adapters', () => {
     expect(body).toMatchObject({ sourceId: 'demo', revision: 1, identity: IDENTITY });
   });
 
+  test('17 sites can search and resolve 51 details with one slow search', async () => {
+    const site = bridgeApiSites(db, { revision: 1, identity: IDENTITY })[0];
+    const before = bridgeCounters().overload;
+    const onLocalOverload = jest.fn();
+    let releaseSlow;
+    const slow = new Promise((resolve) => { releaseSlow = resolve; });
+    const items = ['1','2','3'].map(videoId => ({ videoId, title: 'Alpha' }));
+    fetchMock.mockImplementation(async (url, init) => {
+      const { sourceId, videoId } = JSON.parse(init.body);
+      if (url.endsWith('/search')) {
+        if (sourceId === 'site0') await slow;
+        return makeJsonResponse({ items });
+      }
+      return makeJsonResponse({
+        video: {videoId, title: 'Alpha'},
+        lines: [{ lineId: 'l1', episodes: [{episodeId:'e1',order:1}] }],
+      });
+    });
+    const tasks = Array.from({length:17}, (_,i) =>
+      searchBridge({...site, key: 'bridge_' + i, bridgeSourceId: 'site' + i},
+        'Alpha', {skipCache:true,onLocalOverload}));
+    try {
+      const fast = await Promise.all(tasks.slice(1));
+      expect(fast.flat()).toHaveLength(48);
+    } finally {
+      releaseSlow();
+      await Promise.allSettled(tasks);
+    }
+    expect(await tasks[0]).toHaveLength(3);
+    expect(onLocalOverload).not.toHaveBeenCalled();
+    expect(bridgeCounters().overload).toBe(before);
+  });
+
   test('Bridge detail queue overload is reported even when search succeeded', async () => {
     const site = bridgeApiSites(db, { revision: 1, identity: IDENTITY })[0];
     fetchMock.mockResolvedValueOnce(
@@ -789,14 +822,14 @@ describe('source-adapters', () => {
     fetchMock.mockResolvedValueOnce(makeJsonResponse({ code: 'err' }, 500));
     expect(await searchFromApi(site, 'any')).toEqual([]);
 
-    // Saturate the search lane (3 active + 6 queued)
+    // Saturate the search lane (4 active + 32 queued)
     const resolvers = [];
     fetchMock.mockImplementation(
       () => new Promise((resolve) => resolvers.push(resolve)),
     );
     const scope = { sourceId: 'demo', revision: 1, identity: IDENTITY };
     const pending = [];
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 36; i++) {
       pending.push(
         bridgeApi
           .search({ ...scope, query: `s${i}`, page: 1 }, { timeoutMs: 5000 })

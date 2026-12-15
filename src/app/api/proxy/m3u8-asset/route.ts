@@ -170,6 +170,10 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   }
   const inboundReferer = normalizeHeaderUrl(request.headers.get('referer'));
 
+  const segment = method === 'GET' && kind === 'segment';
+  const range = request.headers.get('range');
+  // bytes=0- requests the entire object. Read it once, from the PNG signature.
+  let fetchWhole = segment && /^bytes=0-$/i.test(range ?? '');
   const buildRequestHeaders = (
     refererValue?: string,
     userAgent = request.headers.get('user-agent') || DEFAULT_UA,
@@ -191,8 +195,7 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
       }
     }
 
-    const range = request.headers.get('range');
-    if (range) {
+    if (range && !fetchWhole) {
       headers.Range = range;
     }
     return headers;
@@ -248,25 +251,40 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
     .slice(0, MAX_UPSTREAM_ATTEMPTS)
     .entries()) {
     try {
-      const response = await fetchWithValidatedRedirects(
-        decodedUrl,
-        {
-          cache: 'no-store',
-          signal: request.signal,
-          headers: buildRequestHeaders(
-            attempt.referer,
-            attempt.userAgent,
-            attempt.includeOrigin,
-          ),
-          method,
-        },
-        {
-          lane: 'media',
-          timeoutMs: index === 0 ? FETCH_TIMEOUT_MS : FETCH_RETRY_TIMEOUT_MS,
-          maxRedirects: MAX_REDIRECTS,
-          maxBytes: 64 * 1024 * 1024,
-        },
-      );
+      const fetchAsset = () =>
+        fetchWithValidatedRedirects(
+          decodedUrl,
+          {
+            cache: 'no-store',
+            signal: request.signal,
+            headers: buildRequestHeaders(
+              attempt.referer,
+              attempt.userAgent,
+              attempt.includeOrigin,
+            ),
+            method,
+          },
+          {
+            lane: 'media',
+            timeoutMs: index === 0 ? FETCH_TIMEOUT_MS : FETCH_RETRY_TIMEOUT_MS,
+            maxRedirects: MAX_REDIRECTS,
+            maxBytes: 64 * 1024 * 1024,
+          },
+        );
+      let response = await fetchAsset();
+      // A partial PNG cannot be normalized in isolation. Ignore the client
+      // range and return a full 200 instead of mixing raw and stripped offsets.
+      if (
+        segment &&
+        range &&
+        !fetchWhole &&
+        response.status === 206 &&
+        /^image\/png(?:;|$)/i.test(response.headers.get('content-type') ?? '')
+      ) {
+        await response.body?.cancel().catch(() => undefined);
+        fetchWhole = true;
+        response = await fetchAsset();
+      }
       upstream = response;
       if (
         response.ok ||
@@ -328,20 +346,27 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
 
   let body: ReadableStream<Uint8Array> | null =
     method === 'HEAD' ? null : upstream.body;
-  // HLS byte ranges refer to the original resource. Keep their offsets intact.
-  if (
-    body &&
-    kind === 'segment' &&
-    upstream.status === 200 &&
-    !request.headers.has('range') &&
-    !headers.has('Content-Range')
-  ) {
+  // A CDN may return 206 even without Range. Only promote a proven full
+  // representation. Preserve real partial responses for byte-range playlists.
+  let status = upstream.status;
+  if (segment && fetchWhole && status === 206) {
+    const span = /^bytes 0-(\d+)\/(\d+)$/i.exec(
+      headers.get('Content-Range') ?? '',
+    );
+    if (!span || Number(span[1]) + 1 !== Number(span[2])) {
+      await body?.cancel().catch(() => undefined);
+      return jsonError('Incomplete upstream segment', 502);
+    }
+    status = 200;
+    headers.delete('Content-Range');
+  }
+  if (body && segment && status === 200 && !headers.has('Content-Range')) {
     if (upstream.headers.has('content-encoding'))
       headers.delete('Content-Length');
     body = await normalizeHlsSegment(body, headers);
   }
   return new Response(body, {
-    status: upstream.status,
+    status,
     headers,
   });
 }

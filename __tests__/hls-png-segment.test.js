@@ -81,7 +81,6 @@ test.each([
   ],
   ['key', wrapped, 'key', 200],
   ['map', wrapped, 'map', 200],
-  ['range', wrapped, 'segment', 206],
   ['raw TS', ts, 'segment', 200],
   ['opaque bytes', Buffer.alloc(500, 0xdd), 'segment', 200],
 ])('preserves %s bytes', async (_, bytes, kind, status) => {
@@ -99,4 +98,81 @@ test.each([
     bytes === ts ? 'video/mp2t' : 'image/png',
   );
   expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
+});
+
+const segmentUrl =
+  signed('m3u8-asset', 'https://cdn.example/chunk') + '&kind=segment';
+const fullPng = (status = 200) =>
+  new Response(wrapped, {
+    status,
+    headers: {
+      'Content-Type': 'image/png',
+      'Content-Length': String(wrapped.length),
+      ...(status === 206
+        ? { 'Content-Range': `bytes 0-${wrapped.length - 1}/${wrapped.length}` }
+        : {}),
+    },
+  });
+
+test.each(['bytes=0-', 'bytes=0-99', 'bytes=200-', 'bytes=-100'])(
+  'returns the entire restored TS for PNG %s',
+  async (Range) => {
+    fetchWithValidatedRedirects.mockClear();
+    if (Range !== 'bytes=0-') {
+      fetchWithValidatedRedirects.mockResolvedValueOnce(
+        new Response(wrapped.slice(0, 100), {
+          status: 206,
+          headers: { 'Content-Type': 'image/png; charset=binary' },
+        }),
+      );
+    }
+    fetchWithValidatedRedirects.mockResolvedValueOnce(fullPng());
+    const res = await asset(new Request(segmentUrl, { headers: { Range } }));
+    expect(fetchWithValidatedRedirects).toHaveBeenCalledTimes(
+      Range === 'bytes=0-' ? 1 : 2,
+    );
+    expect(
+      fetchWithValidatedRedirects.mock.lastCall[1].headers.Range,
+    ).toBeUndefined();
+    expect(res.status).toBe(200);
+    expect(res.headers.has('content-range')).toBe(false);
+    expect(res.headers.get('content-type')).toBe('video/mp2t');
+    expect(res.headers.get('content-length')).toBe(String(ts.length));
+    expect(Buffer.from(await res.arrayBuffer()).equals(ts)).toBe(true);
+  },
+);
+
+test('normalizes a complete upstream 206 and rejects a truncated retry', async () => {
+  const req = new Request(segmentUrl, { headers: { Range: 'bytes=0-' } });
+  fetchWithValidatedRedirects.mockResolvedValueOnce(fullPng(206));
+  const res = await asset(req);
+  expect(res.status).toBe(200);
+  expect(res.headers.has('content-range')).toBe(false);
+  expect(Buffer.from(await res.arrayBuffer()).equals(ts)).toBe(true);
+  fetchWithValidatedRedirects.mockResolvedValueOnce(
+    new Response(wrapped.slice(0, 100), {
+      status: 206,
+      headers: { 'Content-Range': 'bytes 0-99/200' },
+    }),
+  );
+  expect((await asset(req)).status).toBe(502);
+});
+
+test('ordinary HLS byte ranges retain offsets and payload', async () => {
+  const Range = 'bytes=188-375';
+  const part = ts.slice(188, 376);
+  const span = 'bytes 188-375/' + ts.length;
+  fetchWithValidatedRedirects.mockResolvedValueOnce(
+    new Response(part, {
+      status: 206,
+      headers: { 'Content-Type': 'video/mp2t', 'Content-Range': span },
+    }),
+  );
+  const res = await asset(new Request(segmentUrl, { headers: { Range } }));
+  expect(fetchWithValidatedRedirects.mock.lastCall[1].headers.Range).toBe(
+    Range,
+  );
+  expect(res.status).toBe(206);
+  expect(res.headers.get('content-range')).toBe(span);
+  expect(Buffer.from(await res.arrayBuffer()).equals(part)).toBe(true);
 });
