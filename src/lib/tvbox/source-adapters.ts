@@ -277,6 +277,10 @@ export async function getBridgeSites(
   const initialConfig = await getConfig();
   const initialBridge = initialConfig.TvboxBridgeConfig;
   if (!initialBridge?.enabled || !bridgeSettings()) return [];
+  if (initialBridge.pending)
+    void import('./bridge-managed')
+      .then((m) => m.startManagedApply())
+      .catch(() => undefined);
   if (options.playback && !initialBridge.autoRecovery) return [];
   const identity = await currentBridgeIdentity();
   if (!identity) return [];
@@ -292,7 +296,11 @@ export async function getBridgeSites(
   );
 }
 
-type StageName = 'search' | 'detail' | 'play';
+/**
+ * `play` means the Bridge returned a media address; `played` means the
+ * player reported decoded frames while the video kept advancing.
+ */
+type StageName = 'search' | 'detail' | 'play' | 'played';
 type StageRecord = { ok: boolean; at: string; code?: string };
 type SiteHealth = { failures: number; openUntil: number };
 type CachedVideoMeta = {
@@ -304,10 +312,15 @@ type CachedVideoMeta = {
 const MAX_VIDEO_META_ENTRIES = 4000;
 const META_VERIFY_TIMEOUT_MS = 3000;
 const globalStages = globalThis as typeof globalThis & {
+  decotvStreaks?: Map<
+    string,
+    { key: string; version: string; seq: number; at: number }
+  >;
   decotvBridgeStages?: Map<string, Partial<Record<StageName, StageRecord>>>;
   decotvBridgeSiteHealth?: Map<string, SiteHealth>;
   decotvBridgeVideoMeta?: Map<string, CachedVideoMeta>;
 };
+export const bridgeStreaks = (globalStages.decotvStreaks ??= new Map());
 const stages = (globalStages.decotvBridgeStages ??= new Map());
 const siteHealth = (globalStages.decotvBridgeSiteHealth ??= new Map());
 const videoMetaCache = (globalStages.decotvBridgeVideoMeta ??= new Map());
@@ -382,7 +395,7 @@ export function noteBridgeStage(
   error?: unknown,
 ) {
   if (error instanceof BridgeError && error.code === 'unavailable') return;
-  if (stage !== 'play') noteSiteOutcome(key, error);
+  if (stage === 'search' || stage === 'detail') noteSiteOutcome(key, error);
   const entry = stages.get(key) || {};
   entry[stage] = {
     ok: !error,
@@ -400,6 +413,7 @@ export function bridgeStageSnapshot() {
 
 /** Drop runtime state for sources that are no longer approved. */
 export function forgetBridgeSites(keep: Set<string>) {
+  bridgeStreaks.clear();
   for (const map of [stages, siteHealth])
     for (const key of map.keys()) if (!keep.has(key)) map.delete(key);
   for (const key of videoMetaCache.keys()) {

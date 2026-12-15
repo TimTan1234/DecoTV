@@ -1,4 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const nextJest = require('next/jest');
 
 const createJestConfig = nextJest({
@@ -15,6 +14,9 @@ const customJestConfig = {
   moduleDirectories: ['node_modules', '<rootDir>/'],
 
   testEnvironment: 'jest-environment-jsdom',
+
+  // deploy/ holds node:test suites; run them with `node --test`.
+  testPathIgnorePatterns: ['/node_modules/', '<rootDir>/deploy/'],
 
   /**
    * Absolute imports and Module Path Aliases

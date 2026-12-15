@@ -226,6 +226,43 @@ export interface TvboxBridgeConfig {
   identity?: string;
   updatedAt: string;
   sources: { id: string; key: string; name: string; is_adult?: boolean }[];
+  /**
+   * Plugin sites an owner confirmed from one TVBox subscription. DecoTV
+   * generated the Bridge configuration from them; approvals are bound
+   * automatically only when the Bridge reports exactly this request
+   * (fingerprint) on the same reviewed plugin.
+   */
+  managed?: TvboxBridgeManaged;
+  pending?: TvboxBridgeManaged;
+  revokedBySubscription?: Record<string, string[]>;
+  lastFailure?: { code: string; rolledBack?: boolean; hadPrevious: boolean };
+}
+
+export interface TvboxBridgeManaged {
+  subscriptionId: string;
+  subscriptionName: string;
+  /** SHA-256 of the reviewed plugin the owner confirmed. */
+  pluginSha256: string;
+  /** Digest of the submitted site list; the Bridge echoes it once applied. */
+  fingerprint: string;
+  state: 'applying' | 'active' | 'failed';
+  subscriptionRevision?: number;
+  baseRevision?: number;
+  expectedRevision?: number;
+  expectedIdentity?: string;
+  error?: string;
+  requestedAt: string;
+  appliedAt?: string;
+  sites: {
+    /** Subscription site id (tvb_...). */
+    siteId: string;
+    upstreamHash?: string;
+    /** Bridge runtime key; the plugin class name. */
+    sourceId: string;
+    name: string;
+  }[];
+  /** Subscription site ids the owner stopped; never re-enabled implicitly. */
+  revoked?: string[];
 }
 
 export type SearchResultLoadMode = 'infinite' | 'pagination';

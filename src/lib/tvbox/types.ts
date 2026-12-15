@@ -32,6 +32,15 @@ export interface TvboxSite {
     | 'other-subscription'
     | 'cooldown';
   change?: 'added' | 'unchanged' | 'changed';
+  /** Plugin sites only: whether the current Bridge can run this site. */
+  bridge?: TvboxBridgePlan;
+}
+
+export interface TvboxBridgePlan {
+  status: 'compatible' | 'skipped' | 'offline';
+  reason?: string;
+  /** Owner previously stopped this site; it stays unchecked by default. */
+  disabled?: boolean;
 }
 
 export interface TvboxIssue {

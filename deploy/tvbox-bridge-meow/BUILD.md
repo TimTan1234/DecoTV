@@ -36,4 +36,6 @@ docker compose -f docker-compose.yml -f deploy/tvbox-bridge-meow/compose.yml --p
 
 [上游构建文件](https://github.com/upchr/meow/blob/20bd82bda124fb250382601ab13ed12c138c2dbc/deploy/docker/Dockerfile.apiserver) 固定到 PoC 完整提交。脚本校验 Dockerfile 的 Git 对象 ID，保留原生库探针，跳过 Guard 裁剪，并将运行用户设为 65532。后端镜像的 /usr/share/doc/decotv-bridge-backend/ 包含上游源码归档、LICENSE、NOTICE 和修改后的构建文件。分发前仍须审核第三方依赖及源码提供方式。
 
-构建只使用上游干净快照和本地适配器源码。没有加入用户的 spider.jar、订阅、配置或密钥。后端启动时读取 /data，空目录会初始化示例配置。挂载 /approved 本身无法保证插件加载。请在隔离环境完成配置导入、核实实际加载的 JAR 和限制出网后，再按 [部署说明](README.md) 批准站点。构建流程不负责这些操作，也不会自动开启 Bridge。
+后端镜像额外包含 [meow-launcher.sh](meow-launcher.sh)，作为入口点。未设置 BRIDGE_STATE_DIR 时与上游入口完全相同；设置后，它按适配器在状态卷中选定的配置版本校验 SHA-256、安装配置并在容器内重启 Meow。订阅托管（P0）依赖这一点，必须与同批适配器一起升级。
+
+构建只使用上游干净快照和本地适配器源码。没有加入用户的 spider.jar、订阅、配置或密钥。托管模式使用 /state 选版和独立 /ack 安装回执。新装从空站点清单开始，单站迁移必须按 [迁移说明](README.md#upgrade-from-the-single-site-deployment-p0) 删除旧文件挂载并保留批准摘要。挂载 /approved 本身无法保证插件加载。请在隔离环境完成配置导入、核实实际加载的 JAR 和限制出网后，再按 [部署说明](README.md) 批准站点。构建流程不负责这些操作，也不会自动开启 Bridge。

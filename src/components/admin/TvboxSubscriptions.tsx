@@ -2,7 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-import type { SourcePoolSubscription } from '@/lib/admin.types';
+import type {
+  SourcePoolSubscription,
+  TvboxBridgeConfig,
+} from '@/lib/admin.types';
 import type { LocalEnvelope } from '@/lib/tvbox/snapshots';
 import type {
   TvboxCategory,
@@ -17,8 +20,8 @@ const LOCAL_KEY = 'decotv_tvbox_subscriptions_v1';
 const STATUS_KEY = 'decotv_tvbox_last_attempt';
 const EMPTY = { name: '', url: '', enabled: false };
 const categories: Record<TvboxCategory, string> = {
-  cms: '原生 CMS 候选',
-  bridge: '需要 Bridge',
+  cms: '原生 CMS',
+  bridge: '插件站点',
   adapter: '待适配',
   filtered: '已过滤',
   unknown: '待确认',
@@ -66,6 +69,12 @@ const label = (issue: TvboxIssue) =>
     .filter(Boolean)
     .join(' · ');
 const selectedStage = (site: TvboxSite) => site.stage === 'episodes-verified';
+const pluginStatus = {
+  compatible: '可接入',
+  skipped: '暂不支持',
+  offline: 'Bridge 未连接',
+};
+const connectable = (site: TvboxSite) => site.bridge?.status === 'compatible';
 const field =
   'rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[var(--ink-primary)]';
 const neutral = `rounded px-2 py-1 ${buttonStyles.secondary}`;
@@ -93,10 +102,12 @@ function host(value: string) {
 export default function TvboxSubscriptions({
   storageMode,
   cloud,
+  bridge,
   refreshConfig,
 }: {
   storageMode: 'cloud' | 'local';
   cloud: SourcePoolSubscription[];
+  bridge?: TvboxBridgeConfig;
   refreshConfig: () => Promise<void>;
 }) {
   const [local, setLocal] = useState<SourcePoolSubscription[]>([]);
@@ -108,6 +119,7 @@ export default function TvboxSubscriptions({
   const [acceptPartial, setAcceptPartial] = useState(false);
   const [preview, setPreview] = useState<TvboxPreview>();
   const [selected, setSelected] = useState<string[]>([]);
+  const [plugins, setPlugins] = useState<string[]>([]);
   const [filter, setFilter] = useState<
     TvboxCategory | 'all' | 'duplicates' | 'unverified'
   >('all');
@@ -118,6 +130,15 @@ export default function TvboxSubscriptions({
   const request = useRef<AbortController | undefined>(undefined);
   const localMode = storageMode === 'local';
   const subscriptions = localMode ? local : cloud;
+  const managed = bridge?.managed;
+  // Subscription sites whose Bridge source is currently approved.
+  const connectedIds = new Set(
+    (managed?.sites || [])
+      .filter((site) =>
+        bridge?.sources.some((source) => source.id === site.sourceId),
+      )
+      .map((site) => site.siteId),
+  );
 
   useEffect(() => {
     const restore = () => {
@@ -203,6 +224,7 @@ export default function TvboxSubscriptions({
     setPreview(undefined);
     setAcceptPartial(false);
     setSelected([]);
+    setPlugins([]);
     setFilter('all');
     setOpen(true);
     await run(async (signal) => {
@@ -212,6 +234,13 @@ export default function TvboxSubscriptions({
         signal,
       );
       setPreview(data.preview);
+      // One confirmation: every runnable plugin site starts checked, except
+      // ones the owner stopped before.
+      setPlugins(
+        (data.preview?.sites || [])
+          .filter((site) => connectable(site) && !site.bridge?.disabled)
+          .map(({ id }) => id),
+      );
       if (data.preview?.issues.length)
         recordFailure(
           value.subscriptionId,
@@ -296,8 +325,53 @@ export default function TvboxSubscriptions({
     >,
   );
 
+  /** Hands the confirmed plugin sites to the Bridge; returns a status line. */
+  async function connectPlugins(previewId: string, signal: AbortSignal) {
+    if (
+      localMode ||
+      !draft.enabled ||
+      bridge?.enabled === false ||
+      preview?.partial ||
+      operation !== 'refresh' ||
+      !plugins.length
+    )
+      return '';
+    const status = await fetch('/api/admin/tvbox/bridge', {
+      cache: 'no-store',
+      signal,
+    }).then((response) => response.json());
+    if (status?.saved?.enabled === false) return '订阅已保存，Bridge 仍停用';
+    const active = status?.saved?.managed;
+    const replace =
+      Boolean(active) && active.subscriptionId !== preview?.subscriptionId;
+    if (
+      replace &&
+      !window.confirm(
+        `当前活动插件订阅是「${active.subscriptionName}」。新站接入成功后原插件站点会停用，继续？`,
+      )
+    )
+      return '订阅已保存，插件站点未接入（保留原活动插件订阅）。';
+    const response = await fetch('/api/admin/tvbox/bridge/connect', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({
+        previewId,
+        selectedIds: plugins,
+        adminVersion: status?.adminVersion ?? '',
+        ...(replace && { replace: true }),
+      }),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok)
+      return `订阅已保存，但插件站点接入失败：${data?.error || `HTTP ${response.status}`}`;
+    return `正在接入 ${plugins.length} 个插件站点，Bridge 需要重启插件运行环境（约 1～3 分钟），完成后在下方 Bridge 面板显示“已接入”。`;
+  }
+
   async function commit() {
     if (!preview?.id) return;
+    const previewId = preview.id;
     await run(async (signal) => {
       const save = async () => {
         const before = localMode ? localData() : null;
@@ -323,9 +397,7 @@ export default function TvboxSubscriptions({
           if (data.local.signature !== current?.signature)
             localStorage.setItem(LOCAL_KEY, JSON.stringify(data.local));
           setLocal(data.local.state.subscriptions);
-        } else if (!localMode) {
-          await refreshConfig();
-        } else {
+        } else if (localMode) {
           throw new Error('服务器未返回本地配置保存凭证');
         }
       };
@@ -346,13 +418,23 @@ export default function TvboxSubscriptions({
       } catch {
         /* Optional status history. */
       }
+      const pluginMessage = await connectPlugins(previewId, signal).catch(
+        () => '订阅已保存，插件接入结果待确认，请刷新 Bridge 面板。',
+      );
+      if (!localMode) await refreshConfig();
       setPreview(undefined);
       setSelected([]);
+      setPlugins([]);
       setOpen(false);
       setMessage(
-        operation === 'delete'
-          ? '已删除订阅'
-          : '已保存订阅。导入仅登记候选，实际播放待验证。',
+        [
+          operation === 'delete'
+            ? '已删除订阅'
+            : '已保存订阅。导入仅登记候选，实际播放待验证。',
+          pluginMessage,
+        ]
+          .filter(Boolean)
+          .join(' '),
       );
     }, draft.subscriptionId);
   }
@@ -398,6 +480,16 @@ export default function TvboxSubscriptions({
                     ? `上次同步成功 ${new Date(sub.lastSuccessAt).toLocaleString()} · 已批准 ${sub.lastListing?.length || 0} 条`
                     : '尚未完成同步'}
                 </p>
+                {managed && managed.subscriptionId === sub.subscriptionId && (
+                  <p className='text-xs text-[var(--ink-secondary)]'>
+                    插件订阅 ·{' '}
+                    {managed.state === 'applying'
+                      ? '插件站点接入中'
+                      : managed.state === 'failed'
+                        ? '插件站点接入失败，详见 Bridge 面板'
+                        : `已保存插件批准 ${connectedIds.size} 个，运行状态见 Bridge 面板${bridge?.enabled ? '' : '（Bridge 已停用）'}`}
+                  </p>
+                )}
                 {attempt && (
                   <p className='text-xs text-red-500'>
                     {new Date(attempt.at).toLocaleString()} · {attempt.message}
@@ -515,7 +607,9 @@ export default function TvboxSubscriptions({
                   setPreview(undefined);
                 }}
               />{' '}
-              启用订阅
+              启用订阅（未启用时仅保存，不接入插件）
+              {bridge?.enabled === false &&
+                ' · Bridge 已停用，请先在下方面板启用'}
             </label>
             {draft.subscriptionId && (
               <label>
@@ -553,10 +647,12 @@ export default function TvboxSubscriptions({
             ) : (
               <p>
                 {preview.issues.length > 0 ? '已读取部分站点' : '发现'}{' '}
-                {preview.sites.length} 条 · 原生候选 {counts.cms || 0} · 已存在{' '}
-                {counts.existing || 0} · 重复 {counts.duplicates || 0} · 需要
-                Bridge {counts.bridge || 0} · 待适配 {counts.adapter || 0} ·
-                已过滤 {counts.filtered || 0} · 未验证 {counts.unverified || 0}
+                {preview.sites.length} 条 · 原生 CMS {counts.cms || 0} · 已存在{' '}
+                {counts.existing || 0} · 重复 {counts.duplicates || 0} ·
+                插件站点 {counts.bridge || 0}（当前 Bridge 可接入{' '}
+                {preview.sites.filter(connectable).length}） · 待适配{' '}
+                {counts.adapter || 0} · 已过滤 {counts.filtered || 0} · CMS
+                未验证 {counts.unverified || 0}
               </p>
             )}
             {preview.partial && (
@@ -616,6 +712,31 @@ export default function TvboxSubscriptions({
                     key={row.id}
                   >
                     <label className='flex items-start gap-2'>
+                      {connectable(row) && preview.id && !localMode && (
+                        <input
+                          type='checkbox'
+                          aria-label={`接入插件站点 ${row.name}`}
+                          checked={
+                            draft.enabled &&
+                            bridge?.enabled !== false &&
+                            !preview.partial &&
+                            plugins.includes(row.id)
+                          }
+                          disabled={
+                            busy ||
+                            !draft.enabled ||
+                            bridge?.enabled === false ||
+                            preview.partial
+                          }
+                          onChange={(event) =>
+                            setPlugins(
+                              event.target.checked
+                                ? [...plugins, row.id]
+                                : plugins.filter((id) => id !== row.id),
+                            )
+                          }
+                        />
+                      )}
                       {row.category === 'cms' &&
                         row.duplicate !== 'subscription' &&
                         preview.id && (
@@ -634,11 +755,21 @@ export default function TvboxSubscriptions({
                         )}
                       <span className='break-words'>
                         {row.name} · {categories[row.category]}
+                        {row.bridge &&
+                          ` · ${
+                            row.bridge.disabled && !plugins.includes(row.id)
+                              ? '已停用'
+                              : managed?.subscriptionId ===
+                                    preview.subscriptionId &&
+                                  connectedIds.has(row.id)
+                                ? '已接入'
+                                : pluginStatus[row.bridge.status]
+                          }`}
                         {row.host && ` · ${row.host}`}
                         {row.duplicate && ` · ${duplicates[row.duplicate]}`}
                         {row.change && ` · ${changes[row.change]}`}
                         <span className='block text-xs text-[var(--ink-secondary)]'>
-                          {row.reason}
+                          {row.bridge?.reason || row.reason}
                         </span>
                       </span>
                     </label>
@@ -723,9 +854,11 @@ export default function TvboxSubscriptions({
               ? '确认删除'
               : operation === 'toggle'
                 ? '确认修改'
-                : selected.length
-                  ? `确认保存并导入 ${selected.length} 条`
-                  : '仅保存订阅'}
+                : !draft.enabled
+                  ? '仅保存（停用订阅）'
+                  : selected.length || plugins.length
+                    ? `启用并导入（CMS ${selected.length} 条 · 插件站点 ${localMode || bridge?.enabled === false || preview?.partial ? 0 : plugins.length} 个）`
+                    : '仅保存订阅'}
           </button>
         )}
         {open && !busy && (
@@ -735,6 +868,7 @@ export default function TvboxSubscriptions({
               setOpen(false);
               setPreview(undefined);
               setSelected([]);
+              setPlugins([]);
             }}
           >
             关闭预览

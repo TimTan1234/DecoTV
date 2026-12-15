@@ -1724,6 +1724,7 @@ const VideoSourceConfig = ({
         cloud={(config.SourcePoolConfig?.subscriptions || []).filter(
           (sub) => sub.format === 'tvbox',
         )}
+        bridge={config.TvboxBridgeConfig}
         refreshConfig={refreshConfig}
       />
       {isOwner &&
@@ -1760,7 +1761,12 @@ const VideoSourceConfig = ({
             refreshConfig={refreshConfig}
           />
         )}
-      {isOwner && <TvboxBridge refreshConfig={refreshConfig} />}
+      {isOwner && (
+        <TvboxBridge
+          version={config.TvboxBridgeConfig?.updatedAt}
+          refreshConfig={refreshConfig}
+        />
+      )}
       {/* 说明提示区域 */}
       {sources.some((s) => s.from === 'config') && (
         <div className='bg-[var(--accent-soft)] border border-[var(--accent)]/25 rounded-lg p-4'>

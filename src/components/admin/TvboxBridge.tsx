@@ -9,35 +9,73 @@ import { buttonStyles } from './styles';
 const endpoint = '/api/admin/tvbox/bridge';
 
 type Stage = { ok: boolean; at: string; code?: string };
+type StageName = 'search' | 'detail' | 'play' | 'played';
 type Status = {
   configured: boolean;
   configId?: string;
   localMode?: boolean;
   saved: TvboxBridgeConfig | null;
   adminVersion?: string;
-  approval?: 'none' | 'legacy' | 'unverified' | 'current' | 'stale';
+  approval?: 'none' | 'legacy' | 'pending' | 'unverified' | 'current' | 'stale';
   health?: { ready: boolean; version?: string; error?: string };
   remote?: {
     configId: string;
     revision: number;
     identity: string;
+    plugin?: { sha256: string };
+    managed?: { enabled: boolean; active: boolean; fingerprint?: string };
     sources: {
       id: string;
       name: string;
       reason?: string;
+      reasonCode?: string;
+      upstreamKey?: string;
       is_adult?: boolean;
     }[];
   };
   remoteError?: string;
-  stages?: Record<string, Partial<Record<'search' | 'detail' | 'play', Stage>>>;
+  applying?: boolean;
+  managedError?: string;
+  pluginChanged?: boolean;
+  stages?: Record<string, Partial<Record<StageName, Stage>>>;
   error?: string;
 };
 
-const stageLabel = { search: '搜索', detail: '详情', play: '解析' } as const;
+const stageLabel = {
+  search: '搜索',
+  detail: '详情',
+  play: '解析',
+  played: '实播',
+} as const;
+const time = (at?: string) => (at ? new Date(at).toLocaleString() : '');
+
+function Evidence({ stages }: { stages?: Partial<Record<StageName, Stage>> }) {
+  if (!stages) return <span className='text-xs'>实播待验证</span>;
+  return (
+    <>
+      {!stages.played && <span className='text-xs'>实播待验证</span>}
+      {(['search', 'detail', 'play', 'played'] as const).map((name) =>
+        stages[name] ? (
+          <span
+            key={name}
+            className={`text-xs ${stages[name]?.ok ? 'text-emerald-500' : 'text-red-500'}`}
+            title={time(stages[name]?.at)}
+          >
+            {stageLabel[name]}
+            {stages[name]?.ok ? '通过' : '失败'}
+            {name === 'played' && time(stages[name]?.at)}
+          </span>
+        ) : null,
+      )}
+    </>
+  );
+}
 
 export default function TvboxBridge({
   refreshConfig,
+  version,
 }: {
+  version?: string;
   refreshConfig: () => Promise<void>;
 }) {
   const [status, setStatus] = useState<Status>();
@@ -69,7 +107,15 @@ export default function TvboxBridge({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, version]);
+
+  // While a confirmed subscription is being applied, follow its progress.
+  const applying = Boolean(status?.applying) || Boolean(status?.saved?.pending);
+  useEffect(() => {
+    if (!applying || busy) return;
+    const timer = setTimeout(() => void load(), 5000);
+    return () => clearTimeout(timer);
+  }, [applying, busy, load]);
 
   async function post(body: Record<string, unknown>, done: string) {
     if (!status) return;
@@ -152,7 +198,7 @@ export default function TvboxBridge({
         <button
           type='button'
           className={buttonStyles.secondarySmall}
-          disabled={busy || !saved.sources.length}
+          disabled={busy || (!saved.sources.length && !saved.pending)}
           onClick={() => void restrict({ clear: true }, '已清空全部批准')}
         >
           清空批准
@@ -216,6 +262,80 @@ export default function TvboxBridge({
               本地存储模式只能查看，批准需要数据库存储模式。
             </p>
           )}
+          {saved?.pending && (
+            <p>正在核对插件订阅「{saved.pending.subscriptionName}」</p>
+          )}
+          {status.managedError && (
+            <p className='text-sm text-amber-500'>{status.managedError}</p>
+          )}
+          {saved?.managed && (
+            <div className='space-y-2 rounded border border-[var(--border-subtle)] p-3 text-sm'>
+              <p>
+                插件订阅「{saved.managed.subscriptionName}」 ·{' '}
+                {applying ? (
+                  <span className='text-amber-500'>切换中，旧批准待核实</span>
+                ) : saved.managed.state === 'failed' ? (
+                  <span className='text-red-500'>
+                    接入失败：{status.managedError || '未知原因'}
+                    。请重新检查或停用 Bridge。
+                  </span>
+                ) : (
+                  <span>
+                    {status.approval === 'current' && status.health?.ready
+                      ? '已接入'
+                      : '已保存批准，待核实'}{' '}
+                    {saved.sources.length} 个站点
+                    {saved.enabled ? '' : '（Bridge 已停用）'}
+                  </span>
+                )}
+              </p>
+              {status.pluginChanged && (
+                <p className='text-amber-500'>
+                  Bridge 的插件已变化，原批准已停止使用。请在 TVBox
+                  订阅中重新预览并确认。
+                </p>
+              )}
+              <ul className='space-y-1'>
+                {saved.managed.sites.map((site) => {
+                  const source = saved.sources.find(
+                    (item) => item.id === site.sourceId,
+                  );
+                  const remote = status.remote?.sources.find(
+                    (item) => item.id === site.sourceId,
+                  );
+                  const state = !status.health?.ready
+                    ? ['Bridge 未连接', status.health?.error || '']
+                    : applying
+                      ? ['待确认', '正在应用配置']
+                      : !saved.enabled
+                        ? ['已停用', 'Bridge 已停用']
+                        : source && status.approval === 'current'
+                          ? ['已接入', '']
+                          : ['未接入', remote?.reason || '运行时未注册该站点'];
+                  return (
+                    <li
+                      key={site.siteId}
+                      className='flex flex-wrap items-center gap-2'
+                    >
+                      <span>{site.name}</span>
+                      <span
+                        className={`text-xs ${state[0] === '已接入' ? 'text-emerald-500' : 'text-[var(--ink-secondary)]'}`}
+                      >
+                        {state[0]}
+                        {state[1] && ` · ${state[1]}`}
+                      </span>
+                      {source && (
+                        <Evidence stages={status.stages?.[source.key]} />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className='text-xs text-[var(--ink-secondary)]'>
+                “实播通过”来自播放器连续两次上报播放时间推进且有效帧增加；搜索、详情或解析通过不代表能播放。
+              </p>
+            </div>
+          )}
           {(status.approval === 'stale' || status.approval === 'legacy') && (
             <p className='text-sm text-amber-500'>
               {status.approval === 'legacy'
@@ -235,81 +355,103 @@ export default function TvboxBridge({
               读取站点失败（{status.remoteError}）
             </p>
           )}
-          <div className='flex flex-wrap gap-4 text-sm'>
-            <label className='flex items-center gap-2'>
-              <input
-                type='checkbox'
-                checked={enabled}
-                onChange={(event) => setEnabled(event.target.checked)}
-              />
-              启用 Bridge 站点搜索与播放
-            </label>
-            <label className='flex items-center gap-2'>
-              <input
-                type='checkbox'
-                checked={autoRecovery}
-                onChange={(event) => setAutoRecovery(event.target.checked)}
-              />
-              允许参与自动换源（受 18 秒恢复预算约束）
-            </label>
-          </div>
-          <ul className='max-h-80 space-y-1 overflow-y-auto text-sm'>
-            {status.remote?.sources.map((source) => {
-              const stages = status.stages?.[savedKeys.get(source.id) || ''];
-              return (
-                <li
-                  key={source.id}
-                  className='flex flex-wrap items-center gap-2'
-                >
-                  <label className='flex items-center gap-2'>
-                    <input
-                      type='checkbox'
-                      disabled={Boolean(source.reason)}
-                      checked={approved.has(source.id) && !source.reason}
-                      onChange={(event) => {
-                        const next = new Set(approved);
-                        if (event.target.checked) next.add(source.id);
-                        else next.delete(source.id);
-                        setApproved(next);
-                      }}
-                    />
-                    <span>{source.name}</span>
-                  </label>
-                  {source.is_adult && (
-                    <span className='text-xs text-amber-500'>成人</span>
-                  )}
-                  {source.reason && (
-                    <span className='text-xs text-[var(--ink-secondary)]'>
-                      {source.reason}
-                    </span>
-                  )}
-                  {stages &&
-                    (['search', 'detail', 'play'] as const).map((name) =>
-                      stages[name] ? (
-                        <span
-                          key={name}
-                          className={`text-xs ${stages[name]?.ok ? 'text-emerald-500' : 'text-red-500'}`}
-                          title={stages[name]?.at}
-                        >
-                          {stageLabel[name]}
-                          {stages[name]?.ok
-                            ? '通过'
-                            : `失败 ${stages[name]?.code || ''}`}
-                        </span>
-                      ) : null,
+          <details open={!saved?.managed} className='space-y-2'>
+            <summary className='cursor-pointer text-sm'>
+              {saved?.managed
+                ? '高级：手动审阅 Bridge 站点'
+                : '审阅 Bridge 站点'}
+            </summary>
+            <div className='flex flex-wrap gap-4 text-sm'>
+              <label className='flex items-center gap-2'>
+                <input
+                  type='checkbox'
+                  checked={enabled}
+                  onChange={(event) => setEnabled(event.target.checked)}
+                />
+                启用 Bridge 站点搜索与播放
+              </label>
+              <label className='flex items-center gap-2'>
+                <input
+                  type='checkbox'
+                  checked={autoRecovery}
+                  onChange={(event) => setAutoRecovery(event.target.checked)}
+                />
+                允许参与自动换源（受 18 秒恢复预算约束）
+              </label>
+            </div>
+            <ul className='max-h-80 space-y-1 overflow-y-auto text-sm'>
+              {status.remote?.sources.map((source) => {
+                const stages = status.stages?.[savedKeys.get(source.id) || ''];
+                return (
+                  <li
+                    key={source.id}
+                    className='flex flex-wrap items-center gap-2'
+                  >
+                    <label className='flex items-center gap-2'>
+                      <input
+                        type='checkbox'
+                        disabled={Boolean(source.reason)}
+                        checked={approved.has(source.id) && !source.reason}
+                        onChange={(event) => {
+                          const next = new Set(approved);
+                          if (event.target.checked) next.add(source.id);
+                          else next.delete(source.id);
+                          setApproved(next);
+                        }}
+                      />
+                      <span>{source.name}</span>
+                    </label>
+                    {source.is_adult && (
+                      <span className='text-xs text-amber-500'>成人</span>
                     )}
-                </li>
-              );
-            })}
-          </ul>
-          <button
-            type='button'
-            className={buttonStyles.primary}
-            disabled={busy || status.localMode || !status.remote}
-            onClick={() => void save()}
-          >
-            保存批准
-          </button>
+                    {source.reason && (
+                      <span className='text-xs text-[var(--ink-secondary)]'>
+                        {source.reason}
+                      </span>
+                    )}
+                    {stages && <Evidence stages={stages} />}
+                  </li>
+                );
+              })}
+            </ul>
+            <button
+              type='button'
+              className={buttonStyles.primary}
+              disabled={busy || status.localMode || !status.remote}
+              onClick={() => void save()}
+            >
+              保存批准
+            </button>
+          </details>
+          <details className='text-xs text-[var(--ink-secondary)]'>
+            <summary className='cursor-pointer'>技术诊断</summary>
+            <ul className='mt-1 space-y-0.5 break-all'>
+              <li>配置 ID：{status.configId}</li>
+              <li>
+                批准状态：{status.approval}；修订 {saved?.revision ?? '-'} /
+                Bridge {status.remote?.revision ?? '-'}
+              </li>
+              <li>批准身份：{saved?.identity || '-'}</li>
+              <li>Bridge 身份：{status.remote?.identity || '-'}</li>
+              <li>插件 SHA-256：{status.remote?.plugin?.sha256 || '-'}</li>
+              {saved?.managed && (
+                <>
+                  <li>已确认插件：{saved.managed.pluginSha256}</li>
+                  <li>
+                    请求指纹：{saved.managed.fingerprint}（Bridge：
+                    {status.remote?.managed?.fingerprint || '-'}）
+                  </li>
+                  <li>
+                    运行时站点：
+                    {saved.managed.sites
+                      .map((site) => site.sourceId)
+                      .join('、')}
+                  </li>
+                </>
+              )}
+              {status.remoteError && <li>读取错误：{status.remoteError}</li>}
+            </ul>
+          </details>
         </>
       )}
       {emergency}

@@ -41,9 +41,14 @@ if grep -q 'sh tools/guard/trim-guard-libs.sh' bridge-source/Dockerfile; then
   echo "Unexpected Guard trimming command" >&2
   exit 1
 fi
+cp "$here/meow-launcher.sh" bridge-source/
 cat >> bridge-source/Dockerfile <<'END'
 
 COPY bridge-source/ /usr/share/doc/decotv-bridge-backend/
+# Restarts Meow inside this container when the adapter selects another
+# reviewed configuration version; upstream behaviour without BRIDGE_STATE_DIR.
+COPY bridge-source/meow-launcher.sh /usr/local/bin/meow-launcher
+ENTRYPOINT ["sh", "/usr/local/bin/meow-launcher"]
 USER 65532:65532
 END
 args=(--load --platform "linux/$arch" --label "org.opencontainers.image.revision=$revision")

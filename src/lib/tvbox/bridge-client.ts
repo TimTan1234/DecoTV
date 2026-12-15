@@ -13,7 +13,13 @@ import { createHttpLane, PublicHttpError } from '../public-http-queue';
  * a burst of searches cannot starve the request a viewer is waiting on.
  */
 
-export type BridgeStage = 'health' | 'sources' | 'search' | 'detail' | 'play';
+export type BridgeStage =
+  | 'health'
+  | 'sources'
+  | 'search'
+  | 'detail'
+  | 'play'
+  | 'config';
 
 export class BridgeError extends Error {
   constructor(
@@ -302,7 +308,25 @@ export type RegistrySource = {
   name: string;
   /** Why the Bridge refuses to execute this site; absent means eligible. */
   reason?: string;
+  reasonCode?: string;
+  /** Managed mode: the subscription key the site was generated from. */
+  upstreamKey?: string;
   adult: unknown;
+};
+
+/** What the adapter reports about subscription-managed configuration. */
+export type RegistryManaged = {
+  enabled: boolean;
+  active: boolean;
+  fingerprint?: string;
+  appliedAt?: string;
+  lastApply?: {
+    fingerprint?: string;
+    at: string;
+    ok: boolean;
+    code: string;
+    rolledBack?: boolean;
+  };
 };
 
 /**
@@ -320,7 +344,10 @@ export async function fetchBridgeRegistry(signal?: AbortSignal) {
       { signal, timeoutMs: 8000 },
     ),
   );
-  if (data?.pluginVerified === false) {
+  if (
+    data?.pluginVerified === false ||
+    (record(data?.managed)?.active && data?.pluginVerified !== true)
+  ) {
     throw new BridgeError('plugin-digest-mismatch', 'sources', false, 409);
   }
   const revision = Number(data?.revision);
@@ -341,7 +368,11 @@ export async function fetchBridgeRegistry(signal?: AbortSignal) {
   )) {
     const entry = record(item);
     const id = typeof entry?.sourceId === 'string' ? entry.sourceId.trim() : '';
-    if (!entry || !id || id.length > 256 || seen.has(id)) continue;
+    if (!entry || !id || id.length > 256 || seen.has(id)) {
+      if (record(data.managed)?.active)
+        throw new BridgeError('protocol', 'sources');
+      continue;
+    }
     seen.add(id);
     const name =
       typeof entry.name === 'string' && entry.name.trim()
@@ -358,6 +389,12 @@ export async function fetchBridgeRegistry(signal?: AbortSignal) {
     sources.push({
       id,
       name,
+      ...(typeof entry.reasonCode === 'string' && {
+        reasonCode: entry.reasonCode.slice(0, 64),
+      }),
+      ...(typeof entry.upstreamKey === 'string' && {
+        upstreamKey: entry.upstreamKey.slice(0, 160),
+      }),
       reason:
         typeof entry.unavailableReason === 'string' && entry.unavailableReason
           ? entry.unavailableReason.slice(0, 200)
@@ -372,7 +409,149 @@ export async function fetchBridgeRegistry(signal?: AbortSignal) {
     state.identity = { at: Date.now(), value, url: settings.url };
     state.identityBackoff = { failures: 0, nextRetryAt: 0 };
   }
-  return { ...value, configId: settings?.configId || '', sources };
+  const plugin = record(data.plugin);
+  const managed = record(data.managed);
+  const lastApply = record(managed?.lastApply);
+  return {
+    ...value,
+    configId: settings?.configId || '',
+    sources,
+    plugin:
+      typeof plugin?.sha256 === 'string' && /^[a-f\d]{64}$/.test(plugin.sha256)
+        ? { sha256: plugin.sha256 }
+        : undefined,
+    managed: managed
+      ? ({
+          enabled: managed.enabled === true,
+          active: managed.active === true,
+          fingerprint:
+            typeof managed.fingerprint === 'string'
+              ? managed.fingerprint
+              : undefined,
+          appliedAt:
+            typeof managed.appliedAt === 'string'
+              ? managed.appliedAt
+              : undefined,
+          lastApply: lastApply
+            ? {
+                at: String(lastApply.at || ''),
+                ok: lastApply.ok === true,
+                code: String(lastApply.code || '').slice(0, 64),
+                fingerprint:
+                  typeof lastApply.fingerprint === 'string'
+                    ? lastApply.fingerprint
+                    : undefined,
+                rolledBack:
+                  typeof lastApply.rolledBack === 'boolean'
+                    ? lastApply.rolledBack
+                    : undefined,
+              }
+            : undefined,
+        } satisfies RegistryManaged)
+      : undefined,
+  };
+}
+
+/**
+ * Configuration management calls. They bypass the search/play lanes and the
+ * circuit breaker: an apply restarts the plugin runtime and may take minutes,
+ * which must never hold a slot a viewer is waiting on.
+ */
+async function configCall(
+  path: '/config' | '/config/plan',
+  body: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+) {
+  const settings = bridgeSettings();
+  if (!settings) throw new BridgeError('not-configured', 'config');
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let response: Response;
+  try {
+    response = await fetch(`${settings.url}/v1${path}`, {
+      method: 'POST',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: abort,
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        ...(settings.token && { authorization: `Bearer ${settings.token}` }),
+      },
+      body: JSON.stringify({ ...body, configId: settings.configId }),
+    });
+  } catch {
+    if (signal?.aborted) throw signal.reason;
+    throw new BridgeError(deadline.aborted ? 'timeout' : 'network', 'config');
+  }
+  const data = record(await readJson(response, 'config'));
+  if (!response.ok)
+    throw Object.assign(
+      new BridgeError(
+        typeof data?.code === 'string'
+          ? data.code.slice(0, 64)
+          : `http-${response.status}`,
+        'config',
+        false,
+        response.status,
+      ),
+      { detail: data },
+    );
+  if (!data) throw new BridgeError('protocol', 'config');
+  return data;
+}
+
+export type BridgePlanSite = {
+  upstreamKey: string;
+  status: 'ok' | 'skip';
+  sourceId?: string;
+  code?: string;
+  reason?: string;
+};
+
+/** Ask the Bridge which subscription plugin sites it can run (no side effects). */
+export async function planBridgeConfig(
+  sites: Record<string, unknown>[],
+  signal?: AbortSignal,
+) {
+  const data = await configCall('/config/plan', { sites }, signal, 5000);
+  const plan: BridgePlanSite[] = [];
+  for (const item of Array.isArray(data.sites) ? data.sites : []) {
+    const entry = record(item);
+    if (!entry || typeof entry.upstreamKey !== 'string') continue;
+    plan.push({
+      upstreamKey: entry.upstreamKey,
+      status: entry.status === 'ok' ? 'ok' : 'skip',
+      sourceId: typeof entry.sourceId === 'string' ? entry.sourceId : undefined,
+      code: typeof entry.code === 'string' ? entry.code : undefined,
+      reason:
+        typeof entry.reason === 'string'
+          ? entry.reason.slice(0, 200)
+          : undefined,
+    });
+  }
+  const plugin = record(data.plugin);
+  return {
+    sites: plan,
+    revision: Number(data.revision),
+    pluginSha256:
+      typeof plugin?.sha256 === 'string' ? plugin.sha256 : undefined,
+  };
+}
+
+/** Apply a confirmed site list; resolves once the Bridge runs it or rolled back. */
+export async function applyBridgeConfig(body: {
+  baseRevision: number;
+  fingerprint: string;
+  sites: Record<string, unknown>[];
+}) {
+  const data = await configCall('/config', body, undefined, 12 * 60_000);
+  resetBridgeIdentity();
+  return {
+    revision: Number(data.revision),
+    identity: typeof data.identity === 'string' ? data.identity : undefined,
+  };
 }
 
 /**

@@ -40,6 +40,11 @@ interface Snapshot {
   draft: Draft;
   preview: TvboxPreview;
   eligible: Map<string, { key: string; api: string; name: string }>;
+  /** Server-only plugin site definitions the Bridge reported as runnable. */
+  plugins?: Map<string, Record<string, unknown>>;
+  connected?: boolean;
+  bridgeVersion?: string;
+  pluginSha256?: string;
   busy?: boolean;
   committed?: { fingerprint: string; result: object; local?: LocalEnvelope };
 }

@@ -1,5 +1,5 @@
 import JSON5 from 'json5';
-import { createHash } from 'node:crypto';
+import { createDecipheriv, createHash } from 'node:crypto';
 
 import type { TvboxIssue, TvboxSite } from './types';
 import { fetchPublicHttp, PublicHttpError } from '../public-http';
@@ -23,6 +23,64 @@ export interface ParsedSite extends TvboxSite {
   ext?: string | Record<string, unknown>;
   spider?: string;
   jar?: string;
+  /** Server-only: the plugin class (`csp_Name`) of a type 3 site. */
+  cspApi?: string;
+  /** Server-only: MD5 the subscription declares for its spider (`;md5;`). */
+  pluginMd5?: string;
+  /** Plugin runtime the site needs. */
+  runtime?: 'csp' | 'js' | 'py' | 'other';
+}
+
+/** MD5 declared in a TVBox spider address (`url;md5;<hex>`), if any. */
+export function declaredMd5(spec: unknown) {
+  if (typeof spec !== 'string') return undefined;
+  const at = spec.toLowerCase().indexOf(';md5;');
+  return at < 0
+    ? undefined
+    : spec
+        .slice(at + 5)
+        .match(/[\da-f]{32}/i)?.[0]
+        .toLowerCase();
+}
+
+/**
+ * TVBox subscriptions are often wrapped: an image with `xxxxxxxx**<base64>`
+ * appended, and/or the FongMi `$#key#$` AES-CBC hex form (`2423...`). This
+ * mirrors the common client decoder. It only decodes data; nothing runs.
+ */
+export function unwrapSubscription(bytes: Uint8Array): Uint8Array {
+  let text = Buffer.from(bytes).toString('latin1');
+  if (/^\s*[{[/]/.test(text)) return bytes;
+  const marker = /[A-Za-z0-9]{8}\*\*/.exec(text);
+  if (marker) {
+    const payload = text.slice(marker.index + 10).replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(payload)) return bytes;
+    bytes = Buffer.from(payload, 'base64');
+    text = Buffer.from(bytes).toString('latin1');
+  }
+  const hex = text.trim();
+  if (hex.startsWith('2423') && /^[\da-f]+$/i.test(hex)) {
+    const keyEnd = hex.indexOf('2324');
+    if (keyEnd < 0 || hex.length - 26 <= keyEnd + 4) return bytes;
+    const key = Buffer.from(hex.slice(0, keyEnd + 4), 'hex')
+      .toString('latin1')
+      .replace('$#', '')
+      .replace('#$', '');
+    const iv = Buffer.from(hex.slice(-26), 'hex').toString('latin1');
+    if (key.length > 16 || iv.length > 16) return bytes;
+    const pad = (value: string) =>
+      Buffer.from(value + '0000000000000000'.slice(value.length), 'latin1');
+    try {
+      const decipher = createDecipheriv('aes-128-cbc', pad(key), pad(iv));
+      return Buffer.concat([
+        decipher.update(Buffer.from(hex.slice(keyEnd + 4, -26), 'hex')),
+        decipher.final(),
+      ]);
+    } catch {
+      return bytes;
+    }
+  }
+  return bytes;
 }
 
 export const sha256 = (value: string | Uint8Array) =>
@@ -103,6 +161,7 @@ function classify(
   const spider = opaquePath(entry?.spider ?? global.spider, base);
   const searchable = declared(entry?.searchable);
   const ownHeaders = entry?.headers ?? entry?.header;
+  const cspApi = /^csp_\w{1,64}$/.test(rawApi) ? rawApi : undefined;
   const dependencies = [
     ...(jar ? ['站点 JAR'] : []),
     ...(spider ? [entry?.spider ? '站点 Spider' : '全局 Spider'] : []),
@@ -119,6 +178,15 @@ function classify(
     ext,
     jar,
     spider,
+    cspApi,
+    runtime: cspApi
+      ? 'csp'
+      : /\.m?js(?:[?#]|$)/i.test(rawApi)
+        ? 'js'
+        : /\.py(?:[?#]|$)/i.test(rawApi)
+          ? 'py'
+          : 'other',
+    pluginMd5: declaredMd5(entry?.spider ?? global.spider),
     searchable,
     quickSearch: declared(entry?.quickSearch),
     dependencies,
@@ -139,6 +207,11 @@ function classify(
     })
   )
     return set('filtered', '成人内容策略');
+  if (
+    cspApi &&
+    (declared(entry.disabled) === true || declared(entry.enabled) === false)
+  )
+    return set('filtered', '站点已禁用');
   if (searchable === false) return set('filtered', '站点声明禁搜');
   if (
     /直播|推送|设置token|壁纸|应用商店|\bcsp_(?:pushagent|alllive|market)\b/i.test(
@@ -149,7 +222,7 @@ function classify(
   )
     return set('filtered', '直播、推送或辅助功能');
   if (type === 3 || scripted || jar || entry.spider)
-    return set('bridge', '需要插件运行环境');
+    return set('bridge', '插件站点，需要 Bridge 运行');
   if (type === 0) return set('adapter', 'XML 采集协议待适配');
   if (type === 4) return set('adapter', '扩展 HTTP 协议待适配');
   if (type === 2) return set('unknown', '客户端私有协议待确认');
@@ -237,7 +310,10 @@ export async function inspectSubscription(
             });
             if (!response.ok)
               return { issue: { code: 'http', status: response.status } };
-            const bytes = new Uint8Array(await response.arrayBuffer());
+            const wire = new Uint8Array(await response.arrayBuffer());
+            if (wire.length > TVBOX_LIMITS.bytes)
+              return { issue: { code: 'limit' } };
+            const bytes = unwrapSubscription(wire);
             if (bytes.length > TVBOX_LIMITS.bytes)
               return { issue: { code: 'limit' } };
             const text = new TextDecoder('utf-8', { fatal: true }).decode(

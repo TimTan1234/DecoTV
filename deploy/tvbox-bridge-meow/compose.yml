@@ -7,8 +7,14 @@
 #   export TVBOX_BRIDGE_TOKEN=$(openssl rand -hex 32)
 #   export TVBOX_BRIDGE_CONFIG_ID=fty-reviewed-2026-12
 #   export BRIDGE_PLUGIN_SHA256=$(sha256sum /srv/meow-approved/spider.jar | cut -d' ' -f1)
+#   # Optional, only for an existing operator-pinned single-site config:
+#   export BRIDGE_CONFIG_SHA256=<approved-single-site-config-sha256>
 #   export BRIDGE_REVISION=1
-#   export BRIDGE_APPROVED_SOURCES=BttwooGuard,NmyswvGuard
+#   export BRIDGE_APPROVED_SOURCES=BttwooGuard   # legacy mode only
+#
+# Subscription-managed sites (P0) need no further variables: the adapter
+# keeps generated configuration versions in the `tvbox-bridge-state` volume
+# and the backend's launcher restarts Meow when a new version is selected.
 #   # Merge MEOW_IMAGE and ADAPTER_IMAGE from bridge-images.env into .env
 #   export MEOW_APPROVED_DIR=/srv/meow-approved  # reviewed config + JAR, mounted :ro
 #   export MEOW_RUNTIME_DATA=/srv/meow-runtime   # writable runtime cache only (uid 65532)
@@ -44,12 +50,18 @@ services:
       - BRIDGE_PLUGIN_SHA256=${BRIDGE_PLUGIN_SHA256:?set BRIDGE_PLUGIN_SHA256}
       - BRIDGE_PLUGIN_PATH=/approved/spider.jar
       - BRIDGE_CONFIG_PATH=/approved/config.json
+      - BRIDGE_CONFIG_SHA256=${BRIDGE_CONFIG_SHA256:-}
       - BRIDGE_REVISION=${BRIDGE_REVISION:?set BRIDGE_REVISION}
       - BRIDGE_APPROVED_SOURCES=${BRIDGE_APPROVED_SOURCES:-}
+      - BRIDGE_STATE_DIR=/state
+      - BRIDGE_ACK_DIR=/ack
     volumes:
       # Read-only reviewed plugin JAR and config: hashed by the adapter at
       # startup and on registry refresh so identity binds to actual artifacts.
       - ${MEOW_APPROVED_DIR:?set MEOW_APPROVED_DIR}:/approved:ro
+      # Generated configuration versions; the only writer is the adapter.
+      - tvbox-bridge-state:/state
+      - tvbox-bridge-ack:/ack:ro
     tmpfs:
       - /tmp:size=16m,mode=1777,noexec
     networks:
@@ -60,6 +72,9 @@ services:
   tvbox-meow:
     profiles: ['tvbox-bridge-meow']
     image: ${MEOW_IMAGE:?set MEOW_IMAGE pinned by digest}
+    # The adapter mounts the state volume first so it is created with the
+    # adapter image's ownership (65532); Meow only reads it.
+    depends_on: ['tvbox-bridge-adapter']
     user: '65532:65532'
     read_only: true
     cap_drop: ['ALL']
@@ -71,10 +86,19 @@ services:
       # Guard decrypts into user.home; without these it fails under a
       # non-root, read-only container (user.home=?).
       - HOME=/data
+      - BRIDGE_PLUGIN_SHA256=${BRIDGE_PLUGIN_SHA256:?set BRIDGE_PLUGIN_SHA256}
+      - BRIDGE_CONFIG_SHA256=${BRIDGE_CONFIG_SHA256:-}
       - _JAVA_OPTIONS=-Duser.home=/data -Djava.io.tmpdir=/work/tmp
+      # The launcher installs the version the adapter selected and restarts
+      # Meow inside this container (no Docker socket anywhere).
+      - BRIDGE_STATE_DIR=/state
+      - BRIDGE_ACK_DIR=/ack
     volumes:
       # Read-only reviewed plugin JAR and config (separate from writable cache).
       - ${MEOW_APPROVED_DIR:?set MEOW_APPROVED_DIR}:/approved:ro
+      # Read-only here: the plugin runtime cannot alter what it is told to run.
+      - tvbox-bridge-state:/state:ro
+      - tvbox-bridge-ack:/ack
       # Writable runtime cache directory only (owned by 65532:65532).
       # PRODUCTION BLOCKER: upstream Meow 20bd82b reads /data and does not emit
       # runtime-loaded spiderJarSha256 in /api/health; verify Meow only loads
@@ -93,3 +117,7 @@ networks:
   tvbox-bridge-internal:
     internal: true
   tvbox-bridge-egress: {}
+
+volumes:
+  tvbox-bridge-state: {}
+  tvbox-bridge-ack: {}

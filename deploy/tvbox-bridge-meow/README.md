@@ -31,6 +31,9 @@ libraries. Remove the old /app/guard-libs bind mount when migrating.
 | File                          | Purpose                                                                |
 | ----------------------------- | ---------------------------------------------------------------------- |
 | `server.mjs`                  | Adapter (Node, no dependencies).                                       |
+| `meow-launcher.sh`            | Backend entrypoint: restarts Meow when a new config version is chosen. |
+| `managed.test.mjs`            | Managed-mode test: real launcher + adapter, Meow stand-in, no Docker.  |
+| `site-contract.test.mjs`      | Legacy single-site contract test.                                      |
 | `Dockerfile`                  | Adapter image, non-root `65532:65532`. `ARG NODE_IMAGE` pins the base. |
 | `compose.yml`                 | Meow PoC overlay: DecoTV + adapter + Meow, isolation and limits.       |
 | `../tvbox-bridge.compose.yml` | Generic overlay for any Bridge that implements `/v1`.                  |
@@ -43,20 +46,94 @@ committed. They live only on the host paths given below.
 
 The adapter refuses to start (exit 1) when a required value is missing.
 
-| Variable                  | Required                        | Meaning                                                                                                                                                |
-| ------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `BRIDGE_TOKEN`            | yes, 16+ chars                  | Bearer token. Same value as DecoTV `TVBOX_BRIDGE_TOKEN`. Compared in constant time.                                                                    |
-| `BRIDGE_CONFIG_ID`        | yes                             | Configuration id. Same value as DecoTV `TVBOX_BRIDGE_CONFIG_ID`.                                                                                       |
-| `BRIDGE_PLUGIN_SHA256`    | yes, 64 hex                     | Expected SHA-256 of the reviewed spider JAR. Verified against `BRIDGE_PLUGIN_PATH`.                                                                    |
-| `BRIDGE_PLUGIN_PATH`      | yes                             | Read-only path to the reviewed spider JAR (e.g. `/approved/spider.jar`). Hashed at startup and on registry reload; mismatch refuses startup/execution. |
-| `BRIDGE_CONFIG_PATH`      | optional                        | Read-only path to the reviewed config file (e.g. `/approved/config.json`). When set, its actual SHA-256 is included in `identity`.                     |
-| `BRIDGE_REVISION`         | integer, default `1`            | Revision of the reviewed configuration. Raise it after every review.                                                                                   |
-| `BRIDGE_APPROVED_SOURCES` | optional                        | Comma-separated site keys allowed to execute. **Empty means nothing executes.**                                                                        |
-| `MEOW_URL`                | default `http://127.0.0.1:9979` | Meow backend.                                                                                                                                          |
-| `PORT`                    | default `8080`                  | Listen port.                                                                                                                                           |
+| Variable                  | Required                         | Meaning                                                                                                                                                |
+| ------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `BRIDGE_TOKEN`            | yes, 16+ chars                   | Bearer token. Same value as DecoTV `TVBOX_BRIDGE_TOKEN`. Compared in constant time.                                                                    |
+| `BRIDGE_CONFIG_ID`        | yes                              | Configuration id. Same value as DecoTV `TVBOX_BRIDGE_CONFIG_ID`.                                                                                       |
+| `BRIDGE_PLUGIN_SHA256`    | yes, 64 hex                      | Expected SHA-256 of the reviewed spider JAR. Verified against `BRIDGE_PLUGIN_PATH`.                                                                    |
+| `BRIDGE_PLUGIN_PATH`      | yes                              | Read-only path to the reviewed spider JAR (e.g. `/approved/spider.jar`). Hashed at startup and on registry reload; mismatch refuses startup/execution. |
+| `BRIDGE_CONFIG_PATH`      | optional                         | Read-only path to the reviewed config file (e.g. `/approved/config.json`). When set, its actual SHA-256 is included in `identity`.                     |
+| `BRIDGE_CONFIG_SHA256`    | required for missing type        | Pin the reviewed single-site JSON bytes to an independently approved SHA-256.                                                                          |
+| `BRIDGE_REVISION`         | integer, default `1`             | Revision of the reviewed configuration. Raise it after every review.                                                                                   |
+| `BRIDGE_APPROVED_SOURCES` | optional                         | Legacy mode only: comma-separated site keys allowed to execute. **Empty means nothing executes.** Ignored once a managed version is active.            |
+| `BRIDGE_STATE_DIR`        | optional (compose sets `/state`) | Writable directory for subscription-managed configuration versions. Enables `POST /v1/config` and `/v1/config/plan`.                                   |
+| `BRIDGE_ACK_DIR`          | required with state              | Separate launcher receipt directory, /ack in Compose.                                                                                                  |
+| `BRIDGE_APPLY_TIMEOUT_MS` | default `240000`                 | How long an apply waits for the restarted Meow to register the new version before rolling back.                                                        |
+| `MEOW_URL`                | default `http://127.0.0.1:9979`  | Meow backend.                                                                                                                                          |
+| `PORT`                    | default `8080`                   | Listen port.                                                                                                                                           |
 
 Logs contain only counts (for example the number of approved sites), never
 tokens, URLs, site configuration or media addresses.
+
+## Meow single-site registration
+
+Meow 20bd82b omits type and searchable from /api/sites. Set `BRIDGE_CONFIG_SHA256`
+to the approved digest and mount the same JSON read-only in both services.
+The adapter checks the file on startup and each registry request. A pinned
+config must reference BRIDGE*PLUGIN_PATH and contain exactly one type 3 `csp*\*`
+site without a jar override. Only one matching runtime API and exact class
+key may appear alongside the built-in Douban entry. Both names and keys
+undergo classification. Either side can disable search. Only unmanaged legacy registries supplying their own types may omit the pin when using a config file. Missing types then stay blocked.
+
+## Subscription-managed sites (P0)
+
+The owner pastes a TVBox subscription in DecoTV and confirms the plugin
+sites once. Nobody edits `config.json`, digests, site keys or Compose.
+
+```
+DecoTV preview ──POST /v1/config/plan──> adapter: verdict per site (no side effects)
+DecoTV confirm ──POST /v1/config───────> adapter: write /state/versions/<sha256>.json
+                                                  write /state/launch = <sha256>
+                         meow-launcher (inside the Meow container) sees the change,
+                         verifies the digest, installs it as /data/config.sites.json
+                         and restarts the Meow process
+                adapter waits for the new process, checks the registry one to one,
+                then records /state/active.json (or restores the previous version)
+DecoTV binds the approval to the new identity only if the Bridge reports the
+exact request fingerprint on the same reviewed plugin
+```
+
+Rules the adapter enforces for every site of a request:
+
+- type 3, a plain `csp_Class` API, no site-specific `jar`, a JSON object or
+  text `ext` of at most 16 KiB, and the name/class rules below;
+- the subscription's declared spider MD5 (`;md5;`) equals the MD5 of the
+  reviewed local plugin (`BRIDGE_PLUGIN_PATH`). No remote JAR is ever fetched;
+- one instance per class. Meow names repeated classes `Class#2..n` by
+  position; that is never trusted, so a class that appears with different
+  `ext` values is skipped as a whole (`class-conflict`). Exact duplicates keep
+  the first entry.
+
+The generated config always points `spider` at the reviewed local plugin. The
+runtime key of a site is its class name (for example upstream key `比特`, API
+`csp_BttwooGuard`, runtime key `BttwooGuard`). After the restart the registry
+must contain exactly the manifest classes plus Meow's built-in Douban:
+
+- an unexpected or duplicated runtime site rejects the version (rollback);
+- conflicting API, ext or type rejects the entire version. Pending or
+  unexplained missing rows wait until ready or roll back on timeout.
+  Meow 20bd82b can identify missing classes in /api/sites/pending by original
+  key and API. This negative evidence never grants approval. New explicitly
+  unsupported or disabled sites may be omitted if a searchable site survives.
+  Previously usable sites still selected must all recover. Explicitly omitted
+  sites are outside the update. Rollback checks the previous list too.
+- type is supplied only from the manifest for these one-to-one matches.
+
+A failed apply (Meow does not come up, no site registers, unexpected sites)
+restores the previous selection: the previous managed version, or the
+operator's own configuration (the launcher keeps it as
+`/data/config.sites.legacy.json`). `active.json` is written only after
+success, and on start the adapter re-selects the recorded version, so a crash
+or NAS reboot in the middle of an apply comes back to the last good version.
+The identity of a managed version covers the config digest, revision, plugin,
+Meow version and the approved (registered) sites.
+
+The state volume is writable only by the adapter. Meow mounts it read-only and
+cannot change what it is told to run. No container gets a Docker socket.
+
+Without `/state/active.json` the adapter behaves exactly as before (legacy
+single-site mode below), so an existing deployment keeps working after the
+upgrade until the owner confirms a subscription.
 
 ## Identity and approval
 
@@ -131,6 +208,92 @@ cap, and cross-origin `Referer` stripping). Compose cannot enforce an egress
 allow-list: put that network behind a firewall or proxy policy before running
 this anywhere but a host whose network you control.
 
+## Upgrade from the single-site deployment (P0)
+
+Use the isolated lab first. Build Core, adapter and backend from the same
+reviewed revision. Stop viewing before switching. Keep the NAS project name,
+profiles, original data volumes, network restrictions and image digests.
+
+1. Back up Kvrocks, the actual Compose files, image references, .env,
+   approved files, writable data, state and acknowledgement volumes. Record the
+   current config ID, revision, identity, BttwooGuard approval and revocations.
+   Compare both files against the previously approved hashes. Stop on a mismatch.
+   Run the following locally on the deployment host with the existing variables
+   loaded and both approved hashes in lowercase. Keep command output private.
+
+   ```sh
+   (cd "$MEOW_APPROVED_DIR" &&
+     printf '%s  spider.jar\n%s  config.json\n' "$BRIDGE_PLUGIN_SHA256" "$BRIDGE_CONFIG_SHA256" |
+     sha256sum -c -)
+   ```
+
+2. Replace the old Bridge overlay. Remove **every** individual mount to
+   `/data/config.sites.json` from all files, including overrides. Appending a
+   directory mount leaves the old file bind in place. Keep the old plugin,
+   config, config ID, revision and approved sources. Apply both named volumes,
+   environment variables, UID 65532, tmpfs and dependencies from this template.
+   Keep the existing writable data directory and its backup. Verify the merged
+   configuration and the running containers. Adapt filenames to the actual
+   stack and use the same project options for every invocation.
+
+   ```sh
+   lab_compose() {
+     docker compose -f docker-compose.yml -f compose.bridge.yml --profile tvbox-bridge-meow "$@"
+   }
+   lab_compose config --quiet
+   lab_compose config --format json | python3 -c '
+   import json,sys
+   services=json.load(sys.stdin)["services"]
+   for name in ("tvbox-meow","tvbox-bridge-adapter"):
+       for v in services[name]["volumes"]:
+           print(name,v["source"],v["target"],"ro" if v.get("read_only") else "rw")'
+   # Check the table below before continuing.
+   lab_compose up -d
+   for name in tvbox-meow tvbox-bridge-adapter; do
+     docker inspect --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$(lab_compose ps -q "$name")"
+   done
+   lab_compose exec -T tvbox-meow sh -c 'id; test -w /data && test -w /ack && cat /ack/installed && sha256sum /data/config.sites.json'
+   lab_compose exec -T tvbox-bridge-adapter sh -c 'id; test -w /state'
+   ```
+
+   | Target                  | Adapter | Meow   |
+   | ----------------------- | ------- | ------ |
+   | /approved               | ro      | ro     |
+   | /state                  | rw      | ro     |
+   | /ack                    | ro      | rw     |
+   | /data                   | absent  | rw     |
+   | /data/config.sites.json | absent  | absent |
+
+   Docker inspect reports true for writable mounts. Both services must share
+   the same state volume and the same separate acknowledgement volume. Keep
+   /ack isolated from /state. The launcher confirms installation there after
+   stopping the previous child. It cannot certify the JAR loaded inside Java.
+
+3. On legacy upgrade, the launcher verifies the plugin and pinned JSON,
+   backs up the approved bytes as /data/config.sites.legacy.json and installs
+   them into /data even if the old bind hid an empty directory. Verify both
+   file hashes, legacy acknowledgement, readiness, one eligible BttwooGuard,
+   unchanged identity and current Core approval before importing anything.
+   On a fresh install, use empty volumes, the approved plugin alone and no
+   config hash. The launcher writes an empty site list. On a managed restart,
+   retain /state and the pinned files. The adapter selects active.json and
+   the launcher verifies the matching version. Never seed an example over an
+   existing installation.
+4. Preview with 启用订阅 checked and confirm. Verify /ack/installed and the
+   installed SHA-256 match the selected digest. Check registration, approval,
+   playback, restart and rollback before considering rollout. On installation
+   errors check launcher logs, legacy binds, hashes and UID permissions.
+   Disable Bridge if identity or approval cannot be confirmed. CMS stays available.
+
+Rollback in the stopped lab by restoring the original Compose, three image
+references, environment, verified approved directory and original read-only
+file bind. This directly exposes the reviewed JSON. Do not copy into a mounted
+file. If the old deployment used only a directory, restore its backed-up runtime
+file **before** starting the old stack. Keep state volumes for investigation.
+Check the previous identity and still-authorized approval or manually review
+the single site again. Honor later revocations and user data changes. Avoid a
+blind database restore or deleting volumes.
+
 ## Operations (experimental, unverified compose overlay)
 
 This repository does not include a root `docker-compose.yml`. Combine this
@@ -141,8 +304,9 @@ service name differs):
 export TVBOX_BRIDGE_TOKEN=$(openssl rand -hex 32)
 export TVBOX_BRIDGE_CONFIG_ID=fty-reviewed-2026-12
 export BRIDGE_PLUGIN_SHA256=$(sha256sum /srv/meow-approved/spider.jar | cut -d' ' -f1)
+export BRIDGE_CONFIG_SHA256="${APPROVED_CONFIG_SHA256:?supply reviewed single-site digest}"
 export BRIDGE_REVISION=1
-export BRIDGE_APPROVED_SOURCES=BttwooGuard,NmyswvGuard
+export BRIDGE_APPROVED_SOURCES=BttwooGuard
 # Set MEOW_IMAGE and ADAPTER_IMAGE from the generated bridge-images.env.
 set -a
 . ./bridge-images.env

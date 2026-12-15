@@ -10,14 +10,18 @@ import {
   bridgeHealth,
   bridgeSettings,
   fetchBridgeRegistry,
-  resetBridgeIdentity,
 } from '@/lib/tvbox/bridge-client';
-import { forgetBridgeMedia } from '@/lib/tvbox/playback-cache';
+import {
+  bridgeApprovalChanged,
+  managedApplyRunning,
+  managedErrorText,
+  revokeManaged,
+  startManagedApply,
+} from '@/lib/tvbox/bridge-managed';
 import { TvboxRequestError } from '@/lib/tvbox/snapshots';
 import {
   bridgeSiteKey,
   bridgeStageSnapshot,
-  forgetBridgeSites,
 } from '@/lib/tvbox/source-adapters';
 
 export const runtime = 'nodejs';
@@ -33,8 +37,11 @@ async function remoteSources(signal: AbortSignal) {
     configId: registry.configId,
     revision: registry.revision,
     identity: registry.identity,
+    plugin: registry.plugin,
+    managed: registry.managed,
     sources: registry.sources.map(({ adult, ...source }) => ({
       ...source,
+      upstreamKey: undefined,
       is_adult: isAdultSite({
         key: source.id,
         name: source.name,
@@ -51,7 +58,7 @@ function approvalState(
   remote?: { configId: string; revision: number; identity: string },
 ) {
   if (!saved) return 'none';
-  if (!saved.identity) return 'legacy';
+  if (!saved.identity) return saved.managed ? 'pending' : 'legacy';
   if (!remote) return 'unverified';
   return saved.configId === remote.configId &&
     saved.revision === remote.revision &&
@@ -101,12 +108,26 @@ export async function GET(request: NextRequest) {
       if (request.signal.aborted) throw error;
       remoteError = error instanceof BridgeError ? error.code : 'invalid';
     }
+    const current = saved;
+    if (saved?.pending && !auth.isLocalMode) startManagedApply();
     return json({
       ...base,
-      approval: approvalState(saved, remote),
+      saved: current,
+      adminVersion: current?.updatedAt ?? '',
+      approval: approvalState(current, remote),
       health,
       remote,
       remoteError,
+      applying: managedApplyRunning() || remoteError === 'applying',
+      managedError: managedErrorText(
+        current,
+        health.ready ? remote : undefined,
+      ),
+      pluginChanged: Boolean(
+        current?.managed &&
+        remote?.plugin &&
+        remote.plugin.sha256 !== current.managed.pluginSha256,
+      ),
       stages: bridgeStageSnapshot(),
     });
   } catch (error) {
@@ -151,6 +172,11 @@ export async function POST(request: NextRequest) {
       );
       next = {
         ...saved,
+        pending:
+          body.enabled === false || body.clear === true || revoke.size
+            ? undefined
+            : saved.pending,
+        lastFailure: undefined,
         enabled: saved.enabled && body.enabled !== false,
         autoRecovery:
           saved.autoRecovery === true && body.autoRecovery !== false,
@@ -158,6 +184,7 @@ export async function POST(request: NextRequest) {
           body.clear === true
             ? []
             : saved.sources.filter((source) => !revoke.has(source.id)),
+        managed: revokeManaged(saved, revoke, body.clear === true),
         updatedAt: new Date().toISOString(),
       };
     } else {
@@ -189,6 +216,21 @@ export async function POST(request: NextRequest) {
         remote.identity !== body.expectedIdentity
       )
         throw conflict('Bridge 插件或配置已在审阅后变更，请刷新并重新审阅');
+      if (saved?.pending) throw conflict('请等待接入结果，或先停用 Bridge');
+      if (remote.managed?.active && approved.size) {
+        if (
+          !saved?.managed ||
+          saved.managed.fingerprint !== remote.managed.fingerprint ||
+          !config.SourcePoolConfig?.subscriptions?.some(
+            (s) =>
+              s.subscriptionId === saved.managed?.subscriptionId && s.enabled,
+          ) ||
+          [...approved].some(
+            (id) => !saved.managed?.sites.some((site) => site.sourceId === id),
+          )
+        )
+          throw conflict('请从已启用的订阅重新预览并确认插件站点');
+      }
       const eligible = new Map(
         remote.sources
           .filter((source) => !source.reason)
@@ -200,6 +242,23 @@ export async function POST(request: NextRequest) {
           `以下站点当前不可批准：${refused.slice(0, 5).join('、')}`,
         );
       next = {
+        // Manual approval of the registry under review; a managed list that
+        // produced this registry stays attached so later binds keep working.
+        ...(saved?.revokedBySubscription && {
+          revokedBySubscription: saved.revokedBySubscription,
+        }),
+        ...(saved?.managed &&
+          remote.managed?.fingerprint === saved.managed.fingerprint && {
+            managed: revokeManaged(
+              saved,
+              new Set(
+                saved.managed.sites
+                  .filter((site) => !approved.has(site.sourceId))
+                  .map((site) => site.sourceId),
+              ),
+              false,
+            ),
+          }),
         enabled: body.enabled === true,
         autoRecovery: body.autoRecovery === true,
         configId: settings.configId,
@@ -220,21 +279,7 @@ export async function POST(request: NextRequest) {
     config.TvboxBridgeConfig = next;
     await persistAdminConfigMutation(config);
     // Old candidates, media addresses and stage records stop with the approval.
-    const keep = new Set(
-      next.enabled ? next.sources.map((source) => source.key) : [],
-    );
-    forgetBridgeMedia(
-      keep,
-      next.enabled
-        ? {
-            revision: next.revision,
-            identity: next.identity,
-            autoRecovery: next.autoRecovery === true,
-          }
-        : undefined,
-    );
-    forgetBridgeSites(keep);
-    resetBridgeIdentity();
+    bridgeApprovalChanged(next);
     return json({ ok: true, saved: next, adminVersion: next.updatedAt });
   } catch (error) {
     return failure(error);

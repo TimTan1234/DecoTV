@@ -401,7 +401,13 @@ export function useSourceProbing({
   showToast,
   onSwitchSource,
 }: UseSourceProbingOptions) {
-  const activity = usePlaybackActivity(playerRef, currentSource, videoUrl);
+  const activity = usePlaybackActivity(
+    playerRef,
+    currentSource,
+    videoUrl,
+    detail?.episodes?.[currentEpisodeIndex],
+    currentEpisodeIndex,
+  );
   const [playbackQuality, setPlaybackQuality] = useState<
     Partial<VideoSourceTestResult>
   >({});

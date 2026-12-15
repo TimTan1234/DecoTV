@@ -7,9 +7,16 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { readFileSync, statSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import http from 'node:http';
 import { isIP } from 'node:net';
+import { join } from 'node:path';
 
 const env = process.env;
 const fatal = (message) => {
@@ -22,6 +29,10 @@ const CONFIG_ID = (env.BRIDGE_CONFIG_ID || '').trim();
 const PLUGIN_SHA256 = (env.BRIDGE_PLUGIN_SHA256 || '').trim().toLowerCase();
 const PLUGIN_PATH = (env.BRIDGE_PLUGIN_PATH || '').trim();
 const CONFIG_PATH = (env.BRIDGE_CONFIG_PATH || '').trim();
+const CONFIG_SHA256 = (env.BRIDGE_CONFIG_SHA256 || '').trim().toLowerCase();
+const STATE_DIR_SET = Boolean((env.BRIDGE_STATE_DIR || '').trim());
+if (CONFIG_SHA256 && (!CONFIG_PATH || !/^[a-f0-9]{64}$/.test(CONFIG_SHA256)))
+  fatal('BRIDGE_CONFIG_SHA256 requires a valid digest and BRIDGE_CONFIG_PATH');
 const REVISION = Number(env.BRIDGE_REVISION || 1);
 if (TOKEN.length < 16) fatal('BRIDGE_TOKEN must be set (16+ characters)');
 if (!/^[\w.-]{1,64}$/.test(CONFIG_ID)) fatal('BRIDGE_CONFIG_ID must be set');
@@ -32,12 +43,15 @@ if (!PLUGIN_PATH)
 if (!Number.isSafeInteger(REVISION) || REVISION < 0)
   fatal('BRIDGE_REVISION must be a non-negative integer');
 
-function hashFileSha256(filePath, maxBytes = 64 * 1024 * 1024) {
+function readArtifact(filePath, maxBytes = 64 * 1024 * 1024) {
   const st = statSync(filePath);
   if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
     throw new Error('invalid-artifact-file');
   }
-  const buf = readFileSync(filePath);
+  return readFileSync(filePath);
+}
+
+function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
@@ -49,8 +63,13 @@ function constantTimeHexEqual(a, b) {
 
 function verifyApprovedArtifacts() {
   let actualPluginSha256;
+  let pluginMd5;
   try {
-    actualPluginSha256 = hashFileSha256(PLUGIN_PATH);
+    const plugin = readArtifact(PLUGIN_PATH);
+    actualPluginSha256 = sha256(plugin);
+    // Subscriptions declare their spider as `url;md5;<hex>`; this lets DecoTV
+    // match a subscription to the reviewed local plugin without downloading.
+    pluginMd5 = createHash('md5').update(plugin).digest('hex');
   } catch {
     return { ok: false, reason: 'plugin-file-unreadable' };
   }
@@ -58,14 +77,47 @@ function verifyApprovedArtifacts() {
     return { ok: false, reason: 'plugin-digest-mismatch' };
   }
   let configSha256 = '';
+  let reviewedSite;
   if (CONFIG_PATH) {
     try {
-      configSha256 = hashFileSha256(CONFIG_PATH, 4 * 1024 * 1024);
-    } catch {
-      return { ok: false, reason: 'config-file-unreadable' };
+      const bytes = readArtifact(CONFIG_PATH, 4 * 1024 * 1024);
+      configSha256 = sha256(bytes);
+      if (CONFIG_SHA256) {
+        if (!constantTimeHexEqual(configSha256, CONFIG_SHA256))
+          return { ok: false, reason: 'config-digest-mismatch' };
+        const config = JSON.parse(bytes.toString('utf8'));
+        const site = config?.sites?.[0];
+        if (
+          !Array.isArray(config?.sites) ||
+          config.sites.length !== 1 ||
+          config.spider !== PLUGIN_PATH ||
+          !site ||
+          Object.hasOwn(site, 'jar') ||
+          typeof site.key !== 'string' ||
+          !site.key.trim() ||
+          typeof site.name !== 'string' ||
+          !site.name.trim() ||
+          typeof site.api !== 'string' ||
+          !/^csp_\w+$/.test(site.api) ||
+          ![3, '3'].includes(site.type) ||
+          ![undefined, 0, 1, '0', '1'].includes(site.searchable)
+        )
+          return { ok: false, reason: 'invalid-single-site-config' };
+        reviewedSite = site;
+      }
+    } catch (error) {
+      // A fresh managed installation has no operator-pinned config file.
+      if (!(error?.code === 'ENOENT' && !CONFIG_SHA256 && STATE_DIR_SET))
+        return { ok: false, reason: 'config-file-unreadable' };
     }
   }
-  return { ok: true, pluginSha256: actualPluginSha256, configSha256 };
+  return {
+    ok: true,
+    pluginSha256: actualPluginSha256,
+    pluginMd5,
+    configSha256,
+    reviewedSite,
+  };
 }
 
 const startupArtifacts = verifyApprovedArtifacts();
@@ -218,6 +270,9 @@ function createLimiter(active, waiting) {
 }
 const limit = createLimiter(LIMITS.active, LIMITS.waiting);
 
+const REVIEWED = Symbol('reviewed site');
+const PROBLEM = Symbol('managed registration problem');
+
 // ------------------------------------------------------------ eligibility
 
 /**
@@ -226,6 +281,19 @@ const limit = createLimiter(LIMITS.active, LIMITS.waiting);
  * patterns only add a reason for sites the definition cannot classify.
  */
 export function classifySite(site, approved = APPROVED) {
+  if (site[PROBLEM]) return site[PROBLEM];
+  if (site[REVIEWED]) {
+    const verdict = classifyDefinition(site[REVIEWED]);
+    if (verdict) return verdict;
+  }
+  const verdict = classifyDefinition(site);
+  if (verdict) return verdict;
+  if (!approved.has(site.key))
+    return { code: 'not-approved', reason: '未列入批准清单' };
+  return undefined;
+}
+
+function classifyDefinition(site) {
   const api = String(site.api || '');
   const key = String(site.key || '');
   const name = String(site.name || '');
@@ -251,13 +319,11 @@ export function classifySite(site, approved = APPROVED) {
     return { code: 'netdisk', reason: '网盘或磁力类站点暂不支持' };
   if (/音乐|小说|急救|教学|课堂|教育|启蒙|短视|MV|片单|修复/.test(name))
     return { code: 'not-vod', reason: '非影视点播辅助站点' };
-  if (!(Number(site.type) === 3 && /^csp_\w+$/.test(api)))
+  if (!([3, '3'].includes(site.type) && /^csp_\w+$/.test(api)))
     return {
       code: 'unsupported-type',
       reason: '仅支持已审阅插件中的 csp_* 点播站点',
     };
-  if (!approved.has(key))
-    return { code: 'not-approved', reason: '未列入批准清单' };
   return undefined;
 }
 
@@ -281,6 +347,7 @@ export function computeIdentity({
   approved = APPROVED,
   pluginSha256 = startupArtifacts.pluginSha256,
   configSha256 = startupArtifacts.configSha256,
+  revision = REVISION,
 }) {
   const canonical = sites
     .map((site) => [
@@ -300,7 +367,7 @@ export function computeIdentity({
       JSON.stringify([
         'decotv-bridge-identity-v2',
         CONFIG_ID,
-        REVISION,
+        revision,
         pluginSha256,
         configSha256,
         String(meowVersion || ''),
@@ -311,17 +378,382 @@ export function computeIdentity({
     .digest('hex')}`;
 }
 
+// Meow 20bd82b registers the first csp_* instance by class name.
+// Never infer a type from a name, a prefix alone, or a partial registry.
+export function reconcileSites(rows, reviewed) {
+  if (!reviewed)
+    return rows.filter((row) => row && typeof row === 'object').slice(0, 1000);
+  const mismatch = () => {
+    throw new UpstreamError('site-contract-mismatch', 409, false);
+  };
+  const candidates = rows.filter(
+    (row) => !(row?.key === 'Douban' && row.api === 'csp_Douban'),
+  );
+  const row = candidates[0];
+  const key = reviewed.api.slice(4);
+  if (
+    candidates.length !== 1 ||
+    rows.length > 2 ||
+    !row ||
+    row.key !== key ||
+    row.api !== reviewed.api ||
+    !sameExt(row.ext, reviewed.ext) ||
+    key === 'Douban' ||
+    typeof row.name !== 'string' ||
+    !row.name.trim() ||
+    (Object.hasOwn(row, 'type') && ![3, '3'].includes(row.type)) ||
+    ![undefined, 0, 1, '0', '1'].includes(row.searchable) ||
+    row.jar !== undefined ||
+    row.pending ||
+    row.health?.disabled ||
+    row.health?.unsupported
+  )
+    mismatch();
+  return [
+    {
+      ...row,
+      type: reviewed.type,
+      searchable: searchable(row) && searchable(reviewed) ? 1 : 0,
+      [REVIEWED]: reviewed,
+    },
+  ];
+}
+
+// ---------------------------------------------------------- managed mode
+//
+// With BRIDGE_STATE_DIR set, DecoTV can submit the plugin sites an owner
+// confirmed from a subscription. The adapter turns them into a Meow
+// config.sites.json bound to the reviewed local plugin, stores it as an
+// immutable version named by its SHA-256, selects it in "launch" (the Meow
+// container's launcher restarts Meow with it) and accepts it only after the
+// runtime registry matches the manifest one to one. Otherwise the previous
+// selection is restored. active.json survives restarts; without it the legacy
+// (operator-pinned) behaviour above applies unchanged.
+
+const STATE_DIR = (env.BRIDGE_STATE_DIR || '').trim();
+const APPLY_TIMEOUT_MS = Math.min(
+  Math.max(Number(env.BRIDGE_APPLY_TIMEOUT_MS) || 240_000, 5_000),
+  900_000,
+);
+const APPLY_POLL_MS = Math.min(
+  Math.max(Number(env.BRIDGE_APPLY_POLL_MS) || 2000, 50),
+  10_000,
+);
+export const MANAGED_LIMITS = {
+  sites: 100,
+  requestBytes: 512 * 1024,
+  ext: 16 * 1024,
+  key: 160,
+  name: 80,
+};
+const HEX64 = /^[a-f0-9]{64}$/;
+const versionPath = (digest) => join(STATE_DIR, 'versions', `${digest}.json`);
+
+function writeAtomic(file, text) {
+  writeFileSync(`${file}.tmp`, text, { mode: 0o644 });
+  renameSync(`${file}.tmp`, file);
+}
+
+function readLaunch() {
+  try {
+    return readFileSync(join(STATE_DIR, 'launch'), 'utf8').trim();
+  } catch {
+    return undefined;
+  }
+}
+
+function writeLaunch(digest) {
+  if (readLaunch() !== digest) writeAtomic(join(STATE_DIR, 'launch'), digest);
+}
+
+function validManifestEntry(entry) {
+  return (
+    entry &&
+    typeof entry.sourceId === 'string' &&
+    typeof entry.upstreamKey === 'string' &&
+    typeof entry.name === 'string' &&
+    typeof entry.api === 'string' &&
+    /^csp_\w{1,64}$/.test(entry.api) &&
+    entry.sourceId === entry.api.slice(4) &&
+    typeof entry.searchable === 'boolean'
+  );
+}
+
+/** The applied version, or null (legacy mode) when absent or not verifiable. */
+export function readManaged() {
+  if (!STATE_DIR) return null;
+  try {
+    const state = JSON.parse(
+      readFileSync(join(STATE_DIR, 'active.json'), 'utf8'),
+    );
+    if (
+      !Number.isSafeInteger(state?.revision) ||
+      state.revision < 0 ||
+      !HEX64.test(state.digest) ||
+      !HEX64.test(state.fingerprint) ||
+      !Array.isArray(state.sites) ||
+      !state.sites.every(validManifestEntry) ||
+      new Set(state.sites.map((s) => s.sourceId)).size !== state.sites.length ||
+      sha256(Buffer.from(managedConfigText(state.sites))) !== state.digest
+    )
+      return null;
+    if (sha256(readFileSync(versionPath(state.digest))) !== state.digest)
+      return null;
+    return state;
+  } catch {
+    return null;
+  }
+}
+
+/** Canonical JSON text with sorted keys, used to compare ext values. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+      .join(',')}}`;
+  return JSON.stringify(value);
+}
+
+/** Meow echoes ext as text; object ext comes back as JSON with any key order. */
+export function sameExt(runtime, configured) {
+  if (configured === undefined || configured === '')
+    return runtime === undefined || runtime === null || runtime === '';
+  if (typeof configured === 'string') return runtime === configured;
+  if (typeof runtime !== 'string') return false;
+  try {
+    return canonical(JSON.parse(runtime)) === canonical(configured);
+  } catch {
+    return false;
+  }
+}
+
+const skip = (code, reason) => ({ status: 'skip', code, reason });
+
+/**
+ * One verdict per requested plugin site. Only sites of the reviewed local
+ * plugin (matching declared MD5), type 3, a plain csp_ class, no site JAR and
+ * a unique class instance are accepted. Meow numbers repeated classes as
+ * Class#2..n by position; that binding is never trusted, so a class that
+ * appears with different ext values is skipped entirely.
+ */
+export function planSites(input, pluginMd5 = startupArtifacts.pluginMd5) {
+  const rows = Array.isArray(input) ? input.slice(0, MANAGED_LIMITS.sites) : [];
+  const plans = rows.map((raw) => {
+    const site = raw && typeof raw === 'object' ? raw : {};
+    const upstreamKey = clip(site.upstreamKey, MANAGED_LIMITS.key + 1);
+    const name = clip(site.name, MANAGED_LIMITS.name) || upstreamKey;
+    const api = typeof site.api === 'string' ? site.api.trim() : '';
+    const ext = site.ext ?? '';
+    const base = { upstreamKey, name };
+    if (!upstreamKey || upstreamKey.length > MANAGED_LIMITS.key)
+      return { ...base, ...skip('invalid', '站点 key 无效') };
+    const verdict = classifyDefinition({
+      key: upstreamKey,
+      name,
+      api,
+      type: site.type,
+    });
+    if (verdict) return { ...base, ...skip(verdict.code, verdict.reason) };
+    if (
+      ![undefined, 1, '1', true].includes(site.searchable) ||
+      site.health?.disabled ||
+      site.health?.unsupported
+    )
+      return { ...base, ...skip('no-search', '站点禁用或禁止搜索') };
+    if (!/^csp_\w{1,64}$/.test(api) || api === 'csp_Douban')
+      return { ...base, ...skip('invalid', '无法绑定插件类') };
+    if (site.jar)
+      return {
+        ...base,
+        ...skip('site-jar', '站点自带独立 JAR，未经审阅，不会执行'),
+      };
+    const extText = typeof ext === 'string' ? ext : JSON.stringify(ext);
+    if (
+      !(typeof ext === 'string' || (ext && typeof ext === 'object')) ||
+      Array.isArray(ext) ||
+      extText.length > MANAGED_LIMITS.ext
+    )
+      return { ...base, ...skip('invalid-ext', '站点参数格式无效或过大') };
+    const md5 = String(site.pluginMd5 || '').toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(md5))
+      return {
+        ...base,
+        ...skip(
+          'plugin-unknown',
+          '订阅未声明插件校验值，无法确认与已批准插件一致',
+        ),
+      };
+    if (md5 !== pluginMd5)
+      return {
+        ...base,
+        ...skip(
+          'plugin-mismatch',
+          '订阅使用的插件与已批准插件不同，需要重新确认插件',
+        ),
+      };
+    return {
+      ...base,
+      status: 'ok',
+      sourceId: api.slice(4),
+      api,
+      ext,
+      searchable: searchable(site),
+    };
+  });
+  const classes = new Map();
+  for (const plan of plans) {
+    if (plan.status !== 'ok') continue;
+    const group = classes.get(plan.api) || [];
+    group.push(plan);
+    classes.set(plan.api, group);
+  }
+  for (const group of classes.values()) {
+    if (group.length < 2) continue;
+    const distinct = new Set(group.map((plan) => canonical(plan.ext)));
+    group.forEach((plan, index) => {
+      if (distinct.size > 1)
+        Object.assign(
+          plan,
+          skip(
+            'class-conflict',
+            '同一插件类有多个不同参数实例，无法可靠区分，已跳过',
+          ),
+        );
+      else if (index > 0)
+        Object.assign(plan, skip('duplicate', '与同订阅中的另一站点完全重复'));
+    });
+  }
+  return plans;
+}
+
+/** Bytes of the Meow configuration for a manifest; deterministic. */
+export function managedConfigText(manifest) {
+  return JSON.stringify({
+    spider: PLUGIN_PATH,
+    sites: manifest.map((entry) => ({
+      key: entry.upstreamKey,
+      name: entry.name,
+      type: 3,
+      api: entry.api,
+      searchable: entry.searchable ? 1 : 0,
+      quickSearch: entry.searchable ? 1 : 0,
+      filterable: 1,
+      ...(entry.ext !== '' && { ext: entry.ext }),
+    })),
+  });
+}
+
+/**
+ * Strict one-to-one match between the manifest and Meow's registry. An
+ * unexpected or duplicated runtime site rejects the whole version (Meow is
+ * not running it). Conflicting definitions fail closed. Missing rows are
+ * not evidence of a missing class until Meow explicitly confirms it.
+ */
+export function reconcileManaged(rows, manifest) {
+  const mismatch = () => {
+    throw new UpstreamError('site-contract-mismatch', 409, false);
+  };
+  const byKey = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || typeof row.key !== 'string')
+      mismatch();
+    if (byKey.has(row.key)) mismatch();
+    byKey.set(row.key, row);
+  }
+  const expected = new Set(manifest.map((entry) => entry.sourceId));
+  if (expected.size !== manifest.length) mismatch();
+  for (const [key, row] of byKey)
+    if (!(key === 'Douban' && row.api === 'csp_Douban') && !expected.has(key))
+      mismatch();
+  return manifest.map((entry) => {
+    const row = byKey.get(entry.sourceId);
+    let problem;
+    if (!row)
+      problem = {
+        code: 'runtime-missing',
+        reason: '插件运行时未注册该站点（插件可能不包含此站点）',
+      };
+    else if (
+      row.api !== entry.api ||
+      !sameExt(row.ext, entry.ext) ||
+      typeof row.name !== 'string' ||
+      (Object.hasOwn(row, 'type') && ![3, '3'].includes(row.type)) ||
+      row.jar !== undefined ||
+      ![undefined, 0, 1, '0', '1'].includes(row.searchable)
+    )
+      mismatch();
+    else if (row.pending)
+      problem = { code: 'pending', reason: '运行时尚未就绪' };
+    else if (row.health?.unsupported)
+      problem = { code: 'unsupported', reason: '插件运行时明确不支持该站点' };
+    else if (row.health?.disabled || !entry.searchable || !searchable(row))
+      problem = { code: 'disabled', reason: '运行时禁用或禁止搜索' };
+    const reviewed = {
+      key: entry.upstreamKey,
+      name: entry.name,
+      api: entry.api,
+      type: 3,
+      searchable: entry.searchable ? 1 : 0,
+    };
+    return {
+      key: entry.sourceId,
+      name: entry.name,
+      api: entry.api,
+      type: 3,
+      ext: entry.ext,
+      upstreamKey: entry.upstreamKey,
+      searchable: entry.searchable && (!row || searchable(row)) ? 1 : 0,
+      [REVIEWED]: reviewed,
+      ...(problem && { [PROBLEM]: problem }),
+    };
+  });
+}
+
+let applying = null; // { startedAt } while a version is being switched
+let lastApply = null; // { at, ok, code, rolledBack }
+
+async function fetchRuntime(signal) {
+  const [health, list] = await Promise.all([
+    meowFetch('/api/health', { signal, timeoutMs: 3000 }),
+    meowFetch('/api/sites', { signal, timeoutMs: 5000 }),
+  ]);
+  if (!list.ok || !Array.isArray(list.data?.sites))
+    throw new UpstreamError('upstream-error');
+  return { health, rows: list.data.sites };
+}
+
+function installed() {
+  try {
+    return readArtifact(join(env.BRIDGE_ACK_DIR, 'installed'), 128).toString();
+  } catch {
+    return '';
+  }
+}
+
 async function loadRegistry(signal) {
-  if (registry && Date.now() - registry.at < LIMITS.identityTtlMs)
+  if (applying) throw new UpstreamError('applying', 503, true);
+  if (
+    !STATE_DIR &&
+    !CONFIG_SHA256 &&
+    registry &&
+    Date.now() - registry.at < LIMITS.identityTtlMs
+  )
     return registry;
   registryPending ??= (async () => {
     const artifacts = verifyApprovedArtifacts();
-    const [health, list] = await Promise.all([
-      meowFetch('/api/health', { signal, timeoutMs: 3000 }),
-      meowFetch('/api/sites', { signal, timeoutMs: 5000 }),
-    ]);
-    if (!list.ok || !Array.isArray(list.data?.sites))
-      throw new UpstreamError('upstream-error');
+    const managed = readManaged();
+    const { health, rows } = await fetchRuntime(signal);
+    if (
+      STATE_DIR &&
+      (applying ||
+        installed() !== (managed?.digest || 'legacy') ||
+        !health.ok ||
+        !health.data?.ok ||
+        !health.data?.spiderJar)
+    )
+      throw new UpstreamError('not-ready', 503, true);
     // If Meow reports a runtime spiderJarSha256, verify it matches the
     // read-only approved file digest as well.
     const reportedSha =
@@ -330,15 +762,36 @@ async function loadRegistry(signal) {
         : '';
     const runtimeDigestMatches =
       !reportedSha ||
-      (artifacts.ok && constantTimeHexEqual(reportedSha, artifacts.pluginSha256));
+      (artifacts.ok &&
+        constantTimeHexEqual(reportedSha, artifacts.pluginSha256));
     const pluginVerified = Boolean(artifacts.ok && runtimeDigestMatches);
-    const sites = list.data.sites
-      .filter((site) => site && typeof site === 'object')
-      .slice(0, 1000);
+    const sites = !pluginVerified
+      ? []
+      : managed
+        ? reconcileManaged(rows, managed.sites)
+        : reconcileSites(rows, artifacts.reviewedSite);
+    if (managed)
+      for (const site of sites) {
+        if (
+          site[PROBLEM]?.code === 'runtime-missing' &&
+          managed.missing?.includes(site.key)
+        )
+          site[PROBLEM] = {
+            code: 'class-missing',
+            reason: '本地插件缺少该站点类',
+          };
+      }
+    const approved = managed
+      ? new Set(sites.filter((site) => !site[PROBLEM]).map((site) => site.key))
+      : APPROVED;
+    const revision = managed ? managed.revision : REVISION;
     registry = {
       at: Date.now(),
       ready: Boolean(
-        pluginVerified && health.ok && health.data?.ok && health.data?.spiderJar,
+        pluginVerified &&
+        health.ok &&
+        health.data?.ok &&
+        health.data?.spiderJar,
       ),
       pluginVerified,
       pluginError: !artifacts.ok
@@ -347,12 +800,20 @@ async function loadRegistry(signal) {
           ? 'runtime-plugin-digest-mismatch'
           : undefined,
       version: clip(health.data?.version, 32) || 'unknown',
+      revision,
+      approved,
+      managed,
+      plugin: artifacts.ok
+        ? { sha256: artifacts.pluginSha256, md5: artifacts.pluginMd5 }
+        : undefined,
       identity: pluginVerified
         ? computeIdentity({
             meowVersion: health.data?.version,
             sites,
+            approved,
             pluginSha256: artifacts.pluginSha256,
-            configSha256: artifacts.configSha256,
+            configSha256: managed ? managed.digest : artifacts.configSha256,
+            revision,
           })
         : '',
       sites: new Map(sites.map((site) => [String(site.key || ''), site])),
@@ -362,6 +823,219 @@ async function loadRegistry(signal) {
     registryPending = undefined;
   });
   return registryPending;
+}
+
+// Launcher acknowledges only after stopping the previous child and installing
+// the selected bytes. A TCP failure or a changed uptime is not proof of either.
+async function waitForRuntime(manifest, digest, required) {
+  const deadline = Date.now() + APPLY_TIMEOUT_MS;
+  let code = 'not-ready';
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, APPLY_POLL_MS));
+    const ack = installed();
+    if (ack === 'failed:' + digest)
+      return { ok: false, code: 'install-failed' };
+    if (ack !== digest) continue;
+    try {
+      const { health, rows } = await fetchRuntime(AbortSignal.timeout(6000));
+      if (!health.ok || !health.data?.ok || !health.data?.spiderJar) continue;
+      if (
+        health.data.spiderJarSha256 &&
+        health.data.spiderJarSha256.toLowerCase() !== PLUGIN_SHA256
+      )
+        return { ok: false, code: 'plugin-digest-mismatch' };
+      const sites = manifest
+        ? reconcileManaged(rows, manifest)
+        : reconcileSites(rows, startupArtifacts.reviewedSite);
+      // 20bd82b omits unloadable classes from /api/sites. Its pending
+      // endpoint uses the original key, never a runtime binding.
+      if (
+        manifest &&
+        sites.some((s) => s[PROBLEM]?.code === 'runtime-missing')
+      ) {
+        const pending = await meowFetch('/api/sites/pending', {
+          signal: AbortSignal.timeout(3000),
+          timeoutMs: 3000,
+        });
+        if (pending.ok && Array.isArray(pending.data)) {
+          for (const site of sites) {
+            if (site[PROBLEM]?.code !== 'runtime-missing') continue;
+            const matches = pending.data.filter(
+              (row) => row?.key === site.upstreamKey && row.api === site.api,
+            );
+            if (
+              matches.length === 1 &&
+              /^缺少对应的 spider 类/.test(matches[0].reason)
+            )
+              site[PROBLEM] = {
+                code: 'class-missing',
+                reason: '本地插件缺少该站点类',
+              };
+          }
+        }
+      }
+      const allowed = manifest
+        ? new Set(manifest.map((s) => s.sourceId))
+        : APPROVED;
+      const usable = sites.filter(
+        (site) => !classifySite(site, allowed) && searchable(site),
+      );
+      if (!usable.length) {
+        code = 'no-site-registered';
+        continue;
+      }
+      if (
+        sites.some(
+          (site) =>
+            site[PROBLEM] &&
+            (required.has(site.key) ||
+              ['pending', 'runtime-missing'].includes(site[PROBLEM].code)),
+        )
+      ) {
+        code = 'incomplete-registration';
+        continue;
+      }
+      return { ok: true, sites, usable: usable.map((s) => s.key) };
+    } catch (error) {
+      if (error.code === 'site-contract-mismatch')
+        return { ok: false, code: error.code };
+    }
+  }
+  return { ok: false, code };
+}
+
+function manifestSummary(sites) {
+  return sites.map((site) => ({
+    sourceId: site.key,
+    upstreamKey: site.upstreamKey,
+    ...(site[PROBLEM] && {
+      reasonCode: site[PROBLEM].code,
+      unavailableReason: site[PROBLEM].reason,
+    }),
+  }));
+}
+
+/**
+ * Applies a confirmed site list. Serialised; refuses a stale base revision.
+ * On failure the previous selection (or the legacy configuration) is put
+ * back and the caller is told whether it came back healthy.
+ */
+export async function applyManagedConfig(body) {
+  if (!STATE_DIR) throw new UpstreamError('managed-disabled', 404, false);
+  if (applying) throw new UpstreamError('apply-busy', 409, true);
+  if (!startupArtifacts.ok || !verifyApprovedArtifacts().ok)
+    throw new UpstreamError('plugin-digest-mismatch', 409, false);
+  const fingerprint = String(body.fingerprint || '');
+  if (!HEX64.test(fingerprint))
+    throw new UpstreamError('bad-request', 400, false);
+  const plans = planSites(body.sites);
+  if (new Set(plans.map((site) => site.upstreamKey)).size !== plans.length)
+    throw new UpstreamError('sites-not-compatible', 422, false);
+  if (
+    !plans.length ||
+    !Array.isArray(body.sites) ||
+    body.sites.length > MANAGED_LIMITS.sites ||
+    plans.some((plan) => plan.status !== 'ok')
+  )
+    throw new UpstreamError('sites-not-compatible', 422, false);
+  const current = readManaged();
+  const currentRevision = current ? current.revision : REVISION;
+  if (body.baseRevision !== currentRevision)
+    throw new UpstreamError('revision-mismatch', 409, false);
+  const manifest = plans.map((plan) => ({
+    sourceId: plan.sourceId,
+    upstreamKey: plan.upstreamKey,
+    name: plan.name,
+    api: plan.api,
+    ext: plan.ext,
+    searchable: plan.searchable,
+  }));
+  const text = managedConfigText(manifest);
+  const digest = sha256(Buffer.from(text));
+  applying = { startedAt: Date.now() };
+  registry = undefined;
+  try {
+    if (current && current.digest === digest && installed() === digest) {
+      const checked = await waitForRuntime(
+        manifest,
+        digest,
+        new Set(current.usable ?? current.sites.map((s) => s.sourceId)),
+      );
+      if (!checked.ok) throw new UpstreamError('registry-mismatch', 409, false);
+      if (current.fingerprint !== fingerprint)
+        writeAtomic(
+          join(STATE_DIR, 'active.json'),
+          JSON.stringify({ ...current, fingerprint }),
+        );
+      lastApply = { at: new Date().toISOString(), ok: true, code: 'unchanged' };
+      return { revision: current.revision, unchanged: true };
+    }
+    const required = new Set(
+      current?.usable ?? current?.sites.map((s) => s.sourceId) ?? APPROVED,
+    );
+    mkdirSync(join(STATE_DIR, 'versions'), { recursive: true });
+    writeAtomic(versionPath(digest), text);
+    writeLaunch(digest);
+    const result = await waitForRuntime(manifest, digest, required);
+    if (result.ok) {
+      const revision = Math.max(currentRevision, REVISION) + 1;
+      writeAtomic(
+        join(STATE_DIR, 'active.json'),
+        JSON.stringify({
+          revision,
+          digest,
+          fingerprint,
+          sites: manifest,
+          usable: result.usable,
+          missing: result.sites
+            .filter((s) => s[PROBLEM]?.code === 'class-missing')
+            .map((s) => s.key),
+          appliedAt: new Date().toISOString(),
+          previous: current
+            ? { revision: current.revision, digest: current.digest }
+            : null,
+        }),
+      );
+      lastApply = { at: new Date().toISOString(), ok: true, code: 'applied' };
+      return { revision, sites: manifestSummary(result.sites) };
+    }
+    // Put the previous selection back and wait for it to come up again.
+    writeLaunch(current?.digest || '');
+    const restored =
+      current || startupArtifacts.reviewedSite
+        ? await waitForRuntime(
+            current?.sites,
+            current?.digest || 'legacy',
+            required,
+          )
+        : { ok: false };
+    lastApply = {
+      at: new Date().toISOString(),
+      ok: false,
+      code: result.code,
+      fingerprint,
+      rolledBack: restored.ok,
+    };
+    const error = new UpstreamError('apply-failed', 502, false);
+    error.detail = { reason: result.code, rolledBack: restored.ok };
+    throw error;
+  } finally {
+    applying = null;
+    registry = undefined;
+  }
+}
+
+/** Re-select the recorded version after a crash between "launch" and active.json. */
+function syncLaunchSelection() {
+  if (!STATE_DIR) return;
+  try {
+    mkdirSync(join(STATE_DIR, 'versions'), { recursive: true });
+    writeLaunch(readManaged()?.digest || '');
+  } catch (error) {
+    console.error(
+      `tvbox-bridge-meow: state directory is not writable (${error?.code || 'error'})`,
+    );
+  }
 }
 
 // ---------------------------------------------------------------- mapping
@@ -635,12 +1309,12 @@ async function mediaType(url, headers, signal) {
 
 // ----------------------------------------------------------------- server
 
-async function readBody(req) {
+async function readBody(req, limit = LIMITS.requestBytes) {
   const chunks = [];
   let length = 0;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > LIMITS.requestBytes) {
+    if (length > limit) {
       req.destroy();
       throw new UpstreamError('body-too-large', 413, false);
     }
@@ -653,7 +1327,18 @@ async function handle(req, res, signal) {
   const url = new URL(req.url || '/', 'http://bridge');
 
   if (req.method === 'GET' && url.pathname === '/v1/health') {
-    const current = await loadRegistry(signal).catch(() => null);
+    if (applying)
+      return send(res, 200, {
+        ready: false,
+        pluginVerified: true,
+        version: `meow-${registry?.version || 'unknown'}`,
+        capabilities: ['search', 'detail', 'play'],
+        error: 'applying',
+      });
+    const current = await loadRegistry(signal).catch((error) => ({
+      pluginError:
+        error instanceof UpstreamError ? error.code : 'upstream-error',
+    }));
     return send(res, 200, {
       ready: Boolean(current?.ready),
       pluginVerified: Boolean(current?.pluginVerified),
@@ -679,9 +1364,10 @@ async function handle(req, res, signal) {
     const sources = [];
     for (const [key, site] of current.sites) {
       if (!key || key === 'Douban') continue;
-      const verdict = classifySite(site);
+      const verdict = classifySite(site, current.approved);
       sources.push({
         sourceId: key,
+        ...(site.upstreamKey && { upstreamKey: site.upstreamKey }),
         name: clip(site.name || key, 80),
         capabilities: { search: searchable(site), detail: true, play: true },
         ...(verdict
@@ -694,11 +1380,69 @@ async function handle(req, res, signal) {
     }
     return send(res, 200, {
       configId: CONFIG_ID,
-      revision: REVISION,
+      revision: current.revision,
       identity: current.identity,
       pluginVerified: true,
+      plugin: current.plugin,
+      managed: {
+        enabled: Boolean(STATE_DIR),
+        active: Boolean(current.managed),
+        ...(current.managed && {
+          fingerprint: current.managed.fingerprint,
+          appliedAt: current.managed.appliedAt,
+        }),
+        ...(lastApply && { lastApply }),
+      },
       sources,
     });
+  }
+
+  if (
+    req.method === 'POST' &&
+    (url.pathname === '/v1/config' || url.pathname === '/v1/config/plan')
+  ) {
+    let body;
+    try {
+      body = JSON.parse(await readBody(req, MANAGED_LIMITS.requestBytes));
+    } catch (error) {
+      if (error instanceof UpstreamError) throw error;
+      return fail(res, 400, 'bad-request', 'config');
+    }
+    if (!body || typeof body !== 'object' || body.configId !== CONFIG_ID)
+      return fail(res, 403, 'config-not-approved', 'config');
+    if (url.pathname === '/v1/config/plan') {
+      if (!STATE_DIR) return fail(res, 404, 'managed-disabled', 'config');
+      return send(res, 200, {
+        plugin: startupArtifacts.ok
+          ? { sha256: startupArtifacts.pluginSha256 }
+          : undefined,
+        revision: readManaged()?.revision ?? REVISION,
+        sites: planSites(body.sites).map(
+          ({ upstreamKey, status, code, reason, sourceId }) => ({
+            upstreamKey,
+            status,
+            ...(sourceId && { sourceId }),
+            ...(code && { code, reason }),
+          }),
+        ),
+      });
+    }
+    try {
+      const result = await applyManagedConfig(body);
+      const current = await loadRegistry(signal).catch(() => null);
+      return send(res, 200, {
+        ...result,
+        identity: current?.identity || '',
+      });
+    } catch (error) {
+      if (!(error instanceof UpstreamError)) throw error;
+      return send(res, error.status, {
+        code: error.code,
+        stage: 'config',
+        retryable: error.retryable,
+        ...(error.detail || {}),
+      });
+    }
   }
 
   if (req.method !== 'POST') return fail(res, 404, 'not-found', 'route');
@@ -727,13 +1471,17 @@ async function handle(req, res, signal) {
       current.pluginError || 'plugin-digest-mismatch',
       stage,
     );
-  if (body.configId !== CONFIG_ID || body.revision !== REVISION)
+  if (body.configId !== CONFIG_ID || body.revision !== current.revision)
     return fail(res, 409, 'revision-mismatch', stage);
   if (body.identity !== current.identity)
     return fail(res, 409, 'identity-mismatch', stage);
   const sourceId = clip(body.sourceId, 256);
   const site = current.sites.get(sourceId);
-  if (!site || classifySite(site))
+  if (
+    body.sourceId !== sourceId ||
+    !site ||
+    classifySite(site, current.approved)
+  )
     return fail(res, 403, 'source-not-approved', stage);
   if (stage === 'search' && !searchable(site))
     return fail(res, 403, 'search-disabled', stage);
@@ -781,7 +1529,9 @@ async function handle(req, res, signal) {
       const vod = Array.isArray(dr.data?.list) ? dr.data.list[0] : null;
       if (!vod || typeof vod !== 'object')
         return fail(res, 404, 'not-found', stage);
-      const meta = recentMeta.get(`${current.identity}\0${sourceId}\0${videoId}`);
+      const meta = recentMeta.get(
+        `${current.identity}\0${sourceId}\0${videoId}`,
+      );
       const detailTitle = clip(vod.vod_name, LIMITS.title);
       const resolvedVideo = {
         videoId,
@@ -854,9 +1604,15 @@ export function createServer() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  syncLaunchSelection();
   createServer().listen(PORT, '0.0.0.0', () => {
+    const managed = readManaged();
     console.log(
-      `tvbox-bridge-meow (experimental) listening on :${PORT}; approved sites: ${APPROVED.size}`,
+      `tvbox-bridge-meow (experimental) listening on :${PORT}; ${
+        managed
+          ? `managed revision ${managed.revision}, sites: ${managed.sites.length}`
+          : `approved sites: ${APPROVED.size}`
+      }`,
     );
   });
 }
