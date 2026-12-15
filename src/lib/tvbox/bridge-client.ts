@@ -179,7 +179,7 @@ async function call(
   stage: BridgeStage,
   path: string,
   body: Record<string, unknown> | undefined,
-  { signal, timeoutMs }: { signal?: AbortSignal; timeoutMs: number },
+  { signal, timeoutMs, onQueue }: Options,
 ): Promise<unknown> {
   const settings = bridgeSettings();
   if (!settings) throw new BridgeError('not-configured', stage);
@@ -188,6 +188,7 @@ async function call(
   const deadline = AbortSignal.timeout(timeoutMs);
   const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let release: () => void;
+  onQueue?.(true);
   try {
     release =
       await state.lanes[
@@ -203,6 +204,8 @@ async function call(
     throw error instanceof PublicHttpError
       ? error
       : new PublicHttpError('overloaded');
+  } finally {
+    onQueue?.(false);
   }
   const requestId = randomUUID();
   try {
@@ -620,7 +623,11 @@ export function resetBridgeIdentity() {
 }
 
 type Scoped = { sourceId: string; revision: number; identity: string };
-type Options = { signal?: AbortSignal; timeoutMs: number };
+type Options = {
+  signal?: AbortSignal;
+  timeoutMs: number;
+  onQueue?: (waiting: boolean) => void;
+};
 
 export const bridgeApi = {
   sources: (signal?: AbortSignal) => fetchBridgeRegistry(signal),

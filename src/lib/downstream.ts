@@ -5,6 +5,7 @@ import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
 import { fetchPublicHttp, PublicHttpError } from '@/lib/public-http';
 import type { HttpLane } from '@/lib/public-http-queue';
 import { getCachedSearchPage, setCachedSearchPage } from '@/lib/search-cache';
+import type { PlaybackBridgeSearch } from '@/lib/tvbox/playback-search';
 import { getBridgeDetail, searchBridge } from '@/lib/tvbox/source-adapters';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
@@ -25,6 +26,7 @@ interface ApiSearchItem {
 }
 
 interface SearchFromApiOptions {
+  playbackBridge?: PlaybackBridgeSearch;
   signal?: AbortSignal;
   includeUnplayable?: boolean;
   skipCache?: boolean;

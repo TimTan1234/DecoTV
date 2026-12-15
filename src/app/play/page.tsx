@@ -958,10 +958,13 @@ function PlayPageClient() {
         void consider();
         void (async () => {
           try {
-            const response = await fetch(searchBudget.url(query.trim()), {
-              cache: 'no-store',
-              signal: controller.signal,
-            });
+            const response = await fetch(
+              searchBudget.url(query.trim(), undefined, videoYear),
+              {
+                cache: 'no-store',
+                signal: controller.signal,
+              },
+            );
             if (!response.ok || !response.body) throw new Error('流式搜索失败');
             const reader = response.body.getReader();
             const decoder = new TextDecoder();

@@ -9,9 +9,14 @@ import {
   currentBridgeIdentity,
 } from './bridge-client';
 import { BRIDGE_EPISODE_PATH } from './bridge-policy';
+import {
+  PLAYBACK_BRIDGE_BUDGET_MS,
+  type PlaybackBridgeSearch,
+} from './playback-search';
 import type { AdminConfig } from '../admin.types';
 import { type ApiSite, getConfig, getUserEnabledApiKeys } from '../config';
 import { getM3U8ProxySecret } from '../m3u8-proxy';
+import { normalizePlayTitle } from '../player/normalize-play-title';
 import { PublicHttpError } from '../public-http-queue';
 import { getCachedSearchPage, setCachedSearchPage } from '../search-cache';
 import type { SearchResult } from '../types';
@@ -29,6 +34,8 @@ import type { SearchResult } from '../types';
 
 export { BRIDGE_EPISODE_PATH };
 const SEARCH_TIMEOUT_MS = 6000;
+const PLAYBACK_SEARCH_TIMEOUT_MS = 8000;
+const PARTIAL_RESULT_TTL_MS = 15_000;
 const DETAIL_TIMEOUT_MS = 8000;
 /**
  * Whole-site budget for one interactive search: queue wait, search and the
@@ -473,11 +480,12 @@ async function fetchDetail(
   videoId: string,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  onQueue?: (waiting: boolean) => void,
 ) {
   const data = record(
     await bridgeApi.detail(
       { ...bridgeScope(site), videoId },
-      { signal, timeoutMs },
+      { signal, timeoutMs, onQueue },
     ),
   );
   const video = record(data?.video);
@@ -587,7 +595,13 @@ export async function getBridgeDetail(
     signal,
     timeoutMs = DETAIL_TIMEOUT_MS,
     username,
-  }: { signal?: AbortSignal; timeoutMs?: number; username?: string } = {},
+    onQueue,
+  }: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    username?: string;
+    onQueue?: (waiting: boolean) => void;
+  } = {},
 ): Promise<SearchResult> {
   const videoId = decodeBridgeVideoId(id);
   if (!videoId) throw new Error('Bridge 影片 ID 无效');
@@ -597,6 +611,7 @@ export async function getBridgeDetail(
       videoId,
       signal,
       timeoutMs,
+      onQueue,
     );
     if (!video || !lines.length) throw new BridgeError('empty', 'detail');
     let mergedVideo = video;
@@ -673,35 +688,72 @@ export async function searchBridge(
     includeUnplayable?: boolean;
     skipCache?: boolean;
     budgetMs?: number;
+    playbackBridge?: PlaybackBridgeSearch;
     onLocalOverload?: () => void;
   } = {},
 ): Promise<SearchResult[]> {
-  // Results of different plugin identities never share a cache entry.
+  const playback = options.playbackBridge;
+  const stats = playback?.stats;
+  // Different requested years can select different top-three candidates.
   const cacheKey = JSON.stringify([
     'bridge',
     site.key,
     site.bridgeRevision,
     site.bridgeIdentity,
+    playback?.year || '',
   ]);
   const useCache = !options.skipCache && !options.includeUnplayable;
   const cached = useCache ? getCachedSearchPage(cacheKey, query, 1) : null;
-  if (cached)
-    return cached.status === 'ok'
-      ? cached.data.map((item) => annotate(site, item))
-      : [];
-  if (bridgeSiteOpen(site.key)) return [];
-  const until = Date.now() + (options.budgetMs ?? BRIDGE_SEARCH_BUDGET_MS);
-  const budget = AbortSignal.timeout(until - Date.now());
+  if (cached?.status === 'ok') {
+    if (stats) stats.cacheStatus = cached.partial ? 'partial-hit' : 'hit';
+    return cached.data.map((item) => annotate(site, item));
+  }
+  if (bridgeSiteOpen(site.key)) {
+    if (stats) stats.partialReason = 'circuit-open';
+    return [];
+  }
+  const duration =
+    options.budgetMs ??
+    (playback ? PLAYBACK_BRIDGE_BUDGET_MS : BRIDGE_SEARCH_BUDGET_MS);
+  const until = Date.now() + duration;
+  const budget = AbortSignal.timeout(duration);
   const signal = options.signal
     ? AbortSignal.any([options.signal, budget])
     : budget;
   const left = () => Math.max(1000, until - Date.now());
+  const failure = (error: unknown, stage: 'search' | 'detail') => {
+    const overloaded =
+      error instanceof PublicHttpError && error.code === 'overloaded';
+    if (overloaded && stage === 'detail') options.onLocalOverload?.();
+    if (!stats) return;
+    if (
+      signal.aborted ||
+      (error instanceof BridgeError && error.code === 'timeout')
+    ) {
+      stats.partialReason = 'timeout';
+    } else if (overloaded) {
+      stats.partialReason = 'local-overload';
+    } else if (error instanceof BridgeError && error.code === 'overloaded') {
+      stats.partialReason = 'adapter-overload';
+    } else {
+      stats.partialReason =
+        stage === 'search' ? 'search-error' : 'detail-error';
+    }
+  };
   let items: { videoId: string; video: Record<string, unknown> }[];
+  stats?.start('search');
   try {
     const data = record(
       await bridgeApi.search(
         { ...bridgeScope(site), query, page: 1 },
-        { signal, timeoutMs: Math.min(SEARCH_TIMEOUT_MS, left()) },
+        {
+          signal,
+          timeoutMs: Math.min(
+            playback ? PLAYBACK_SEARCH_TIMEOUT_MS : SEARCH_TIMEOUT_MS,
+            left(),
+          ),
+          onQueue: stats?.queue,
+        },
       ),
     );
     items = (Array.isArray(data?.items) ? data.items : [])
@@ -711,46 +763,74 @@ export async function searchBridge(
         return { videoId: identifier(video?.videoId), video: video || {} };
       })
       .filter((item) => item.videoId && text(item.video.title));
+    if (stats) stats.searchHits = items.length;
     for (const item of items) {
       rememberVideoMeta(site, item.videoId, item.video);
     }
     noteBridgeStage(site.key, 'search');
   } catch (raw) {
-    if (options.signal?.aborted) throw raw;
     const error = asBridgeError(raw, 'search');
+    failure(error, 'search');
+    if (options.signal?.aborted) throw raw;
     noteBridgeStage(site.key, 'search', error);
-    if (error instanceof BridgeError && error.code === 'timeout' && useCache)
-      setCachedSearchPage(cacheKey, query, 1, 'timeout', []);
     throw error;
+  } finally {
+    stats?.end();
   }
-  // Search hits carry no episodes; fetch details on demand for the best few
-  // title matches so results stay playable like CMS videolist rows. The
-  // fan-out shares the same budget as the search.
-  const needle = query.trim().toLowerCase();
-  const ranked = [
-    ...items.filter((item) =>
-      text(item.video.title).toLowerCase().includes(needle),
-    ),
-    ...items.filter(
-      (item) => !text(item.video.title).toLowerCase().includes(needle),
-    ),
-  ];
-  const detailed = await Promise.all(
-    ranked.slice(0, DETAIL_FANOUT).map((item) =>
-      getBridgeDetail(site, encodeBridgeVideoId(item.videoId), {
-        signal,
-        timeoutMs: Math.min(DETAIL_TIMEOUT_MS, left()),
-      }).catch((error) => {
-        if (error instanceof PublicHttpError && error.code === 'overloaded')
-          options.onLocalOverload?.();
-        return null;
-      }),
-    ),
-  );
-  options.signal?.throwIfAborted();
-  const results = detailed.filter((item): item is SearchResult =>
-    Boolean(item),
-  );
+
+  const needle = normalizePlayTitle(query);
+  const ranked = items
+    .map((item) => {
+      const title = normalizePlayTitle(text(item.video.title));
+      const year = text(item.video.year, 16).match(/\d{4}/)?.[0];
+      const titleScore = title === needle ? 4 : title.includes(needle) ? 2 : 0;
+      return {
+        ...item,
+        score: titleScore + (playback?.year && year === playback.year ? 1 : 0),
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+  const candidates = ranked.slice(0, DETAIL_FANOUT);
+  const detail = async (item: (typeof candidates)[number]) => {
+    stats?.start('detail');
+    try {
+      const result = await getBridgeDetail(
+        site,
+        encodeBridgeVideoId(item.videoId),
+        {
+          signal,
+          timeoutMs: Math.min(DETAIL_TIMEOUT_MS, left()),
+          onQueue: stats?.queue,
+        },
+      );
+      if (stats) stats.detailSucceeded++;
+      return result;
+    } catch (error) {
+      failure(error, 'detail');
+      return null;
+    } finally {
+      stats?.end();
+    }
+  };
+
+  let results: SearchResult[] = [];
+  if (playback) {
+    // Only one outstanding detail per site. Publish before waiting for peers.
+    for (const [index, item] of candidates.entries()) {
+      if (signal.aborted) break;
+      const result = await detail(item);
+      if (result && !signal.aborted) {
+        results.push(result);
+        await playback.emit(result);
+      }
+      if (index === 0 && candidates.length > 1 && !signal.aborted)
+        await playback.firstDetailDone();
+    }
+  } else {
+    results = (await Promise.all(candidates.map(detail))).filter(
+      (item): item is SearchResult => Boolean(item),
+    );
+  }
   if (options.includeUnplayable)
     results.push(
       ...ranked
@@ -759,7 +839,22 @@ export async function searchBridge(
           annotate(site, baseResult(site, item.video, item.videoId)),
         ),
     );
-  if (useCache && results.length)
-    setCachedSearchPage(cacheKey, query, 1, 'ok', results, 1);
+  if (
+    useCache &&
+    results.length &&
+    (!options.signal?.aborted || options.signal.reason?.name === 'TimeoutError')
+  ) {
+    const partial = results.length < candidates.length;
+    setCachedSearchPage(
+      cacheKey,
+      query,
+      1,
+      'ok',
+      results,
+      1,
+      partial ? PARTIAL_RESULT_TTL_MS : undefined,
+    );
+  }
+  options.signal?.throwIfAborted();
   return results;
 }

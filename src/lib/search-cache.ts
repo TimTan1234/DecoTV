@@ -8,6 +8,7 @@ export interface CachedPageEntry {
   expiresAt: number;
   status: CachedPageStatus;
   data: SearchResult[];
+  partial?: boolean;
   pageCount?: number; // 仅第一页可选存储
 }
 
@@ -63,6 +64,7 @@ export function setCachedSearchPage(
   status: CachedPageStatus,
   data: SearchResult[],
   pageCount?: number,
+  partialTtlMs?: number,
 ): void {
   // 惰性启动自动清理
   ensureAutoCleanupStarted();
@@ -75,7 +77,8 @@ export function setCachedSearchPage(
 
   const key = makeSearchCacheKey(sourceKey, query, page);
   SEARCH_CACHE.set(key, {
-    expiresAt: now + SEARCH_CACHE_TTL_MS,
+    expiresAt: now + (partialTtlMs ?? SEARCH_CACHE_TTL_MS),
+    ...(partialTtlMs !== undefined && { partial: true }),
     status,
     data,
     pageCount,

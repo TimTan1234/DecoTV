@@ -726,7 +726,7 @@ describe('source-adapters', () => {
     }
   });
 
-  test('searchBridge fetches details for top 3 title matches, drops failed details, honors includeUnplayable, caches hits and timeouts', async () => {
+  test('searchBridge fetches details for top 3 title matches, drops failed details, honors includeUnplayable, caches hits but retries timeouts', async () => {
     const site = bridgeApiSites(db, { revision: 1, identity: IDENTITY })[0];
     const items = [
       { videoId: 'v-other', title: 'Unrelated' },
@@ -788,7 +788,7 @@ describe('source-adapters', () => {
     expect(withUnplayable).toHaveLength(5);
     expect(withUnplayable[3].episodes).toEqual([]);
 
-    // Timeout writes negative cache
+    // Timeout must not write a negative cache
     jest.useFakeTimers();
     const timeoutSpy = jest
       .spyOn(AbortSignal, 'timeout')
@@ -816,8 +816,9 @@ describe('source-adapters', () => {
     expect(err.code).toBe('timeout');
 
     const callsAfterTimeout = fetchMock.mock.calls.length;
+    fetchMock.mockResolvedValueOnce(makeJsonResponse({ items: [] }));
     expect(await searchBridge(site, 'TimeoutQuery')).toEqual([]);
-    expect(fetchMock.mock.calls.length).toBe(callsAfterTimeout);
+    expect(fetchMock.mock.calls.length).toBe(callsAfterTimeout + 1);
   });
 
   test('searchFromApi returns [] on Bridge errors and calls onLocalOverload on overloaded', async () => {
@@ -1697,6 +1698,143 @@ describe('routes', () => {
     expect(searchFromApi.mock.calls.map(([site]) => site.key)).toEqual(['cms']);
   });
 
+  test('streams the exact title and year before stalled details, retaining the result at the deadline', async () => {
+    jest.useFakeTimers();
+    const timer = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    db.TvboxBridgeConfig.autoRecovery = true;
+    searchFromApi.mockImplementation(jest.requireActual('@/lib/downstream').searchFromApi);
+    const items = [
+      { videoId: 'extra', title: 'Fixture sequel', year: '2023' },
+      { videoId: 'old', title: 'Fixture', year: '2000' },
+      { videoId: 'wanted', title: 'Fix-ture', year: '2023' },
+    ];
+    fetchMock.mockResolvedValueOnce(makeJsonResponse({items}))
+      .mockResolvedValueOnce(makeJsonResponse({
+        video: items[2],
+        lines: [{ lineId: 'line', episodes: [{episodeId:'episode'}] }],
+      }))
+      .mockImplementation((_url, init) => new Promise((_,reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }));
+    try {
+      const {PlaybackSearchBudget} = require('@/lib/player/playback-session');
+      const url = origin + new PlaybackSearchBudget().url('Fixture', undefined, '2023');
+      const response = await searchWsRouteGET(makeReq(url));
+      const reader = response.body.getReader();
+      const read = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).slice(6));
+      await jest.advanceTimersByTimeAsync(1);
+      expect((await read()).type).toBe('start');
+      expect((await read()).type).toBe('bridge_sites');
+      expect(await read()).toMatchObject({ type: 'source_result', results: [{title:'Fix-ture'}] });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).timeoutMs).toBe(7500);
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body).videoId).toBe('wanted');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      await jest.advanceTimersByTimeAsync(11999);
+      const complete = await read();
+      expect(complete).toMatchObject({
+        type: 'complete', totalResults: 1,
+        bridgeDiagnostics: {timedOut: true, sites: [{source: DEMO_KEY, stats: {
+          searchHits: 3, detailSucceeded: 1, partialReason: 'timeout', cacheStatus:'miss',
+          searchMs: expect.any(Number), queueMs: expect.any(Number), detailMs: 12000,
+        }}]},
+      });
+      expect(JSON.stringify(complete.bridgeDiagnostics)).not.toMatch(/fixture|episode|wanted|https?:/i);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      const cached = await (await searchWsRouteGET(makeReq(url))).text();
+      expect(cached).toContain('"cacheStatus":"partial-hit"');
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      await jest.advanceTimersByTimeAsync(15001);
+      fetchMock.mockResolvedValueOnce(makeJsonResponse({items:[]}));
+      await (await searchWsRouteGET(makeReq(url))).text();
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+    } finally {
+      timer.mockRestore();
+    }
+  });
+
+  test('all sites get a turn before extra details, with a bounded wait for a stalled peer', async () => {
+    jest.useFakeTimers();
+    const {createFirstDetailGate} = require('@/lib/tvbox/playback-search');
+    const gate = createFirstDetailGate(3);
+    const next = jest.fn();
+    gate().then(next);
+    gate().then(next);
+    await jest.advanceTimersByTimeAsync(20);
+    expect(next).not.toHaveBeenCalled();
+    await gate();
+    expect(next).toHaveBeenCalledTimes(2);
+    const stalled = createFirstDetailGate(2);
+    stalled().then(next);
+    await jest.advanceTimersByTimeAsync(749);
+    expect(next).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(next).toHaveBeenCalledTimes(3);
+  });
+
+  test('three Bridge sites publish each successful detail once and reuse only the requested year', async () => {
+    db.TvboxBridgeConfig.autoRecovery = true;
+    for (const id of ['second', 'third']) {
+      db.TvboxBridgeConfig.sources.push({id, key: bridgeSiteKey(CONFIG_ID, id), name: id});
+    }
+    searchFromApi.mockImplementation(jest.requireActual('@/lib/downstream').searchFromApi);
+    const calls = [];
+    fetchMock.mockImplementation(async (url, init) => {
+      const {sourceId, videoId} = JSON.parse(init.body);
+      const items = ['2000', '2023', '2024', '2025'].map(year => ({
+        title: 'ThreeSites', videoId: year, year,
+      }));
+      if (url.endsWith('/search')) return makeJsonResponse({items});
+      calls.push([sourceId, videoId]);
+      return makeJsonResponse({
+        video: items.find(item => item.videoId === videoId),
+        lines: [{lineId:'l1', episodes:[{episodeId:'e1'}]}],
+      });
+    });
+    const run = async year => {
+      const response = await searchWsRouteGET(makeReq(
+        origin + '/api/search/ws?q=ThreeSites&playback=1&year=' + year,
+      ));
+      return (await response.text()).trim().split('\n\n').map(row => JSON.parse(row.slice(6)));
+    };
+    const events = await run(2025);
+    expect(calls.slice(0, 3)).toEqual(['demo','second','third'].map(id => [id,'2025']));
+    expect(calls).toHaveLength(9);
+    const results = events.filter(event => event.type === 'source_result');
+    expect(results).toHaveLength(9);
+    expect(new Set(results.map(row => row.source + row.results[0].id)).size).toBe(9);
+    expect(events.at(-1)).toMatchObject({type:'complete', totalResults:9, completedSources:3});
+    const cached = await run(2025);
+    expect(cached.at(-1).bridgeDiagnostics.sites.map(row => row.stats.cacheStatus))
+      .toEqual(['hit','hit','hit']);
+    expect(calls).toHaveLength(9);
+    await run(2024);
+    expect(calls.slice(9, 12).map(call => call[1])).toEqual(['2024','2024','2024']);
+  });
+
+  test('distinguishes adapter overload from local queue saturation without returning upstream text', async () => {
+    db.TvboxBridgeConfig.autoRecovery = true;
+    searchFromApi.mockImplementation(jest.requireActual('@/lib/downstream').searchFromApi);
+    fetchMock.mockResolvedValueOnce(makeJsonResponse({code:'overloaded', message:'private text'},429));
+    const url = origin + '/api/search/ws?q=LimitTest&playback=1';
+    const first = await (await searchWsRouteGET(makeReq(url))).text();
+    expect(first).toContain('"partialReason":"adapter-overload"');
+    expect(first).not.toContain('private text');
+    const {PublicHttpError} = require('@/lib/public-http-queue');
+    const lane = jest.spyOn(globalThis.decotvTvboxBridgeV2.lanes, 'search')
+      .mockRejectedValueOnce(new PublicHttpError('overloaded'));
+    try {
+      const retry = await (await searchWsRouteGET(makeReq(url))).text();
+      expect(retry).toContain('"partialReason":"local-overload"');
+      expect(lane).toHaveBeenCalledTimes(1);
+    } finally {
+      lane.mockRestore();
+    }
+  });
+
   test('playback bounds a stalled Bridge even with zero CMS sites', async () => {
     jest.useFakeTimers();
     db.TvboxBridgeConfig.autoRecovery = true;
@@ -1709,7 +1847,7 @@ describe('routes', () => {
       searchFromApi.mockImplementation(() => new Promise(() => {}));
       const response = await searchWsRouteGET(makeReq(origin + '/api/search/ws?q=test&playback=1'));
       const events = response.text();
-      await jest.advanceTimersByTimeAsync(5999);
+      await jest.advanceTimersByTimeAsync(11999);
       const signal = searchFromApi.mock.calls[0][2].signal;
       expect(signal.aborted).toBe(false);
       await jest.advanceTimersByTimeAsync(1);

@@ -25,6 +25,11 @@ import {
 } from '@/lib/source-heartbeat';
 import { bridgeSettings } from '@/lib/tvbox/bridge-client';
 import {
+  BridgeSearchStats,
+  createFirstDetailGate,
+  PLAYBACK_BRIDGE_BUDGET_MS,
+} from '@/lib/tvbox/playback-search';
+import {
   BRIDGE_SEARCH_BUDGET_MS,
   getBridgeSites,
 } from '@/lib/tvbox/source-adapters';
@@ -220,27 +225,24 @@ export async function GET(request: NextRequest) {
         return;
       }
 
+      const bridgeDiagnostics = {
+        identityMs: 0,
+        timedOut: false,
+        sites: [] as { source: string; stats: BridgeSearchStats }[],
+      };
+      const yearParam = searchParams.get('year') || '';
+      const year = /^\d{4}$/.test(yearParam) ? yearParam : '';
       const runSiteSearch = async (
         site: (typeof apiSites)[number],
         siteSignal = AbortSignal.any([
           searchSignal,
           AbortSignal.timeout(20000),
         ]),
+        gate?: () => Promise<void>,
       ) => {
         let overloaded = false;
-        try {
-          // 对每个站点，尝试搜索所有关键词
-          const siteResultsPromises = searchQueries.map((q) =>
-            searchFromApi(site, q, {
-              signal: siteSignal,
-              lane: playbackRequest ? 'recovery' : 'interactive',
-              onLocalOverload: () => {
-                overloaded = true;
-              },
-            }),
-          );
-
-          const resultsArrays = await Promise.all(siteResultsPromises);
+        const sent = new Set<string>();
+        const publish = async (resultsArrays: any[][]) => {
           if (siteSignal.aborted || streamClosed) return;
           // NOTE: 展平并去重 —— 强制过滤 null/undefined，防止上游返回非标准结构
           let results = resultsArrays
@@ -250,7 +252,11 @@ export async function GET(request: NextRequest) {
             ) as any[];
           const uniqueMap = new Map();
           results.forEach((r) => uniqueMap.set(r.id, r));
-          results = Array.from(uniqueMap.values());
+          results = Array.from(uniqueMap.values()).filter(
+            (item) => !sent.has(item.id),
+          );
+          if (!results.length && sent.size) return;
+          for (const item of results) sent.add(item.id);
 
           // 成人内容过滤
           let filteredResults: any[] = results;
@@ -315,6 +321,52 @@ export async function GET(request: NextRequest) {
           if (filteredResults.length > 0) {
             allResults.push(...filteredResults);
           }
+        };
+        try {
+          const common = {
+            signal: siteSignal,
+            lane: playbackRequest
+              ? ('recovery' as const)
+              : ('interactive' as const),
+            onLocalOverload: () => {
+              overloaded = true;
+            },
+          };
+          if (!gate) {
+            await publish(
+              await Promise.all(
+                searchQueries.map((q) => searchFromApi(site, q, common)),
+              ),
+            );
+            return;
+          }
+          const stats = new BridgeSearchStats();
+          bridgeDiagnostics.sites.push({ source: site.key, stats });
+          let ready: Promise<void> | undefined;
+          const firstDetailDone = () => (ready ??= gate());
+          try {
+            // Try the original spelling only on a clean miss. This keeps
+            // both spellings within one three-detail allowance per site.
+            for (const q of searchQueries) {
+              const results = await searchFromApi(site, q, {
+                ...common,
+                playbackBridge: {
+                  stats,
+                  year,
+                  firstDetailDone,
+                  emit: (result) => publish([[result]]),
+                },
+              });
+              if (siteSignal.aborted || streamClosed) return;
+              if (results.length || stats.searchHits || stats.partialReason) {
+                if (!sent.size) await publish([results]);
+                return;
+              }
+            }
+            await publish([]);
+          } finally {
+            void firstDetailDone();
+          }
         } catch (error) {
           if (siteSignal.aborted || streamClosed) return;
           console.warn(`搜索失败 ${site.name}:`, error);
@@ -343,14 +395,17 @@ export async function GET(request: NextRequest) {
       // share one deadline, including when the shared identity lookup stalls.
       const searchPromises = apiSites.map((site) => runSiteSearch(site));
       const searchBridgeSites = async () => {
-        const signal = AbortSignal.any([
-          searchSignal,
-          AbortSignal.timeout(BRIDGE_SEARCH_BUDGET_MS),
-        ]);
+        const started = Date.now();
+        const deadline = AbortSignal.timeout(
+          playbackRequest ? PLAYBACK_BRIDGE_BUDGET_MS : BRIDGE_SEARCH_BUDGET_MS,
+        );
+        const signal = AbortSignal.any([searchSignal, deadline]);
         const available = await untilAborted(
           getBridgeSites(username, { playback: playbackRequest }),
           signal,
         );
+        bridgeDiagnostics.identityMs = Date.now() - started;
+        bridgeDiagnostics.timedOut = deadline.aborted;
         if (!available || signal.aborted || streamClosed) return;
         const eligible = available.filter(
           (site) => !(playbackRequest || shouldFilterAdult) || !site.is_adult,
@@ -372,10 +427,16 @@ export async function GET(request: NextRequest) {
           )
             return;
         }
+        const gate = playbackRequest
+          ? createFirstDetailGate(sites.length)
+          : undefined;
         await untilAborted(
-          Promise.allSettled(sites.map((site) => runSiteSearch(site, signal))),
+          Promise.allSettled(
+            sites.map((site) => runSiteSearch(site, signal, gate)),
+          ),
           signal,
         );
+        bridgeDiagnostics.timedOut = deadline.aborted;
       };
       if (firstRoundBridge) searchPromises.push(searchBridgeSites());
 
@@ -385,6 +446,7 @@ export async function GET(request: NextRequest) {
         const completeEvent = `data: ${JSON.stringify({
           type: 'complete',
           totalResults: allResults.length,
+          ...(firstRoundBridge && playbackRequest && { bridgeDiagnostics }),
           completedSources,
           timestamp: Date.now(),
         })}\n\n`;
