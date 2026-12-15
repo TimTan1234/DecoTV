@@ -440,6 +440,26 @@ it('limits same-origin referrers to Bridge files and restores the page on source
   expect(policy()).toBeNull();
 });
 
+it('shows an unknown-year Bridge series for manual switching without admitting another season', async () => {
+  mockParams.set('stype', 'tv');
+  bridgeNetwork({
+    initial: [
+      source('A'),
+      { ...bridgeSource(BX, false), year: 'unknown' },
+      { ...bridgeSource(BY, false), year: 'unknown', title: 'Fixture 第二季' },
+    ],
+  });
+  render(React.createElement(PlayPage));
+  await tick(350);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  play();
+  fireEvent.click(screen.getByRole('button', { name: '换源' }));
+  expect(screen.queryByText(BY, { exact: true })).toBeNull();
+  fireEvent.click(screen.getByText(BX, { exact: true }));
+  await tick(3000);
+  expect(currentUrl()).toContain('/' + BX + '/1.m3u8');
+});
+
 it('B03 autoRecovery=true: a matching Bridge candidate takes over after CMS failure, keeps the position, and the server is asked with auto=1', async () => {
   bridgeNetwork({
     initial: [source('A'), bridgeSource(BX, true)],

@@ -44,6 +44,45 @@ describe('more sources', () => {
     ).toBe(true);
   });
 
+  it('keeps distinct unknown-year Bridge editions with matching titles and episode types', () => {
+    const tv = { title: '唐朝诡事录', year: '2022', searchType: 'tv' };
+    const edition = (count) =>
+      item('bridge_00000000000000aa', String(count), {
+        year: 'unknown',
+        title: '唐朝 · 诡事录',
+        episodes: Array(count).fill('ep'),
+      });
+    const results = [edition(36), edition(40), edition(36), edition(1)];
+    expect(pickNewMoreSources(results, [], tv).map((r) => r.id)).toEqual([
+      '36',
+      '40',
+    ]);
+    const movie = { ...tv, searchType: 'movie' };
+    expect(matchesPlayTarget(edition(1), movie)).toBe(true);
+    expect(matchesPlayTarget(edition(36), movie)).toBe(false);
+    expect(matchesPlayTarget(edition(0), movie)).toBe(false);
+  });
+
+  it('does not relax missing types, other seasons, CMS or conflicting years', () => {
+    const tv = { title: '庆余年', year: '2019', searchType: 'tv' };
+    const result = item('bridge_00000000000000bb', '1', {
+      title: '庆余年',
+      year: 'unknown',
+    });
+    expect(matchesPlayTarget(result, tv)).toBe(true);
+    expect(matchesPlayTarget(result, { ...tv, searchType: '' })).toBe(false);
+    for (const change of [
+      { title: '庆余年 第二季' },
+      { source: 'cms' },
+      { year: '2024' },
+      { year: '' },
+      { episodes: [] },
+      { episodes: ['ep'] },
+    ]) {
+      expect(matchesPlayTarget({ ...result, ...change }, tv)).toBe(false);
+    }
+  });
+
   it('filters and dedupes new sources by source+id', () => {
     const results = [
       item('a', '1'),

@@ -48,13 +48,21 @@ export function matchesPlayTarget(
   result: SearchResult,
   target: { title: string; year: string; searchType?: string },
 ): boolean {
+  const title = normalizePlayTitle(target.title);
+  if (!title || normalizePlayTitle(result.title) !== title) return false;
+
+  const typeMatches =
+    (target.searchType === 'tv' && result.episodes.length > 1) ||
+    (target.searchType === 'movie' && result.episodes.length === 1);
+  if (target.searchType && !typeMatches) return false;
+  if (matchesRequestedYear(result.year || '', target.year)) return true;
+
+  // Bridge may omit the release year. Only accept its explicit placeholder
+  // when the requested media type can be checked against the episode count.
   return (
-    normalizePlayTitle(result.title) === normalizePlayTitle(target.title) &&
-    matchesRequestedYear(result.year || '', target.year) &&
-    (target.searchType
-      ? (target.searchType === 'tv' && result.episodes.length > 1) ||
-        (target.searchType === 'movie' && result.episodes.length === 1)
-      : true)
+    typeMatches &&
+    result.source?.startsWith('bridge_') === true &&
+    result.year?.trim().toLowerCase() === 'unknown'
   );
 }
 
