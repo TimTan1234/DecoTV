@@ -402,11 +402,42 @@ it('B02 autoRecovery=false: the user can still choose an approved Bridge source 
   selectSource(BX);
   await tick(3000);
   expect(currentUrl()).toBe(`https://fixture.example/${BX}/1.m3u8?sig=1`);
+  expect(document.head.querySelector('meta[name="referrer"]')).toBeNull();
   // The manual target is validated without the automatic flag.
   const probes = calls('/api/playback/probe').filter((url) =>
     isRef(url.searchParams.get('url')),
   );
   expect(probes.every((url) => url.searchParams.get('auto') !== '1')).toBe(true);
+});
+
+it('limits same-origin referrers to Bridge files and restores the page on source change and exit', async () => {
+  const file = { playbackUrl: 'https://fixture.example/episode', mediaType: 'file' };
+  const policy = () => document.head.querySelector('meta[name="referrer"]');
+  bridgeNetwork({
+    initial: [source('A'), bridgeSource(BX, false)],
+    resolve: () => json(file),
+    probe: (url, options, evidence) =>
+      json(isRef(url.searchParams.get('url')) ? { ...evidence, ...file } : evidence),
+  });
+  const view = render(React.createElement(PlayPage));
+  await tick(350);
+  expect(policy()).toBeNull();
+  play();
+  selectSource(BX);
+  await tick(3000);
+  expect(currentUrl()).toBe(file.playbackUrl);
+  expect(policy()?.content).toBe('same-origin');
+  play();
+  selectSource('A');
+  await tick(3000);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  expect(policy()).toBeNull();
+  play();
+  selectSource(BX);
+  await tick(3000);
+  expect(policy()?.content).toBe('same-origin');
+  view.unmount();
+  expect(policy()).toBeNull();
 });
 
 it('B03 autoRecovery=true: a matching Bridge candidate takes over after CMS failure, keeps the position, and the server is asked with auto=1', async () => {

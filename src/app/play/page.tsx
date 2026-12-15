@@ -50,6 +50,7 @@ import {
 import { SearchResult } from '@/lib/types';
 import { generateCacheKey, globalCache } from '@/lib/unified-cache';
 import { useAudioTracks } from '@/hooks/play/useAudioTracks';
+import { useBridgeFileReferrer } from '@/hooks/play/useBridgeFileReferrer';
 import { usePlayKeyboardAndWakeLock } from '@/hooks/play/usePlayKeyboardAndWakeLock';
 import {
   extractMetadataYear,
@@ -256,6 +257,7 @@ function PlayPageClient() {
 
   // 视频播放地址
   const [videoUrl, setVideoUrl] = useState('');
+  useBridgeFileReferrer(currentSource, videoUrl);
   const [playbackIntent, setPlaybackIntent] = useState<{
     generation: number;
     kind: PlaybackIntentKind;
