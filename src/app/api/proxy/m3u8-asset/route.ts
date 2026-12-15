@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { NextResponse } from 'next/server';
 
+import { normalizeHlsSegment } from '@/lib/hls-segment';
 import { verifyM3U8ProxySignature } from '@/lib/m3u8-proxy';
 import {
   fetchWithValidatedRedirects,
@@ -325,7 +326,21 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
     headers.set('Accept-Ranges', 'bytes');
   }
 
-  return new Response(method === 'HEAD' ? null : upstream.body, {
+  let body: ReadableStream<Uint8Array> | null =
+    method === 'HEAD' ? null : upstream.body;
+  // HLS byte ranges refer to the original resource. Keep their offsets intact.
+  if (
+    body &&
+    kind === 'segment' &&
+    upstream.status === 200 &&
+    !request.headers.has('range') &&
+    !headers.has('Content-Range')
+  ) {
+    if (upstream.headers.has('content-encoding'))
+      headers.delete('Content-Length');
+    body = await normalizeHlsSegment(body, headers);
+  }
+  return new Response(body, {
     status: upstream.status,
     headers,
   });

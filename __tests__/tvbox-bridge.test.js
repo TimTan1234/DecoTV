@@ -674,6 +674,22 @@ describe('source-adapters', () => {
     expect(body).toMatchObject({ sourceId: 'demo', revision: 1, identity: IDENTITY });
   });
 
+  test('Bridge detail queue overload is reported even when search succeeded', async () => {
+    const site = bridgeApiSites(db, { revision: 1, identity: IDENTITY })[0];
+    fetchMock.mockResolvedValueOnce(
+      makeJsonResponse({ items: [{ videoId: 'v-1', title: 'Alpha' }] }),
+    );
+    const detail = jest.spyOn(bridgeApi, 'detail')
+      .mockRejectedValueOnce(new PublicHttpError('overloaded'));
+    const onLocalOverload = jest.fn();
+    try {
+      expect(await searchBridge(site, 'Alpha', { skipCache: true, onLocalOverload })).toEqual([]);
+      expect(onLocalOverload).toHaveBeenCalledTimes(1);
+    } finally {
+      detail.mockRestore();
+    }
+  });
+
   test('searchBridge fetches details for top 3 title matches, drops failed details, honors includeUnplayable, caches hits and timeouts', async () => {
     const site = bridgeApiSites(db, { revision: 1, identity: IDENTITY })[0];
     const items = [
@@ -1706,7 +1722,47 @@ describe('P1B round 2', () => {
     ).toBe(true);
   });
 
-  test('/api/search returns CMS results after a short grace when a Bridge site hangs, and Bridge faults never remove CMS results', async () => {
+  test('/api/search keeps a 4s Bridge hit despite a fast overloaded CMS', async () => {
+    jest.useFakeTimers();
+    getAvailableApiSites.mockResolvedValue([
+      { key: 'cms-1', name: 'CMS 1', api: 'https://cms1.example/api.php/provide/vod/' },
+    ]);
+    searchFromApi.mockImplementation(async (site, query, options) => {
+      if (!site.bridgeSourceId) {
+        options.onLocalOverload();
+        return [];
+      }
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      options.signal.throwIfAborted();
+      return [{ id: '1', title: 'test', source: site.key, episodes: ['ep1'] }];
+    });
+    const pending = searchRouteGET(makeReq(`${origin}/api/search?q=test`));
+    await jest.advanceTimersByTimeAsync(4100);
+    const body = await (await pending).json();
+    expect(body.results.map((r) => r.source)).toContain(DEMO_KEY);
+    expect(body.overloadSources).toEqual(['cms']);
+    expect(body.bridgeTimedOut).toBeUndefined();
+  });
+
+  test('/api/search exposes simultaneous overload and Bridge timeout', async () => {
+    jest.useFakeTimers();
+    getAvailableApiSites.mockResolvedValue([
+      { key: 'cms-1', name: 'CMS 1', api: 'https://cms1.example/api.php/provide/vod/' },
+    ]);
+    searchFromApi.mockImplementation(async (site, query, options) => {
+      options.onLocalOverload();
+      return site.bridgeSourceId ? new Promise(() => {}) : [];
+    });
+    const pending = searchRouteGET(makeReq(`${origin}/api/search?q=test`));
+    await jest.advanceTimersByTimeAsync(5800);
+    expect(await (await pending).json()).toMatchObject({
+      partialReason: 'local-overload',
+      overloadSources: ['bridge', 'cms'],
+      bridgeTimedOut: true,
+    });
+  });
+
+  test('/api/search returns CMS results within the total budget when a Bridge site hangs, and Bridge faults never remove CMS results', async () => {
     jest.useFakeTimers();
     getAvailableApiSites.mockResolvedValue([
       { key: 'cms-1', name: 'CMS 1', api: 'https://cms1.example/api.php/provide/vod/' },
@@ -1727,7 +1783,7 @@ describe('P1B round 2', () => {
     );
     await jest.advanceTimersByTimeAsync(2000);
     expect(settled).toBe(false);
-    await jest.advanceTimersByTimeAsync(600);
+    await jest.advanceTimersByTimeAsync(3800);
     expect(settled).toBe(true);
     const body = await (await pending).json();
     expect(body.results.map((r) => r.source)).toEqual(['cms-1']);
@@ -2138,8 +2194,8 @@ describe('P2-01 parallel CMS search & P2-02 identity failure backoff and stalene
     await jest.advanceTimersByTimeAsync(10);
     expect(cmsStarted).toBe(true);
 
-    // Finishes after the 2500ms grace window with CMS results intact
-    await jest.advanceTimersByTimeAsync(2600);
+    // Finishes within the 6s total budget with CMS results intact
+    await jest.advanceTimersByTimeAsync(5800);
     const body = await (await pending).json();
     expect(body.results.map((r) => r.source)).toEqual(['cms-1']);
     expect(body.partialReason).toBe('bridge-timeout');

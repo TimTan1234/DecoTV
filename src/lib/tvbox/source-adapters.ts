@@ -12,6 +12,7 @@ import { BRIDGE_EPISODE_PATH } from './bridge-policy';
 import type { AdminConfig } from '../admin.types';
 import { type ApiSite, getConfig, getUserEnabledApiKeys } from '../config';
 import { getM3U8ProxySecret } from '../m3u8-proxy';
+import { PublicHttpError } from '../public-http-queue';
 import { getCachedSearchPage, setCachedSearchPage } from '../search-cache';
 import type { SearchResult } from '../types';
 
@@ -672,6 +673,7 @@ export async function searchBridge(
     includeUnplayable?: boolean;
     skipCache?: boolean;
     budgetMs?: number;
+    onLocalOverload?: () => void;
   } = {},
 ): Promise<SearchResult[]> {
   // Results of different plugin identities never share a cache entry.
@@ -738,7 +740,11 @@ export async function searchBridge(
       getBridgeDetail(site, encodeBridgeVideoId(item.videoId), {
         signal,
         timeoutMs: Math.min(DETAIL_TIMEOUT_MS, left()),
-      }).catch(() => null),
+      }).catch((error) => {
+        if (error instanceof PublicHttpError && error.code === 'overloaded')
+          options.onLocalOverload?.();
+        return null;
+      }),
     ),
   );
   options.signal?.throwIfAborted();

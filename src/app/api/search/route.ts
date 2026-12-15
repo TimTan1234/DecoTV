@@ -25,8 +25,6 @@ import {
 } from '@/lib/video-quality';
 import { yellowWords } from '@/lib/yellow';
 
-/** How long a finished CMS answer waits for Bridge sites still searching. */
-const BRIDGE_SEARCH_GRACE_MS = 2500;
 /** Margin reserved for response assembly so Bridge wait never overshoots its budget. */
 const BRIDGE_RESPONSE_MARGIN_MS = 250;
 
@@ -110,7 +108,7 @@ export async function GET(request: NextRequest) {
 
   // 添加超时控制和错误处理，避免慢接口拖累整体响应
   // 对每个站点，尝试搜索所有关键词
-  let overloaded = false;
+  const overloadSources = new Set<'cms' | 'bridge'>();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)]);
   const searchSite = (
     site: (typeof cmsSites)[number],
@@ -120,7 +118,7 @@ export async function GET(request: NextRequest) {
       searchFromApi(site, q, {
         signal: siteSignal,
         onLocalOverload: () => {
-          overloaded = true;
+          overloadSources.add(site.bridgeSourceId ? 'bridge' : 'cms');
         },
       }).catch((err) => {
         console.warn(`搜索失败 ${site.name} (query: ${q}):`, err.message);
@@ -130,8 +128,7 @@ export async function GET(request: NextRequest) {
   // Start CMS searches immediately; never block them on Bridge identity cold start.
   const searchPromises = cmsSites.flatMap((site) => searchSite(site));
   // Bridge identity lookup, queuing, search and detail fan-out run in parallel
-  // within Bridge's own total budget; once CMS finishes, Bridge gets at most
-  // BRIDGE_SEARCH_GRACE_MS.
+  // within one deadline. Fast CMS responses must not shorten that budget.
   const bridgeResults: any[][] = [];
   let resolvedBridgeSites: typeof cmsSites = [];
   const bridgeController = new AbortController();
@@ -191,11 +188,10 @@ export async function GET(request: NextRequest) {
         bridgeLate = bridgeTimedOut;
       } else {
         const elapsed = Date.now() - requestStartedAt;
-        const remainingForResponse = Math.max(
+        const graceMs = Math.max(
           0,
           BRIDGE_SEARCH_BUDGET_MS - BRIDGE_RESPONSE_MARGIN_MS - elapsed,
         );
-        const graceMs = Math.min(BRIDGE_SEARCH_GRACE_MS, remainingForResponse);
         if (graceMs <= 0) {
           bridgeLate = true;
           bridgeController.abort();
@@ -269,8 +265,12 @@ export async function GET(request: NextRequest) {
             !hasTitleMatch(flattenedResults, normalizedQuery || query),
         };
 
-    const partial = overloaded
-      ? { partialReason: 'local-overload' }
+    const partial = overloadSources.size
+      ? {
+          partialReason: 'local-overload',
+          overloadSources: [...overloadSources].sort(),
+          ...(bridgeLate && { bridgeTimedOut: true }),
+        }
       : bridgeLate
         ? { partialReason: 'bridge-timeout' }
         : {};
