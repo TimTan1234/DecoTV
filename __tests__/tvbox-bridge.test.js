@@ -85,7 +85,10 @@ const {
   bridgeEpisodeReference,
   referenceMatchesSite,
 } = require('@/lib/tvbox/source-adapters');
-const { resolveBridgeEpisode } = require('@/lib/tvbox/playback-cache');
+const {
+  mediaHeaderPolicy,
+  resolveBridgeEpisode,
+} = require('@/lib/tvbox/playback-cache');
 
 const { GET: resolveRouteGET } = require('@/app/api/playback/resolve/route');
 const { GET: probeRouteGET } = require('@/app/api/playback/probe/route');
@@ -866,7 +869,45 @@ describe('playback-cache', () => {
     epRef = signedRef();
   });
 
-  test('rejects private IP, credentialed URL, unknown type, non-Referer headers (ignores User-Agent), and file+Referer', async () => {
+  test('discards optional HLS Origin and preserves only Referer', () => {
+    expect(
+      mediaHeaderPolicy(
+        {
+          Origin: 'https://plugin.example/',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+          Referer: 'https://ref.example/',
+        },
+        'hls',
+      ),
+    ).toStrictEqual({ referer: 'https://ref.example/' });
+    expect(
+      mediaHeaderPolicy('{"oRiGiN":"http://plugin.example:8080"}', 'hls'),
+    ).toEqual({});
+  });
+
+  test.each([
+    ['file', { Origin: 'https://plugin.example' }],
+    ['hls', { Origin: 'null' }],
+    ['hls', { Origin: 'ftp://plugin.example' }],
+    ['hls', { Origin: 'https://plugin.example:99999' }],
+    ['hls', { Origin: 'https://user@plugin.example' }],
+    ['hls', { Origin: 'https://plugin.example/path' }],
+    ['hls', { Origin: 'https://plugin.example?x=1' }],
+    ['hls', { Origin: 'https://plugin.example\r\n' }],
+    ['hls', { Origin: 123 }],
+    ['hls', { Origin: 'https://plugin.example', Cookie: 'a=b' }],
+    ['hls', { Origin: 'https://plugin.example', Authorization: 'test' }],
+    ['hls', { Origin: 'https://plugin.example', 'X-Test': 'test' }],
+  ])(
+    'rejects unsupported Origin or accompanying headers (%#)',
+    (type, headers) => {
+      expect(() => mediaHeaderPolicy(headers, type)).toThrow(
+        expect.objectContaining({ code: 'unsupported-headers' }),
+      );
+    },
+  );
+
+  test('rejects private IP, credentialed URL, unknown type, unsupported headers and file+Referer', async () => {
     // Private IP
     fetchMock.mockResolvedValueOnce(
       makeJsonResponse({ type: 'hls', url: 'http://127.0.0.1/a.m3u8' }),
@@ -1237,7 +1278,11 @@ describe('routes', () => {
       makeJsonResponse({
         type: 'hls',
         url: 'https://cdn.example/video.m3u8',
-        headers: { Referer: 'https://ref.example/' },
+        headers: {
+          Origin: 'https://plugin.example',
+          Referer: 'https://ref.example/',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        },
       }),
     );
     const okRes = await resolveRouteGET(
@@ -1247,6 +1292,7 @@ describe('routes', () => {
     );
     expect(okRes.status).toBe(200);
     const body = await okRes.json();
+    expect(JSON.stringify(body)).not.toContain('plugin.example');
     expect(body.proxied).toBe(true);
     expect(body.playbackUrl).toContain('/api/proxy/m3u8-filter?');
     expect(body.playbackUrl).toContain('sig=');

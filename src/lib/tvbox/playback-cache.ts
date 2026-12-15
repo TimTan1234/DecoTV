@@ -258,9 +258,9 @@ const BROWSER_UA = /^Mozilla\/5\.0 \(/;
 
 /**
  * Header allow-list. Referer can be honoured through the signed HLS proxy;
- * a browser-like User-Agent is equivalent to what the browser sends. Any
- * other header, a non-browser User-Agent or a Referer on file media cannot
- * be honoured and is a structured refusal, never silently dropped.
+ * browser-like User-Agent values need no override. Some HLS plugins also
+ * supply an optional Origin. Accept only an HTTP(S) origin (optional final
+ * slash) and discard it before caching. Reject all other headers.
  */
 export function mediaHeaderPolicy(
   raw: unknown,
@@ -285,6 +285,14 @@ export function mediaHeaderPolicy(
     if (typeof value !== 'string' || value.length > 2048)
       throw new BridgeError('unsupported-headers', 'play');
     if (header === 'user-agent' && BROWSER_UA.test(value)) continue;
+    if (
+      header === 'origin' &&
+      mediaType === 'hls' &&
+      /^https?:\/\/[^\s/?#@\\]+\/?$/i.test(value) &&
+      URL.canParse(value)
+    ) {
+      continue;
+    }
     if (
       header === 'referer' &&
       /^https?:\/\//i.test(value) &&
