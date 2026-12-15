@@ -1910,6 +1910,18 @@ function PlayPageClient() {
         loading.end - loading.start,
         hls.levels[data.frag.level]?.bitrate || 0,
       );
+      // A memory hit or an in-flight join measures only the last hop.
+      if (data.frag.url?.includes('&pfid=')) {
+        const transport = data.networkDetails as
+          | { getResponseHeader(name: string): string | null }
+          | Response
+          | null;
+        const prefetch =
+          transport && 'getResponseHeader' in transport
+            ? transport.getResponseHeader('X-DecoTV-Prefetch')
+            : transport?.headers?.get('X-DecoTV-Prefetch');
+        if (prefetch === 'hit' || prefetch === 'join') return;
+      }
       recordSourceThroughput(
         currentSourceRef.current,
         loaded,

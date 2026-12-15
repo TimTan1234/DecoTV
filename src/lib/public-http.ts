@@ -7,9 +7,11 @@ import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 import {
+  acquireMediaHost,
   createHttpLane,
   HTTP_LANES,
   type HttpLane,
+  prefetchEnabled,
   PublicHttpError,
 } from './public-http-queue';
 import { isPrivateAddress, isPublicHttpUrl } from './url-guard';
@@ -150,6 +152,11 @@ export async function fetchPublicHttp(
     if (safeHeaders.has(key)) headers[key] = value;
   });
   let release: (() => void) | undefined;
+  let releaseHost: (() => void) | undefined;
+  const finish = () => {
+    releaseHost?.();
+    release?.();
+  };
   let streaming = false;
   const failure = (error: unknown) => {
     if (
@@ -203,6 +210,16 @@ export async function fetchPublicHttp(
           }
         }
       }
+      if (
+        options.lane === 'prefetch' ||
+        (options.lane === 'media' && prefetchEnabled())
+      ) {
+        releaseHost = await acquireMediaHost(
+          url.hostname,
+          options.lane === 'prefetch',
+          signal,
+        );
+      }
       const message = await new Promise<IncomingMessage>((resolve, reject) => {
         const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
         const requestOptions = {
@@ -225,6 +242,8 @@ export async function fetchPublicHttp(
       const status = message.statusCode || 502;
       if (redirectStatuses.has(status) && message.headers.location) {
         message.destroy();
+        releaseHost?.();
+        releaseHost = undefined;
         try {
           current = new URL(message.headers.location, url).href;
         } catch {
@@ -276,7 +295,7 @@ export async function fetchPublicHttp(
         streaming = true;
         void pipeline(streams, { signal })
           .catch(() => undefined)
-          .finally(release);
+          .finally(finish);
         const reader = (
           Readable.toWeb(output) as ReadableStream<Uint8Array<ArrayBuffer>>
         ).getReader();
@@ -310,6 +329,6 @@ export async function fetchPublicHttp(
   } catch (error) {
     throw failure(error);
   } finally {
-    if (!streaming) release?.();
+    if (!streaming) finish();
   }
 }

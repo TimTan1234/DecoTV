@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { NextResponse } from 'next/server';
 
+import { closePlayback, prefetchSegment } from '@/lib/hls-prefetch';
 import { normalizeHlsSegment } from '@/lib/hls-segment';
 import { verifyM3U8ProxySignature } from '@/lib/m3u8-proxy';
 import {
@@ -37,7 +38,7 @@ function withCorsHeaders(headers: Headers) {
   );
   headers.set(
     'Access-Control-Expose-Headers',
-    `Content-Length, Content-Range, Accept-Ranges, Content-Type, ${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
+    `Content-Length, Content-Range, Accept-Ranges, Content-Type, X-DecoTV-Prefetch, X-DecoTV-Prefetch-Stats, ${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
   );
 }
 
@@ -245,9 +246,14 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
     pushAttempt(attemptReferer, DESKTOP_UA, false);
   }
 
-  let upstream: Response | null = null;
+  const prefetch =
+    segment && (!range || fetchWhole)
+      ? prefetchSegment(request, decodedUrl, referer, requestUa)
+      : undefined;
+  const reuse = await prefetch?.read();
+  let upstream: Response | null = reuse ?? null;
   let lastErrorTimeout = false;
-  for (const [index, attempt] of attempts
+  for (const [index, attempt] of (reuse ? [] : attempts)
     .slice(0, MAX_UPSTREAM_ATTEMPTS)
     .entries()) {
     try {
@@ -272,6 +278,7 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
           },
         );
       let response = await fetchAsset();
+      prefetch?.onStatus(response.status);
       // A partial PNG cannot be normalized in isolation. Ignore the client
       // range and return a full 200 instead of mixing raw and stripped offsets.
       if (
@@ -333,6 +340,11 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
     kind === 'key' ? 'public, max-age=3600' : 'no-cache',
   );
   headers.set('Vary', 'Range');
+  if (prefetch) {
+    headers.set('Cache-Control', 'private, no-store');
+    headers.set('X-DecoTV-Prefetch', reuse ? prefetch.status : 'miss');
+    headers.set('X-DecoTV-Prefetch-Stats', prefetch.stats());
+  }
   copyHeader(upstream.headers, headers, 'content-type', 'Content-Type');
   copyHeader(upstream.headers, headers, 'content-length', 'Content-Length');
   copyHeader(upstream.headers, headers, 'content-range', 'Content-Range');
@@ -375,6 +387,11 @@ export async function OPTIONS() {
   const headers = new Headers();
   withCorsHeaders(headers);
   return new Response(null, { status: 204, headers });
+}
+
+export async function DELETE(request: Request) {
+  closePlayback(request);
+  return new Response(null, { status: 204 });
 }
 
 export async function HEAD(request: Request) {

@@ -7,6 +7,7 @@ import {
   filterM3U8WithBypass,
 } from '@/lib/ad-filter';
 import { getConfig } from '@/lib/config';
+import { playbackToken, registerVod } from '@/lib/hls-prefetch';
 import {
   getBaseUrl,
   resolveUrl,
@@ -69,6 +70,8 @@ function buildProxyUrl(
     '/api/proxy/m3u8-filter',
     getEffectiveRequestOrigin(request),
   );
+  const player = playbackToken(request);
+  if (player) proxyUrl.searchParams.set('pf', player);
   proxyUrl.searchParams.set('url', upstreamUrl);
   if (referer) proxyUrl.searchParams.set('referer', referer);
   if (signature) proxyUrl.searchParams.set('sig', signature);
@@ -573,6 +576,7 @@ export async function GET(request: Request) {
     } else {
       body = rewritten;
     }
+    if (shouldProxyMediaAssets()) body = registerVod(request, body);
   }
 
   const headers = new Headers();
@@ -580,7 +584,10 @@ export async function GET(request: Request) {
     'Content-Type',
     upstream.headers.get('Content-Type') || 'application/vnd.apple.mpegurl',
   );
-  headers.set('Cache-Control', 'no-cache');
+  headers.set(
+    'Cache-Control',
+    playbackToken(request) ? 'private, no-store' : 'no-cache',
+  );
   headers.set('Access-Control-Allow-Origin', '*');
   headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'Content-Type, Range, Accept');

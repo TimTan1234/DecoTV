@@ -148,18 +148,47 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
     directState.current = { active: directActive, url: directUrl || '' };
     const effectiveSrc = directActive && directUrl ? directUrl : src;
 
+    // Only real playback opts in. Probe requests and direct CDN URLs stay untouched.
+    const playback = useMemo(() => {
+      if (!effectiveSrc || typeof window === 'undefined') return;
+      try {
+        const url = new URL(effectiveSrc, window.location.href);
+        if (
+          url.origin !== window.location.origin ||
+          url.pathname !== '/api/proxy/m3u8-filter'
+        )
+          return;
+        const token = Array.from(
+          crypto.getRandomValues(new Uint8Array(16)),
+          (byte) => byte.toString(16).padStart(2, '0'),
+        ).join('');
+        url.searchParams.set('pf', token);
+        return { url: url.toString(), token };
+      } catch {
+        return;
+      }
+    }, [effectiveSrc]);
+    useEffect(() => {
+      if (!playback) return;
+      return () => {
+        void fetch('/api/proxy/m3u8-asset?pf=' + playback.token, {
+          method: 'DELETE',
+          keepalive: true,
+        }).catch(() => undefined);
+      };
+    }, [playback]);
     const source = useMemo(
       () =>
         effectiveSrc
           ? {
-              src: effectiveSrc,
+              src: playback?.url ?? effectiveSrc,
               // 直连和代理均使用原始地址判断媒体类型
               type: isLikelyHlsUrl(src)
                 ? ('application/x-mpegurl' as const)
                 : ('video/mp4' as const),
             }
           : undefined,
-      [effectiveSrc, src],
+      [effectiveSrc, playback, src],
     );
 
     // 起播源确定后提前建立到清单主机的连接（首个分片主机在清单加载后处理）
