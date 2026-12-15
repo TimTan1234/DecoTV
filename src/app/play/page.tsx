@@ -980,7 +980,11 @@ function PlayPageClient() {
                 if (!data) continue;
                 try {
                   const message = JSON.parse(data);
-                  if (active && message.type === 'start')
+                  if (
+                    active &&
+                    (message.type === 'start' ||
+                      message.type === 'bridge_sites')
+                  )
                     searchBudget.record(
                       null,
                       message.totalSources,

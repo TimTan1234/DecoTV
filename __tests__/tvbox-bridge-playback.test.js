@@ -460,6 +460,25 @@ it('shows an unknown-year Bridge series for manual switching without admitting a
   expect(currentUrl()).toContain('/' + BX + '/1.m3u8');
 });
 
+it('appends a late first-round Bridge site to the switcher while CMS keeps playing', async () => {
+  network({
+    firstRound: () => stream([
+      start(1),
+      found(0, source('A')),
+      [100, {type: 'bridge_sites', totalSources: 2, sites: [{key: BX, apiKey: 'bridge-api'}]}],
+      found(4900, bridgeSource(BX, true)),
+    ]),
+  });
+  render(React.createElement(PlayPage));
+  await tick(350);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  play();
+  await tick(5000);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  fireEvent.click(screen.getByRole('button', { name: '换源' }));
+  expect(screen.getByText(BX, {exact:true})).toBeInTheDocument();
+});
+
 it('B03 autoRecovery=true: a matching Bridge candidate takes over after CMS failure, keeps the position, and the server is asked with auto=1', async () => {
   bridgeNetwork({
     initial: [source('A'), bridgeSource(BX, true)],

@@ -1536,7 +1536,7 @@ describe('routes', () => {
     expect(db.TvboxBridgeConfig.sources).toEqual([]);
   });
 
-  test('/api/search and /api/search/ws place Bridge outside CMS top-N, exclude from playback=1 first round, append to continuation only with autoRecovery, and filter adult', async () => {
+  test('/api/search and /api/search/ws place Bridge outside CMS top-N, gate both playback rounds on autoRecovery, and filter adult', async () => {
     const cmsSites = Array.from({ length: 10 }, (_, i) => ({
       key: `cms-${i}`,
       name: `CMS ${i}`,
@@ -1556,7 +1556,7 @@ describe('routes', () => {
     expect(searchedKeys).not.toContain(ADULT_KEY);
     expect(searchedKeys.filter((k) => k.startsWith('cms-')).length).toBe(10);
 
-    // /api/search/ws playback=1 first round: no Bridge
+    // /api/search/ws playback=1 first round: no Bridge when autoRecovery is off
     searchFromApi.mockClear();
     const wsFirst = await searchWsRouteGET(
       makeReq(`${origin}/api/search/ws?q=test&playback=1`),
@@ -1585,6 +1585,93 @@ describe('routes', () => {
     const contKeys = searchFromApi.mock.calls.map((c) => c[0].key);
     expect(contKeys).toContain(DEMO_KEY);
     expect(contKeys).not.toContain(ADULT_KEY);
+  });
+
+  test('playback streams CMS before a slow Bridge, then registers it for expansion deduplication', async () => {
+    db.TvboxBridgeConfig.autoRecovery = true;
+    db.TvboxBridgeConfig.sources.push({
+      id: 'adult-demo', key: ADULT_KEY, name: 'Adult Demo', is_adult: true,
+    });
+    getAvailableApiSites.mockResolvedValue([
+      { key: 'cms', name: 'CMS', api: 'https://cms.example/api' },
+    ]);
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    searchFromApi.mockImplementation((site) =>
+      site.bridgeSourceId ? pending : Promise.resolve([]),
+    );
+    const response = await searchWsRouteGET(
+      makeReq(origin + '/api/search/ws?q=test&playback=1&adult=1'),
+    );
+    const reader = response.body.getReader();
+    const read = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).slice(6));
+    const start = await read();
+    expect(start).toMatchObject({type:'start', totalSources:1});
+    const early = [await read(), await read()];
+    expect(early).toContainEqual(expect.objectContaining({type:'source_result',source:'cms'}));
+    const extra = early.find((event) => event.type === 'bridge_sites');
+    expect(extra.totalSources).toBe(2);
+    expect(extra.sites.map((site) => site.key)).toEqual([DEMO_KEY]);
+    expect(searchFromApi.mock.calls.map(([site,,options]) => [site.key,options.lane]))
+      .toEqual([['cms','recovery'],[DEMO_KEY,'recovery']]);
+    release([{id:'v', title:'test', source:DEMO_KEY, episodes:['ep']}]);
+    expect(await read()).toMatchObject({type:'source_result',source:DEMO_KEY,results:[{id:'v'}]});
+    expect(await read()).toMatchObject({type:'complete',completedSources:2});
+    const {PlaybackSearchBudget} = require('@/lib/player/playback-session');
+    const budget = new PlaybackSearchBudget();
+    budget.record(null,start.totalSources,start.sites);
+    budget.record(null,extra.totalSources,extra.sites);
+    searchFromApi.mockClear();
+    await (await searchWsRouteGET(makeReq(origin + budget.url('test',0)))).text();
+    expect(searchFromApi).not.toHaveBeenCalled();
+  });
+
+  test('playback emits CMS during cold identity lookup and respects autoRecovery being switched off', async () => {
+    db.TvboxBridgeConfig.autoRecovery = true;
+    resetBridgeIdentity();
+    let releaseIdentity;
+    globalThis.decotvTvboxBridgeV2.identityPending = new Promise((resolve) => {
+      releaseIdentity = resolve;
+    });
+    getAvailableApiSites.mockResolvedValue([
+      { key: 'cms', name: 'CMS', api: 'https://cms.example/api' },
+    ]);
+    searchFromApi.mockResolvedValue([]);
+    const response = await searchWsRouteGET(
+      makeReq(origin + '/api/search/ws?q=test&playback=1'),
+    );
+    const reader = response.body.getReader();
+    await reader.read(); // start
+    const cms = await reader.read();
+    expect(new TextDecoder().decode(cms.value)).toContain('"source":"cms"');
+    db.TvboxBridgeConfig.autoRecovery = false;
+    releaseIdentity({ revision: 1, identity: IDENTITY });
+    const complete = await reader.read();
+    expect(new TextDecoder().decode(complete.value)).toContain('"type":"complete"');
+    expect(searchFromApi.mock.calls.map(([site]) => site.key)).toEqual(['cms']);
+  });
+
+  test('playback bounds a stalled Bridge even with zero CMS sites', async () => {
+    jest.useFakeTimers();
+    db.TvboxBridgeConfig.autoRecovery = true;
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const c = new AbortController();
+      setTimeout(() => c.abort(), ms);
+      return c.signal;
+    });
+    try {
+      searchFromApi.mockImplementation(() => new Promise(() => {}));
+      const response = await searchWsRouteGET(makeReq(origin + '/api/search/ws?q=test&playback=1'));
+      const events = response.text();
+      await jest.advanceTimersByTimeAsync(5999);
+      const signal = searchFromApi.mock.calls[0][2].signal;
+      expect(signal.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      expect(await events).toContain('"type":"complete"');
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   test('findApiSite locates approved Bridge site and /api/detail accepts b-prefixed encoded ID', async () => {

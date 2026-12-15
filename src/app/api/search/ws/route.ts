@@ -12,6 +12,7 @@ import { rewriteEpisodesForAdFilterMany } from '@/lib/episode-rewriter';
 import {
   dedupeSearchSites,
   PLAYBACK_SEARCH_DEFAULTS,
+  untilAborted,
 } from '@/lib/player/playback-session';
 import {
   getExpansionSources,
@@ -98,6 +99,10 @@ export async function GET(request: NextRequest) {
       .update(api.trim().replace(/\/$/, '').toLowerCase())
       .digest('hex')
       .slice(0, 24);
+  const siteIdentity = (site: { key: string; api: string }) => ({
+    key: site.key,
+    apiKey: apiKey(site.api),
+  });
   const canFilterSeen = seenSites.size > 0 || seenApis.size > 0;
   const continuation = playback
     ? await getPlaybackExpansionSources(
@@ -106,9 +111,9 @@ export async function GET(request: NextRequest) {
         firstRoundSites,
       )
     : [];
-  const interactiveBridge =
+  const firstRoundBridge =
     !expand &&
-    !playbackRequest &&
+    (!playbackRequest || config.TvboxBridgeConfig?.autoRecovery === true) &&
     Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings());
   const apiSites = playback
     ? canFilterSeen
@@ -177,10 +182,7 @@ export async function GET(request: NextRequest) {
         totalSources: apiSites.length,
         ...(playbackRequest
           ? {
-              sites: apiSites.map((site) => ({
-                key: site.key,
-                apiKey: apiKey(site.api),
-              })),
+              sites: apiSites.map(siteIdentity),
             }
           : {}),
         resolutionFilter: resolutionFilter.minLevel
@@ -201,7 +203,7 @@ export async function GET(request: NextRequest) {
       const allResults: any[] = [];
 
       // 没有可搜的源（例如 expand=1 但候选池为空）：直接完成，否则流永远不会关闭
-      if (apiSites.length === 0 && !interactiveBridge) {
+      if (apiSites.length === 0 && !firstRoundBridge) {
         const completeEvent = `data: ${JSON.stringify({
           type: 'complete',
           totalResults: 0,
@@ -220,15 +222,14 @@ export async function GET(request: NextRequest) {
 
       const runSiteSearch = async (
         site: (typeof apiSites)[number],
-        timeoutMs = 20000,
+        siteSignal = AbortSignal.any([
+          searchSignal,
+          AbortSignal.timeout(20000),
+        ]),
       ) => {
         let overloaded = false;
         try {
           // 对每个站点，尝试搜索所有关键词
-          const siteSignal = AbortSignal.any([
-            searchSignal,
-            AbortSignal.timeout(timeoutMs),
-          ]);
           const siteResultsPromises = searchQueries.map((q) =>
             searchFromApi(site, q, {
               signal: siteSignal,
@@ -240,6 +241,7 @@ export async function GET(request: NextRequest) {
           );
 
           const resultsArrays = await Promise.all(siteResultsPromises);
+          if (siteSignal.aborted || streamClosed) return;
           // NOTE: 展平并去重 —— 强制过滤 null/undefined，防止上游返回非标准结构
           let results = resultsArrays
             .flat()
@@ -294,6 +296,7 @@ export async function GET(request: NextRequest) {
               filteredResults,
               request,
             );
+            if (siteSignal.aborted || streamClosed) return;
             const sourceEvent = `data: ${JSON.stringify({
               type: 'source_result',
               source: site.key,
@@ -313,6 +316,7 @@ export async function GET(request: NextRequest) {
             allResults.push(...filteredResults);
           }
         } catch (error) {
+          if (siteSignal.aborted || streamClosed) return;
           console.warn(`搜索失败 ${site.name}:`, error);
 
           // 发送源错误事件
@@ -335,28 +339,48 @@ export async function GET(request: NextRequest) {
         }
       };
 
-      // 为每个 CMS 源立即创建搜索 Promise；交互式 Bridge 身份读取与搜索并行，
-      // 绝不阻塞 CMS 首批 SSE 结果。
+      // Start CMS immediately. Bridge identity, queueing and detail requests
+      // share one deadline, including when the shared identity lookup stalls.
       const searchPromises = apiSites.map((site) => runSiteSearch(site));
-      const bridgeTask = interactiveBridge
-        ? (async () => {
-            const startedAt = Date.now();
-            const bridgeSites = (await getBridgeSites(username)).filter(
-              (site) => !shouldFilterAdult || !site.is_adult,
-            );
-            if (!bridgeSites.length || streamClosed || searchSignal.aborted)
-              return;
-            const remainingBudget =
-              BRIDGE_SEARCH_BUDGET_MS - (Date.now() - startedAt);
-            if (remainingBudget <= 0) return;
-            await Promise.allSettled(
-              bridgeSites.map((site) => runSiteSearch(site, remainingBudget)),
-            );
-          })().catch(() => undefined)
-        : Promise.resolve();
+      const searchBridgeSites = async () => {
+        const signal = AbortSignal.any([
+          searchSignal,
+          AbortSignal.timeout(BRIDGE_SEARCH_BUDGET_MS),
+        ]);
+        const available = await untilAborted(
+          getBridgeSites(username, { playback: playbackRequest }),
+          signal,
+        );
+        if (!available || signal.aborted || streamClosed) return;
+        const eligible = available.filter(
+          (site) => !(playbackRequest || shouldFilterAdult) || !site.is_adult,
+        );
+        const sites = playbackRequest
+          ? eligible.slice(0, Math.max(0, maxSites - apiSites.length))
+          : eligible;
+        if (!sites.length) return;
+        if (playbackRequest) {
+          // Announce late-discovered sites before searching so expansion skips
+          // them even while their first-round requests are still in flight.
+          const event = {
+            type: 'bridge_sites',
+            totalSources: apiSites.length + sites.length,
+            sites: sites.map(siteIdentity),
+          };
+          if (
+            !safeEnqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+          )
+            return;
+        }
+        await untilAborted(
+          Promise.allSettled(sites.map((site) => runSiteSearch(site, signal))),
+          signal,
+        );
+      };
+      if (firstRoundBridge) searchPromises.push(searchBridgeSites());
 
       // 等待所有搜索完成后再发送 complete 事件并关闭流
-      await Promise.allSettled([...searchPromises, bridgeTask]);
+      await Promise.allSettled(searchPromises);
       if (!streamClosed) {
         const completeEvent = `data: ${JSON.stringify({
           type: 'complete',
