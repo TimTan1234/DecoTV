@@ -141,20 +141,36 @@ test('standalone import, permission filtering, manual search, lazy playback and 
 
 // Dedicated test instance only. This imports the reviewed rule into its data directory.
 if (process.env.LEGADO_TEST_URL && process.env.LEGADO_TEST_TOKEN) {
-  test('real JVM and upstream through admin, search, detail and signed playback', async () => {
-    process.env.LEGADO_BRIDGE_URL = process.env.LEGADO_TEST_URL;
-    process.env.LEGADO_BRIDGE_TOKEN = process.env.LEGADO_TEST_TOKEN;
-    global.fetch = originalFetch;
-    const response = await post({ action: 'import', url });
-    if (!response.ok) throw new Error(JSON.stringify(await response.json()));
-    const [site] = await getBridgeSites(username);
-    const results = await searchBridge(site, '三体', { skipCache: true });
-    const show = results.find((item) => item.title.includes('三体剧版'));
-    expect(show?.episodes).toHaveLength(30);
-    const played = await resolveBridgeEpisode(show.episodes[0], {
-      username,
-      origin,
-    });
-    expect(played.mediaType).toBe('hls');
-  }, 30000);
+  test.each([
+    ['小宝影院', id, '三体剧版', 30],
+    ['PPnix', 'ff3cee11-9599-4797-9e2f-dc78eab67bc1', '三体', 30],
+    ['77大片网', 'f9c5904c-c04a-4def-a9db-d44f598e831e', '三体', 40],
+  ])(
+    'real JVM %s through admin, search, detail and signed playback',
+    async (name, sourceId, title, count) => {
+      process.env.LEGADO_BRIDGE_URL = process.env.LEGADO_TEST_URL;
+      process.env.LEGADO_BRIDGE_TOKEN = process.env.LEGADO_TEST_TOKEN;
+      global.fetch = originalFetch;
+      const response = await post({
+        action: 'import',
+        url: url.replace(id, sourceId),
+      });
+      if (!response.ok) throw new Error(JSON.stringify(await response.json()));
+      const [site] = await getBridgeSites(username);
+      const results = await searchBridge(site, '三体', { skipCache: true });
+      expect(site.name).toBe(name);
+      const show = results.find(
+        (item) => item.title === title && item.episodes.length === count,
+      );
+      expect(show?.episodes).toHaveLength(count);
+      if (name === '77大片网')
+        expect(show.episodes_titles.slice(0, 2)).toEqual(['第1集', '第2集']);
+      const played = await resolveBridgeEpisode(show.episodes[0], {
+        username,
+        origin,
+      });
+      expect(played.mediaType).toBe('hls');
+    },
+    30000,
+  );
 }

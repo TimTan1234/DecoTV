@@ -5,7 +5,8 @@ import java.util.regex.Pattern;
 
 /** Optional offline replay. Fixtures remain outside the distribution. */
 public class ReplayTest {
-    static void rejects(Runnable test) {
+    interface Action { void run() throws Exception; }
+    static void rejects(Action test) throws Exception {
         try { test.run(); throw new AssertionError("expected rejection"); }
         catch (IllegalArgumentException expected) {}
     }

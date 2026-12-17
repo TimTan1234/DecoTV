@@ -40,7 +40,13 @@ public final class Bridge {
             var f = line.split("\t");
             if (f.length != 5 || !f[0].matches("[a-f0-9-]{36}") || !f[1].matches("[a-f0-9]{64}"))
                 throw new IOException("invalid manifest");
-            rules.put(f[0], new Rule(f[0], f[1], f[2], Pattern.compile(f[3]), Pattern.compile(f[4])));
+            var rule = new Rule(f[0], f[1], f[2], Pattern.compile(f[3]), Pattern.compile(f[4]));
+            // A capturing group, when present, binds both paths to the same film.
+            int groups = rule.detail().matcher("").groupCount();
+            if (groups != rule.play().matcher("").groupCount() || groups > 1 ||
+                (DirectLine.ORIGIN.equals("https://" + rule.host()) && groups != 1))
+                throw new IOException("invalid film binding");
+            rules.put(f[0], rule);
         }
     }
 

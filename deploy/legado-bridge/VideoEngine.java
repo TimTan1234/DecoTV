@@ -11,6 +11,7 @@ final class VideoEngine {
     final SourceEngine engine;
     final String origin;
     final Pattern details, episodes;
+    final DirectLine direct;
 
     VideoEngine(String raw, OkHttpClient client, Pattern details, Pattern episodes) {
         var parsed = BookSourceJson.INSTANCE.parse(raw);
@@ -27,6 +28,7 @@ final class VideoEngine {
         source = BookSourceJson.INSTANCE.decode(new JsonObject(fields).toString());
         origin = source.getBookSourceUrl().replaceFirst("/+$", "");
         engine = new SourceEngine(client, ignored -> kotlin.Unit.INSTANCE);
+        direct = DirectLine.ORIGIN.equals(origin) ? new DirectLine(client, source.getHeader()) : null;
         this.details = details;
         this.episodes = episodes;
     }
@@ -62,8 +64,11 @@ final class VideoEngine {
         return Map.of("items", items);
     }
 
-    Map<String,?> detail(String id) {
-        var book = engine.bookDetail(source, origin + path(origin + id, details));
+    Map<String,?> detail(String id) throws java.io.IOException {
+        var film = details.matcher(id);
+        if (!film.matches()) throw new IllegalArgumentException("invalid-path");
+        if (direct != null) return direct.detail(id, film.group(1), episodes);
+        var book = engine.bookDetail(source, origin + id);
         var lines = new LinkedHashMap<String,List<Object>>();
         for (var chapter : engine.toc(source, book)) {
             if (chapter.isVolume()) continue;
@@ -76,11 +81,20 @@ final class VideoEngine {
             "lines", lines.entrySet().stream().map(e -> Map.of("lineId", e.getKey(), "episodes", e.getValue())).toList());
     }
 
-    Map<String,?> play(String id, String episode) {
-        String url = origin + path(origin + id, details);
+    Map<String,?> play(String id, String episode) throws java.io.IOException {
+        String url = origin + id;
+        var film = details.matcher(id);
+        var row = episodes.matcher(episode);
+        if (!film.matches() || !row.matches() ||
+            (film.groupCount() > 0 && !film.group(1).equals(row.group(1))))
+            throw new IllegalArgumentException("episode-mismatch");
+        if (direct != null) return direct.play(episode);
         var book = new BookDetail("", "", url, url, null, null, null, null, null);
-        var chapter = new TocChapter("", origin + path(origin + episode, episodes), false);
-        return media(engine.content(source, book, chapter, null));
+        var chapter = new TocChapter("", origin + episode, false);
+        var media = media(engine.content(source, book, chapter, null));
+        if (origin.equals("https://www.ppnix.com"))
+            return Map.of("url", media.get("url"), "type", "hls", "headers", Map.of("Referer", origin + "/cn/"));
+        return media;
     }
 
     static Map<String,String> media(String text) {

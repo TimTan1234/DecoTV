@@ -19,6 +19,48 @@ public class BridgeTest {
         return result.body();
     }
 
+    static void checkVideoRules(Bridge app) throws Exception {
+        var html = """
+            <div id="y-playList">
+              <span data-dropdown-value="腾讯视频"></span><span data-dropdown-value="极速"></span>
+            </div>
+            <div class="module-play-list">
+              <a class="module-play-list-link" href="/vodplay/7-2-1.html">嵌入</a>
+            </div>
+            <div class="module-play-list">
+              <a class="module-play-list-link" href="/vodplay/7-1-1.html">正片</a>
+              <a class="module-play-list-link" href="/vodplay/8-1-1.html">其他影片</a>
+            </div>
+            """;
+        var media = "https://cdn.example.org/1.m3u8";
+        var payload = Base64.getEncoder().encodeToString(media.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var client = new OkHttpClient.Builder().addInterceptor(chain -> {
+            var path = chain.request().url().encodedPath();
+            var line = path.contains("-2-") ? "qq" : "jsm3u8";
+            var body = path.startsWith("/voddetail/") ? html :
+                "<script>var player_aaaa=" + JSONValue.toJSONString(Map.of(
+                    "url", payload, "encrypt", 2, "from", line)) + ";</script>";
+            return new Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(Protocol.HTTP_1_1).body(ResponseBody.create(body, MediaType.get("text/html"))).build();
+        }).build();
+        var rule = app.rules.get("f9c5904c-c04a-4def-a9db-d44f598e831e");
+        var direct = new DirectLine(client, JSONValue.toJSONString(Map.of(
+            "User-Agent","Test","Accept","text/html","Referer",DirectLine.ORIGIN)));
+        var lines = (List<?>)direct.detail("/voddetail/7.html", "7", rule.play()).get("lines");
+        var rows = (List<?>)((Map<?,?>)lines.get(0)).get("episodes");
+        if (rows.size()!=1 || !rows.toString().contains("正片")) throw new AssertionError();
+        if (!media.equals(direct.play("/vodplay/7-1-1.html").get("url"))) throw new AssertionError();
+        ReplayTest.rejects(() -> direct.play("/vodplay/7-2-1.html"));
+        var pp = app.rules.get("ff3cee11-9599-4797-9e2f-dc78eab67bc1");
+        var raw = """
+            {"bookSourceUrl":"https://www.ppnix.com","bookSourceType":4,"bookSourceName":"PPnix",
+             "ruleSearch":{},"ruleToc":{},"ruleContent":{"content":"<js>baseUrl</js>"}}
+            """;
+        var engine = new VideoEngine(raw, client, pp.detail(), pp.play());
+        ReplayTest.rejects(() -> engine.play("/cn/tv/1.html", "/info/m3u8/2/1.m3u8"));
+        ReplayTest.rejects(() -> engine.play("/cn/movie/1.html", "/info/m3u8/1/../key"));
+    }
+
     public static void main(String[] args) throws Exception {
         var data = Files.createTempDirectory("legado-test");
         var client = Bridge.network();
@@ -31,6 +73,7 @@ public class BridgeTest {
                 .body(ResponseBody.create(Files.readAllBytes(Path.of(args[0],key)), MediaType.get("text/html;charset=utf-8"))).build();
         }).build();
         var app = new Bridge(data,token,client);
+        checkVideoRules(app);
         var rule = app.rules.get("9e86c8f4-501d-4c41-a37d-5d05586116d9");
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),4);
         base = URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/v1/");

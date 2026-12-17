@@ -15,7 +15,7 @@ for dep in "$lib"/*.jar; do
   fi
 done
 sha256sum "$stage/lib/source.jar"
-javac --release 17 -encoding UTF-8 -cp "$stage/lib/*" -d "$stage/classes" Bridge.java VideoEngine.java
+javac --release 17 -encoding UTF-8 -cp "$stage/lib/*" -d "$stage/classes" Bridge.java VideoEngine.java DirectLine.java
 case "${1:-test}" in
   test)
     cp="$stage/classes:$stage/lib/*"

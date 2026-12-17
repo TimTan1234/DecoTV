@@ -1,1 +1,3 @@
 9e86c8f4-501d-4c41-a37d-5d05586116d9	18a238360396e47969046b38d38c9a6ba702467a8e3ff8c959d3295331083d1b	ibaotv.com	/index[.]php/vod/detail/id/[0-9]+[.]html	/index[.]php/vod/play/id/[0-9]+/sid/[0-9]+/nid/[0-9]+[.]html
+ff3cee11-9599-4797-9e2f-dc78eab67bc1	3312f4ab959fec378e10bc3a1844b51bfdba3cd597e5d659a37037510ab61dde	www.ppnix.com	/cn/(?:movie|tv)/([0-9]+)[.]html	/info/m3u8/([0-9]+)/[a-zA-Z0-9_-]+[.]m3u8
+f9c5904c-c04a-4def-a9db-d44f598e831e	fc55cce750cbeef49e2eb6b3ea85b0c795ba77e21a3e338651daa2d26cf65a50	www.77dpw.vip	/voddetail/([0-9]+)[.]html	/vodplay/([0-9]+)-[0-9]+-[0-9]+[.]html
