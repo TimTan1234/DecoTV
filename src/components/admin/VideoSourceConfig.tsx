@@ -54,6 +54,7 @@ import { tvboxAdmissionCurrent } from '@/lib/tvbox/playback-evidence';
 import type { ImportExportModalProps } from '@/components/ImportExportModal';
 
 import { AlertModal, showError, useAlertModal } from './AlertModal';
+import LegadoSources from './LegadoSources';
 import PlaybackActivity from './PlaybackActivity';
 import SourcePoolDetails from './SourcePoolDetails';
 import { buttonStyles } from './styles';
@@ -1764,6 +1765,12 @@ const VideoSourceConfig = ({
       {isOwner && (
         <TvboxBridge
           version={config.TvboxBridgeConfig?.updatedAt}
+          refreshConfig={refreshConfig}
+        />
+      )}
+      {isOwner && (
+        <LegadoSources
+          sources={config.LegadoSources}
           refreshConfig={refreshConfig}
         />
       )}

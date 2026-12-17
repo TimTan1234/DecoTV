@@ -23,7 +23,7 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
-import { bridgeSettings } from '@/lib/tvbox/bridge-client';
+import { bridgeSettings, legadoSettings } from '@/lib/tvbox/bridge-client';
 import {
   BridgeSearchStats,
   createFirstDetailGate,
@@ -118,8 +118,10 @@ export async function GET(request: NextRequest) {
     : [];
   const firstRoundBridge =
     !expand &&
-    (!playbackRequest || config.TvboxBridgeConfig?.autoRecovery === true) &&
-    Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings());
+    (((!playbackRequest || config.TvboxBridgeConfig?.autoRecovery === true) &&
+      Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings())) ||
+      (!playbackRequest &&
+        Boolean(config.LegadoSources?.length && legadoSettings())));
   const apiSites = playback
     ? canFilterSeen
       ? continuation

@@ -622,19 +622,102 @@ export function resetBridgeIdentity() {
   state.identityBackoff = { failures: 0, nextRetryAt: 0 };
 }
 
-type Scoped = { sourceId: string; revision: number; identity: string };
+type Scoped = {
+  provider?: 'legado';
+  sourceId: string;
+  revision: number;
+  identity: string;
+};
 type Options = {
   signal?: AbortSignal;
   timeoutMs: number;
   onQueue?: (waiting: boolean) => void;
 };
 
+export function legadoSettings() {
+  const raw = process.env.LEGADO_BRIDGE_URL?.trim();
+  const token = process.env.LEGADO_BRIDGE_TOKEN;
+  if (!raw || !token || !/^[!-~]{32,256}$/.test(token)) return null;
+  try {
+    const url = new URL(raw);
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash
+    )
+      return null;
+    return { url: url.origin, token };
+  } catch {
+    return null;
+  }
+}
+
+// Keep this optional service outside the TVBox transport circuit and queues.
+const legadoLane = createHttpLane(3, 12);
+const legadoPlay = createHttpLane(1, 4);
+export async function callLegado(
+  stage: 'config' | 'search' | 'detail' | 'play',
+  body: Record<string, unknown>,
+  options: Options,
+) {
+  const settings = legadoSettings();
+  if (!settings) throw new BridgeError('not-configured', stage);
+  const deadline = AbortSignal.timeout(options.timeoutMs);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, deadline])
+    : deadline;
+  const release = await (stage === 'play' ? legadoPlay : legadoLane)(signal);
+  try {
+    const response = await fetch(
+      settings.url + '/v1/' + (stage === 'config' ? 'import' : stage),
+      {
+        method: 'POST',
+        redirect: 'error',
+        cache: 'no-store',
+        signal,
+        headers: {
+          authorization: 'Bearer ' + settings.token,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    const data = await readJson(response, stage);
+    if (!response.ok) {
+      const code = (data as { code?: unknown } | null)?.code;
+      throw new BridgeError(
+        typeof code === 'string' ? code : 'upstream',
+        stage,
+        false,
+        response.status,
+      );
+    }
+    return data;
+  } catch (error) {
+    if (error instanceof BridgeError || options.signal?.aborted) throw error;
+    throw new BridgeError(
+      deadline.aborted ? 'timeout' : 'network',
+      stage,
+      true,
+    );
+  } finally {
+    release();
+  }
+}
+
 export const bridgeApi = {
   sources: (signal?: AbortSignal) => fetchBridgeRegistry(signal),
   search: (body: Scoped & { query: string; page: number }, options: Options) =>
-    call('search', '/search', body, options),
+    body.provider === 'legado'
+      ? callLegado('search', body, options)
+      : call('search', '/search', body, options),
   detail: (body: Scoped & { videoId: string }, options: Options) =>
-    call('detail', '/detail', body, options),
+    body.provider === 'legado'
+      ? callLegado('detail', body, options)
+      : call('detail', '/detail', body, options),
   play: (
     body: Scoped & {
       videoId: string;
@@ -643,5 +726,8 @@ export const bridgeApi = {
       scope: string;
     },
     options: Options,
-  ) => call('play', '/play', body, options),
+  ) =>
+    body.provider === 'legado'
+      ? callLegado('play', body, options)
+      : call('play', '/play', body, options),
 };

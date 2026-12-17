@@ -7,6 +7,7 @@ import {
   type BridgeIdentity,
   bridgeSettings,
   currentBridgeIdentity,
+  legadoSettings,
 } from './bridge-client';
 import { BRIDGE_EPISODE_PATH } from './bridge-policy';
 import {
@@ -282,6 +283,32 @@ export async function getBridgeSites(
   username: string | undefined,
   options: { playback?: boolean } = {},
 ): Promise<ApiSite[]> {
+  const tvbox = await getTvboxSites(username, options);
+  if (options.playback || !legadoSettings()) return tvbox;
+  const config = await getConfig();
+  if (!config.LegadoSources?.length) return tvbox;
+  const allowed = getUserEnabledApiKeys(config, username);
+  const videos = config.LegadoSources.map(
+    (source): ApiSite => ({
+      key: bridgeSiteKey('legado-v1', source.id),
+      name: source.name,
+      api: 'legado://' + source.id,
+      requestPolicy: 'public',
+      bridgeSourceId: source.id,
+      bridgeRevision: 1,
+      bridgeIdentity: source.identity,
+      bridgeProvider: 'legado',
+      bridgeAuto: false,
+      is_adult: source.is_adult,
+    }),
+  ).filter((site) => !allowed || allowed.has(site.key));
+  return [...tvbox, ...videos];
+}
+
+async function getTvboxSites(
+  username: string | undefined,
+  options: { playback?: boolean },
+): Promise<ApiSite[]> {
   const initialConfig = await getConfig();
   const initialBridge = initialConfig.TvboxBridgeConfig;
   if (!initialBridge?.enabled || !bridgeSettings()) return [];
@@ -438,6 +465,7 @@ export function bridgeScope(site: ApiSite) {
   if (!site.bridgeSourceId || site.bridgeRevision === undefined)
     throw new BridgeError('not-approved', 'search');
   return {
+    ...(site.bridgeProvider && { provider: site.bridgeProvider }),
     sourceId: site.bridgeSourceId,
     revision: site.bridgeRevision,
     identity: site.bridgeIdentity || '',

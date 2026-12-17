@@ -313,6 +313,12 @@ export interface AdminConfig {
   SourcePoolConfig?: SourcePoolConfig;
   SourcePool?: PoolCandidate[];
   TvboxBridgeConfig?: TvboxBridgeConfig;
+  LegadoSources?: {
+    id: string;
+    identity: string;
+    name: string;
+    is_adult: boolean;
+  }[];
   CustomCategories: {
     name?: string;
     type: 'movie' | 'tv';

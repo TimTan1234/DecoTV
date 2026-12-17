@@ -13,7 +13,7 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
-import { bridgeSettings } from '@/lib/tvbox/bridge-client';
+import { bridgeSettings, legadoSettings } from '@/lib/tvbox/bridge-client';
 import {
   BRIDGE_SEARCH_BUDGET_MS,
   getBridgeSites,
@@ -87,7 +87,9 @@ export async function GET(request: NextRequest) {
   const expansionSites = await getExpansionSources(username, firstRoundSites);
   const cmsSites = expand ? expansionSites : firstRoundSites;
   const bridgeActive =
-    !expand && Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings());
+    !expand &&
+    (Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings()) ||
+      Boolean(config.LegadoSources?.length && legadoSettings()));
 
   // 将搜索关键词规范化为简体中文，提升繁体用户搜索体验
   let normalizedQuery = query;

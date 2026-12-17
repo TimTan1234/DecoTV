@@ -1,0 +1,28 @@
+services:
+  decotv-core:
+    environment:
+      LEGADO_BRIDGE_URL: http://legado-bridge:8788
+      LEGADO_BRIDGE_TOKEN: ${LEGADO_BRIDGE_TOKEN:?set LEGADO_BRIDGE_TOKEN}
+    networks: [default, legado-private]
+  legado-bridge:
+    image: ${LEGADO_IMAGE:-decotv-legado:local}
+    environment:
+      LEGADO_BRIDGE_TOKEN: ${LEGADO_BRIDGE_TOKEN:?set LEGADO_BRIDGE_TOKEN}
+    networks: [legado-private, legado-egress]
+    volumes:
+      - legado-data:/opt/legado/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 2
+    pids_limit: 96
+networks:
+  legado-private:
+    internal: true
+  legado-egress: {}
+volumes:
+  legado-data: {}
