@@ -118,7 +118,12 @@ test('standalone import, permission filtering, manual search, lazy playback and 
   expect(db.LegadoSources).toHaveLength(1);
   getUserEnabledApiKeys.mockReturnValueOnce(new Set(['other']));
   expect(await getBridgeSites('guest')).toEqual([]);
-  expect(await getBridgeSites(username, { playback: true })).toEqual([]);
+  // Playback (switch-source) searches list it for manual switching only.
+  const playbackSites = await getBridgeSites(username, { playback: true });
+  expect(playbackSites.map((item) => item.bridgeProvider)).toEqual(['legado']);
+  expect(playbackSites[0].bridgeAuto).toBe(false);
+  getUserEnabledApiKeys.mockReturnValueOnce(new Set(['other']));
+  expect(await getBridgeSites('guest', { playback: true })).toEqual([]);
   const [site] = await getBridgeSites(username);
   const [result] = await searchBridge(site, '三体', { skipCache: true });
   expect(result.bridge_auto).toBe(false);

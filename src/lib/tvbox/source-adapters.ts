@@ -276,15 +276,18 @@ export function bridgeApiSites(
 
 /**
  * Bridge sources visible to a user. Users limited by enabledApis only see
- * Bridge keys explicitly granted to them. Playback searches only include the
- * Bridge when the owner allowed it in automatic recovery.
+ * Bridge keys explicitly granted to them. Playback searches only include TVBox
+ * Bridge sources when the owner allowed automatic recovery; Legado sources are
+ * always listed there for manual switching and never auto-selected.
  */
 export async function getBridgeSites(
   username: string | undefined,
   options: { playback?: boolean } = {},
 ): Promise<ApiSite[]> {
   const tvbox = await getTvboxSites(username, options);
-  if (options.playback || !legadoSettings()) return tvbox;
+  // Legado video sources are manual-only (bridgeAuto: false), so playback
+  // searches list them for manual switching without making them auto candidates.
+  if (!legadoSettings()) return tvbox;
   const config = await getConfig();
   if (!config.LegadoSources?.length) return tvbox;
   const allowed = getUserEnabledApiKeys(config, username);

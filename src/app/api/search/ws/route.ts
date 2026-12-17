@@ -120,8 +120,7 @@ export async function GET(request: NextRequest) {
     !expand &&
     (((!playbackRequest || config.TvboxBridgeConfig?.autoRecovery === true) &&
       Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings())) ||
-      (!playbackRequest &&
-        Boolean(config.LegadoSources?.length && legadoSettings())));
+      Boolean(config.LegadoSources?.length && legadoSettings()));
   const apiSites = playback
     ? canFilterSeen
       ? continuation
