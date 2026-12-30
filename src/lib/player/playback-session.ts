@@ -1,3 +1,5 @@
+import type { SearchResult } from '../types';
+
 /** Per-title/season/episode playback state.  This module is deliberately pure so
  * the scheduling rules can be tested without mounting the player. */
 export type PlaybackLineState =
@@ -241,7 +243,75 @@ export function untilAborted<T>(work: Promise<T>, signal: AbortSignal) {
   });
 }
 
+/**
+ * One primary stream and at most one standby stream per title. Consumers may
+ * start playing the first match while later results remain available to the
+ * next episode and to recovery. Check the synchronous snapshot before opening
+ * standby, including when React hasn't committed the last source update yet.
+ */
+export class TvboxPlaybackSearch {
+  private readonly listeners = new Set<() => void>();
+  private phase: 'primary' | 'fallback' = 'primary';
+  pending = true;
+
+  constructor(
+    readonly sources: () => SearchResult[],
+    private readonly lookup: (fallback: boolean) => Promise<void>,
+  ) {}
+
+  get waitingForPrimary() {
+    return this.phase === 'primary' && this.pending;
+  }
+
+  notify() {
+    this.listeners.forEach((listener) => listener());
+  }
+
+  private async run() {
+    try {
+      await this.lookup(this.phase === 'fallback');
+    } finally {
+      this.pending = false;
+      this.notify();
+    }
+  }
+
+  start() {
+    return this.run();
+  }
+
+  requestStandbys() {
+    if (this.pending || this.phase === 'fallback') return false;
+    this.phase = 'fallback';
+    this.pending = true;
+    void this.run().catch(() => undefined);
+    return true;
+  }
+
+  async waitForUpdate(signal: AbortSignal) {
+    if (!this.pending || signal.aborted) return;
+    let wake: () => void = () => undefined;
+    const update = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    this.listeners.add(wake);
+    try {
+      await untilAborted(update, signal);
+    } finally {
+      this.listeners.delete(wake);
+    }
+  }
+
+  async ensureCandidate(ready: () => boolean, signal: AbortSignal) {
+    while (!signal.aborted && !ready()) {
+      if (!this.pending && !this.requestStandbys()) break;
+      await this.waitForUpdate(signal);
+    }
+  }
+}
+
 export class PlaybackSearchBudget {
+  tvbox?: TvboxPlaybackSearch;
   firstRound = 0;
   offset = 0;
   readonly siteKeys = new Set<string>();
@@ -267,6 +337,8 @@ export class PlaybackSearchBudget {
   url(query: string, offset?: number, year?: string) {
     const params = new URLSearchParams({ q: query, playback: '1' });
     if (year && /^\d{4}$/.test(year)) params.set('year', year);
+    if (this.tvbox)
+      params.set('phase', offset === undefined ? 'primary' : 'fallback');
     if (offset !== undefined) {
       params.set('expand', '1');
       params.set('offset', String(offset));

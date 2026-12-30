@@ -73,11 +73,13 @@ import { hasVideoFrame } from '@/lib/player/video-frame';
 import {
   isAutoSelectable,
   isBridgeEpisodeUrl,
+  isBridgeSourceKey,
   isUserSelectedSource,
   type MediaErrorKind,
   shouldKeepUserSelectedBridge,
   shouldRefreshBridgeMedia,
 } from '@/lib/tvbox/bridge-policy';
+import { isTvboxFirstClient } from '@/lib/tvbox/search-mode';
 import { type SearchResult } from '@/lib/types';
 import {
   formatVideoLoadSpeed,
@@ -444,6 +446,13 @@ export function useSourceProbing({
   const moreSourcesControllerRef = useRef<AbortController | null>(null);
   const moreSourcesGenerationRef = useRef(0);
   const moreSourcesOffsetRef = useRef(0);
+  // Standbys already discovered for a different episode stay idle when a
+  // TVBox episode is playing. The recovery transaction can still use them.
+  const backgroundCandidate = (source: SearchResult) =>
+    isAutoSelectable(source) &&
+    (!isTvboxFirstClient() ||
+      !isBridgeSourceKey(currentSourceRef.current) ||
+      isBridgeSourceKey(source.source));
   const searchedSiteCount = () =>
     searchBudgetRef?.current.searched ?? moreSourcesOffsetRef.current;
   const searchListeners = useRef(new Set<() => void>());
@@ -1374,7 +1383,11 @@ export function useSourceProbing({
       maxBatches = Number.POSITIVE_INFINITY,
       owner?: AbortSignal,
     ) => {
+      // The only optional search in this mode is a user-initiated Legado
+      // lookup. It must not trigger or consume the automatic CMS allowance.
+      const manualOnly = isTvboxFirstClient();
       if (
+        (manualOnly && (!manual || owner)) ||
         moreSourcesStateRef.current === 'searching' ||
         moreSourcesExhaustedRef.current ||
         searchedSiteCount() >= PLAYBACK_SEARCH_DEFAULTS.maxSites
@@ -1398,7 +1411,11 @@ export function useSourceProbing({
         moreSourcesStateRef.current = 'idle';
         return;
       }
-      const query = (searchTitle || videoTitleRef?.current || '').trim();
+      const query = (
+        (!manualOnly && searchTitle) ||
+        videoTitleRef?.current ||
+        ''
+      ).trim();
       if (!query) return;
 
       const updateMoreSources = (
@@ -1459,8 +1476,10 @@ export function useSourceProbing({
           }
           const response = await untilAborted(
             fetch(
-              searchBudgetRef?.current.url(query, offset) ??
-                `/api/search/ws?q=${encodeURIComponent(query)}&expand=1&playback=1&offset=${offset}`,
+              manualOnly
+                ? '/api/search/ws?q=' + encodeURIComponent(query) + '&expand=1'
+                : (searchBudgetRef?.current.url(query, offset) ??
+                    `/api/search/ws?q=${encodeURIComponent(query)}&expand=1&playback=1&offset=${offset}`),
               { signal: controller.signal },
             ),
             controller.signal,
@@ -1492,7 +1511,7 @@ export function useSourceProbing({
                 .find((part) => part.startsWith('data: '));
               if (!line) continue;
               const data = JSON.parse(line.slice(6));
-              if (data.type === 'start') {
+              if (!manualOnly && data.type === 'start') {
                 total = Math.max(
                   0,
                   Math.min(
@@ -1878,7 +1897,7 @@ export function useSourceProbing({
               !sourceVideoInfoMapRef.current.has(getSourceProbeKey(source)),
           )
         : availableSources
-    ).filter(isAutoSelectable);
+    ).filter(backgroundCandidate);
     void runSourceProbeQueue(sourcesToProbe, {
       mode: 'auto',
       force: false,
@@ -1909,7 +1928,8 @@ export function useSourceProbing({
 
   // 只由质量状态驱动补源；不再等待整批测速完成，也不再设置一次性自动尝试锁。
   useEffect(() => {
-    if (loading || availableSources.length === 0) return;
+    if (isTvboxFirstClient() || loading || availableSources.length === 0)
+      return;
     const shouldSearch = !shouldPauseSourceSearch({
       manual: false,
       sustainableCurrent: sustainableCurrent(),
@@ -1929,7 +1949,7 @@ export function useSourceProbing({
   // 换源列表里排名前 2 的源提前建立连接，切过去时少等一次握手
   useEffect(() => {
     pickTopSources(
-      availableSources.filter(isAutoSelectable),
+      availableSources.filter(backgroundCandidate),
       sourceVideoInfoMap,
       2,
     ).forEach((source) => preconnectManifest(getSourceEpisodeUrl(source)));
@@ -1994,20 +2014,48 @@ export function useSourceProbing({
           intentRef?.current.userSelectedTarget,
         );
       const detailEligible = isUserSelected(detail) || isAutoSelectable(detail);
-      const candidatesForEpisode = () =>
-        [
+      const tvbox = searchBudgetRef?.current.tvbox;
+      const candidatesForEpisode = () => {
+        const candidates = [
           ...(detailEligible ? [detail] : []),
-          ...availableSourcesRef.current.filter(
+          ...(tvbox?.sources() ?? availableSourcesRef.current).filter(
             (source) =>
               getSourceProbeKey(source) !== getSourceProbeKey(detail) &&
               isAutoSelectable(source),
           ),
-        ].filter(
-          (source) =>
-            matchEpisode(source, selectionIndex, reference, savedTitle) >= 0,
-        );
+        ].filter((source) => {
+          const index = matchEpisode(
+            source,
+            selectionIndex,
+            reference,
+            savedTitle,
+          );
+          return (
+            index >= 0 &&
+            (!tvbox ||
+              transaction ||
+              !playbackFailureKeysRef.current.has(
+                getSourceProbeKey(source) + '-' + index,
+              ))
+          );
+        });
+        if (tvbox && !transaction && intent?.kind !== 'manual-source') {
+          const primary = candidates.filter((source) =>
+            isBridgeSourceKey(source.source),
+          );
+          if (primary.length) return primary;
+        }
+        return candidates;
+      };
       let candidates = candidatesForEpisode();
-      if (!candidates.length && !transaction) {
+      if (!candidates.length && !transaction && tvbox) {
+        setIsVideoLoading(true);
+        await tvbox.ensureCandidate(
+          () => candidatesForEpisode().length > 0,
+          controller.signal,
+        );
+        candidates = candidatesForEpisode();
+      } else if (!candidates.length && !transaction && !isTvboxFirstClient()) {
         setIsVideoLoading(true);
         const timer = setTimeout(
           () => controller.abort(),
@@ -2117,6 +2165,19 @@ export function useSourceProbing({
       if (!current()) return;
       if (!url) {
         if (!transaction && isBridgeEpisodeUrl(raw)) {
+          if (tvbox) {
+            // URL resolution failed before the player acquired media, so the
+            // normal stall watchdog cannot own this failure. Do not bounce
+            // between two failed references in this episode generation.
+            playbackFailureKeysRef.current.add(
+              getSourceProbeKey(detail) + '-' + currentEpisodeIndex,
+            );
+            await tvbox.ensureCandidate(
+              () => candidatesForEpisode().length > 0,
+              controller.signal,
+            );
+            if (!current()) return;
+          }
           const fallbackCandidates = candidatesForEpisode().filter(
             (candidate) => candidate !== detail,
           );
@@ -2533,7 +2594,7 @@ export function useSourceProbing({
     const index = currentEpisodeIndexRef.current;
     return rankByHistoryAndQuality(
       rankBackupSources(
-        availableSourcesRef.current.filter(isAutoSelectable),
+        availableSourcesRef.current.filter(backgroundCandidate),
         sourceVideoInfoMapRef.current,
         index,
         getSourceProbeKey({
@@ -2893,7 +2954,7 @@ export function useSourceProbing({
             ]?.trim();
           const candidates = rankByHistoryAndQuality(
             availableSourcesRef.current.filter((source) => {
-              if (!isAutoSelectable(source)) return false;
+              if (!backgroundCandidate(source)) return false;
               const index = matchEpisode(
                 source,
                 currentEpisodeIndexRef.current,
@@ -3384,15 +3445,20 @@ export function useSourceProbing({
         const initialKeys = new Set(
           availableSourcesRef.current.map(getSourceProbeKey),
         );
+        const tvbox = searchBudgetRef?.current.tvbox;
         const priority = (candidate: SearchResult) =>
           isPreferred(candidate)
-            ? 2
-            : Number(!initialKeys.has(getSourceProbeKey(candidate)));
+            ? 4
+            : (tvbox && isBridgeSourceKey(candidate.source) ? 2 : 0) +
+              Number(!initialKeys.has(getSourceProbeKey(candidate)));
         const pending = new Map<string, ReturnType<typeof validateTarget>>();
         while (valid()) {
           // A manually chosen target is the only Bridge source allowed
           // without the owner's automatic-recovery permission.
-          const candidates = [...getBackups(), ...availableSourcesRef.current]
+          const candidates = [
+            ...getBackups(),
+            ...(tvbox?.sources() ?? availableSourcesRef.current),
+          ]
             .filter(
               (candidate) =>
                 isPreferred(candidate) || isAutoSelectable(candidate),
@@ -3412,6 +3478,18 @@ export function useSourceProbing({
               reference,
             );
             if (candidateIndex < 0) continue;
+            if (
+              tvbox &&
+              !isBridgeSourceKey(candidate.source) &&
+              !isPreferred(candidate) &&
+              (tvbox.waitingForPrimary ||
+                candidates.some(
+                  (item) =>
+                    isBridgeSourceKey(item.source) &&
+                    pending.has(getSourceProbeKey(item)),
+                ))
+            )
+              break;
             transaction.attemptedTargets.add(key);
             diagnostic('validating');
             pending.set(key, validateTarget(candidate, candidateIndex));
@@ -3423,7 +3501,18 @@ export function useSourceProbing({
           searchListeners.current.add(wake);
           let completed: Awaited<ReturnType<typeof validateTarget>> | undefined;
           try {
+            if (tvbox && !pending.size) {
+              // Let all currently viable TVBox backups finish validation before
+              // spending the single CMS batch. A late primary result also wakes us.
+              if (!tvbox.pending) {
+                if (!tvbox.requestStandbys()) break;
+                diagnostic('searching');
+              }
+              await tvbox.waitForUpdate(signal);
+              continue;
+            }
             if (
+              !isTvboxFirstClient() &&
               !moreSourcesExhaustedRef.current &&
               !searchStarted &&
               !moreSourcesControllerRef.current

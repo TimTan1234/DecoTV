@@ -278,20 +278,25 @@ export function bridgeApiSites(
  * Bridge sources visible to a user. Users limited by enabledApis only see
  * Bridge keys explicitly granted to them. Playback searches only include TVBox
  * Bridge sources when the owner allowed automatic recovery; Legado sources are
- * always listed there for manual switching and never auto-selected.
+ * available for manual switching and never auto-selected.
  */
 export async function getBridgeSites(
   username: string | undefined,
-  options: { playback?: boolean } = {},
+  options: { playback?: boolean; provider?: 'tvbox' | 'legado' } = {},
 ): Promise<ApiSite[]> {
-  const tvbox = await getTvboxSites(username, options);
-  // Legado video sources are manual-only (bridgeAuto: false), so playback
-  // searches list them for manual switching without making them auto candidates.
-  if (!legadoSettings()) return tvbox;
-  const config = await getConfig();
-  if (!config.LegadoSources?.length) return tvbox;
+  const tvbox =
+    options.provider === 'legado' ? [] : await getTvboxSites(username, options);
+  if (options.provider === 'tvbox' || !legadoSettings()) return tvbox;
+  return [...tvbox, ...legadoApiSites(await getConfig(), username)];
+}
+
+export function legadoApiSites(
+  config: AdminConfig,
+  username?: string,
+): ApiSite[] {
+  if (!config.LegadoSources?.length || !legadoSettings()) return [];
   const allowed = getUserEnabledApiKeys(config, username);
-  const videos = config.LegadoSources.map(
+  return config.LegadoSources.map(
     (source): ApiSite => ({
       key: bridgeSiteKey('legado-v1', source.id),
       name: source.name,
@@ -305,7 +310,6 @@ export async function getBridgeSites(
       is_adult: source.is_adult,
     }),
   ).filter((site) => !allowed || allowed.has(site.key));
-  return [...tvbox, ...videos];
 }
 
 async function getTvboxSites(
@@ -720,6 +724,7 @@ export async function searchBridge(
     skipCache?: boolean;
     budgetMs?: number;
     playbackBridge?: PlaybackBridgeSearch;
+    onBridgeDetail?: (result: SearchResult) => void | Promise<void>;
     onLocalOverload?: () => void;
   } = {},
 ): Promise<SearchResult[]> {
@@ -858,9 +863,17 @@ export async function searchBridge(
         await playback.firstDetailDone();
     }
   } else {
-    results = (await Promise.all(candidates.map(detail))).filter(
-      (item): item is SearchResult => Boolean(item),
-    );
+    // Preserve early matches even if a different detail exhausts the
+    // shared search deadline. The routes deduplicate the final/cached batch.
+    results = (
+      await Promise.all(
+        candidates.map(async (candidate) => {
+          const result = await detail(candidate);
+          if (result && !signal.aborted) await options.onBridgeDetail?.(result);
+          return result;
+        }),
+      )
+    ).filter((item): item is SearchResult => Boolean(item));
   }
   if (options.includeUnplayable)
     results.push(

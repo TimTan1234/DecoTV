@@ -27,6 +27,7 @@ interface ApiSearchItem {
 
 interface SearchFromApiOptions {
   playbackBridge?: PlaybackBridgeSearch;
+  onBridgeDetail?: (result: SearchResult) => void | Promise<void>;
   signal?: AbortSignal;
   includeUnplayable?: boolean;
   skipCache?: boolean;

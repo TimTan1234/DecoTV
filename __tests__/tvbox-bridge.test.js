@@ -1583,7 +1583,8 @@ describe('routes', () => {
     expect(db.TvboxBridgeConfig.sources).toEqual([]);
   });
 
-  test('/api/search and /api/search/ws place Bridge outside CMS top-N, gate both playback rounds on autoRecovery, and filter adult', async () => {
+  test('[parallel] /api/search and /api/search/ws place Bridge outside CMS top-N, gate both playback rounds on autoRecovery, and filter adult', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
     const cmsSites = Array.from({ length: 10 }, (_, i) => ({
       key: `cms-${i}`,
       name: `CMS ${i}`,
@@ -1634,7 +1635,8 @@ describe('routes', () => {
     expect(contKeys).not.toContain(ADULT_KEY);
   });
 
-  test('playback streams CMS before a slow Bridge, then registers it for expansion deduplication', async () => {
+  test('[parallel] playback streams CMS before a slow Bridge, then registers it for expansion deduplication', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
     db.TvboxBridgeConfig.autoRecovery = true;
     db.TvboxBridgeConfig.sources.push({
       id: 'adult-demo', key: ADULT_KEY, name: 'Adult Demo', is_adult: true,
@@ -1673,7 +1675,8 @@ describe('routes', () => {
     expect(searchFromApi).not.toHaveBeenCalled();
   });
 
-  test('playback emits CMS during cold identity lookup and respects autoRecovery being switched off', async () => {
+  test('[parallel] playback emits CMS during cold identity lookup and respects autoRecovery being switched off', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
     db.TvboxBridgeConfig.autoRecovery = true;
     resetBridgeIdentity();
     let releaseIdentity;
@@ -1698,7 +1701,8 @@ describe('routes', () => {
     expect(searchFromApi.mock.calls.map(([site]) => site.key)).toEqual(['cms']);
   });
 
-  test('streams the exact title and year before stalled details, retaining the result at the deadline', async () => {
+  test('[parallel] streams the exact title and year before stalled details, retaining the result at the deadline', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
     jest.useFakeTimers();
     const timer = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
       const controller = new AbortController();
@@ -1835,7 +1839,8 @@ describe('routes', () => {
     }
   });
 
-  test('playback bounds a stalled Bridge even with zero CMS sites', async () => {
+  test('[parallel] playback bounds a stalled Bridge even with zero CMS sites', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
     jest.useFakeTimers();
     db.TvboxBridgeConfig.autoRecovery = true;
     const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
@@ -2026,7 +2031,8 @@ describe('P1B round 2', () => {
     ).toBe(true);
   });
 
-  test('/api/search keeps a 4s Bridge hit despite a fast overloaded CMS', async () => {
+  test('[parallel] /api/search keeps a 4s Bridge hit despite a fast overloaded CMS', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
     jest.useFakeTimers();
     getAvailableApiSites.mockResolvedValue([
       { key: 'cms-1', name: 'CMS 1', api: 'https://cms1.example/api.php/provide/vod/' },
@@ -2462,7 +2468,8 @@ describe('P1-06 Bridge missing-title detail metadata recovery', () => {
 describe('P2-01 parallel CMS search & P2-02 identity failure backoff and staleness', () => {
   const origin = 'http://localhost:3000';
 
-  test('P2-01: CMS search starts immediately without waiting for cold-start Bridge identity', async () => {
+  test('[parallel] P2-01: CMS search starts immediately without waiting for cold-start Bridge identity', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
     jest.useFakeTimers();
     resetBridgeIdentity();
     getAvailableApiSites.mockResolvedValue([
@@ -2559,5 +2566,252 @@ describe('P2-01 parallel CMS search & P2-02 identity failure backoff and stalene
       }),
     );
     expect(await currentBridgeIdentity()).toBeNull();
+  });
+});
+
+describe('TVBox first on Bridge deployments', () => {
+  const origin = 'http://localhost:3000';
+  const cms = Array.from({ length: 8 }, (_, i) => ({
+    key: 'cms-' + i, name: 'CMS ' + i, api: 'https://cms' + i + '.example/vod/',
+    lastHeartbeatStatus: 'valid', lastHeartbeatLatencyMs: 100 - i,
+  }));
+  const expected = ['cms-7', 'cms-6', 'cms-5', 'cms-4', 'cms-3'];
+  const hit = (site, extra = {}) => ({
+    id: '1', source: site.key, source_name: site.name, title: 'Fixture', year: '2024',
+    episodes: ['https://example.test/1.m3u8'], episodes_titles: ['正片'], ...extra,
+  });
+  const keys = () => searchFromApi.mock.calls.map(([site]) => site.key);
+  const search = async (type, args = '') => {
+    const url = origin + '/api/search' + (type === 'stream' ? '/ws' : '') + '?q=Fixture' + args;
+    const response = await (type === 'stream' ? searchWsRouteGET : searchRouteGET)(makeReq(url));
+    expect(response.status).toBe(200);
+    if (type !== 'stream') return response.json();
+    const events = (await response.text()).trim().split('\n\n').map((line) => JSON.parse(line.slice(6)));
+    expect(events.at(-1).type).toBe('complete');
+    return { ...events.at(-1), events, results: events.flatMap((e) => e.results || []) };
+  };
+  beforeEach(() => {
+    delete process.env.TVBOX_SEARCH_MODE;
+    db.TvboxBridgeConfig.autoRecovery = true;
+    getAvailableApiSites.mockResolvedValue([
+      { ...cms[7], key: 'adult', is_adult: true, lastHeartbeatLatencyMs: 1 },
+      ...cms, { ...cms[7], key: 'zz-alias', api: cms[7].api.slice(0, -1).replace('https:', 'http:') },
+    ]);
+    searchFromApi.mockImplementation(async (site) => [hit(site)]);
+  });
+
+  test.each(['json', 'stream'])('%s never even enumerates CMS when TVBox finds a usable match', async (type) => {
+    const result = await search(type);
+    expect(result.results.map((item) => item.source)).toEqual([DEMO_KEY]);
+    expect(result.expansion).toEqual({ sources: 0, suggested: false });
+    expect(keys()).toEqual([DEMO_KEY]);
+    expect(getAvailableApiSites).not.toHaveBeenCalled();
+    await search(type, '&expand=1');
+    expect(keys()).toEqual([DEMO_KEY]);
+  });
+
+  test.each(['json', 'stream'])('%s waits for delayed TVBox before starting five ranked, distinct eligible CMS', async (type) => {
+    let release;
+    const waiting = new Promise((resolve) => { release = resolve; });
+    searchFromApi.mockImplementation(async (site) => {
+      if (site.bridgeSourceId) return waiting;
+      return [hit(site)];
+    });
+    const pending = search(type);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(keys()).toEqual([DEMO_KEY]);
+    release([]);
+    const response = await pending;
+    expect(keys()).toEqual([DEMO_KEY, ...expected]);
+    expect(response.results).toHaveLength(5);
+    if (type === 'stream') {
+      expect(response.events.find((e) => e.type === 'fallback_sites')).toMatchObject({ totalSources: 6 });
+    }
+  });
+
+  test.each([
+    ['unrelated', { title: 'Wrong' }, ''],
+    ['different year', { year: '1999' }, '&year=2024&stype=movie'],
+    ['non-exact sequel', { title: 'Fixture II' }, '&exact=1'],
+    ['wrong type', {}, '&stype=tv'],
+    ['adult category', { type_name: '伦理片' }, ''],
+    ['no episodes', { episodes: [] }, ''],
+    ['blank episode', { episodes: ['  '] }, ''],
+    ['filtered quality', { remarks: '480p', quality_tag: '480p' }, '&minResolution=1080&strict=1'],
+  ])('both routes treat %s as a miss', async (_, extra, args) => {
+    searchFromApi.mockImplementation(async (site) => site.bridgeSourceId ? [hit(site, extra)] : []);
+    for (const type of ['json', 'stream']) {
+      searchFromApi.mockClear();
+      await search(type, args);
+      expect(keys()).toEqual([DEMO_KEY, ...expected]);
+    }
+  });
+
+  test('disabled, revoked, manual-only and unavailable TVBox never bypass the user CMS allowance', async () => {
+    getAvailableApiSites.mockResolvedValue(cms.slice(0, 2));
+    getUserEnabledApiKeys.mockImplementation(() => new Set(['cms-0', 'cms-1']));
+    await search('stream');
+    expect(keys()).toEqual(['cms-1', 'cms-0']);
+    getUserEnabledApiKeys.mockImplementation(() => null);
+    db.TvboxBridgeConfig.autoRecovery = false;
+    searchFromApi.mockClear();
+    await search('stream', '&playback=1');
+    expect(keys()).toEqual(['cms-1', 'cms-0']);
+    searchFromApi.mockClear();
+    await search('json');
+    expect(keys()).toEqual([DEMO_KEY]);
+    db.TvboxBridgeConfig.enabled = false;
+    searchFromApi.mockClear();
+    await search('json');
+    expect(keys()).toEqual(['cms-1', 'cms-0']);
+  });
+
+  test('manual sources are permission-filtered, lazy and cannot suppress or start a CMS lookup', async () => {
+    process.env.LEGADO_BRIDGE_URL = 'http://localhost:54321';
+    process.env.LEGADO_BRIDGE_TOKEN = 'X'.repeat(40);
+    const key = bridgeSiteKey('legado-v1', 'reader');
+    db.LegadoSources = [
+      { id: 'reader', name: 'Reader', identity: 'test' },
+      { id: 'hidden', name: 'Hidden', identity: 'other' },
+    ];
+    getUserEnabledApiKeys.mockReturnValue(new Set([key, DEMO_KEY]));
+    expect((await search('stream', '&playback=1&phase=primary')).expansion.sources).toBe(1);
+    expect(keys()).toEqual([DEMO_KEY]);
+    searchFromApi.mockClear();
+    await search('stream', '&expand=1');
+    expect(keys()).toEqual([key]);
+    expect(searchFromApi.mock.calls[0][0].bridgeAuto).toBe(false);
+    expect(getAvailableApiSites).not.toHaveBeenCalled();
+    searchFromApi.mockClear();
+    getUserEnabledApiKeys.mockReturnValue(new Set([DEMO_KEY]));
+    expect((await search('json')).expansion.sources).toBe(0);
+    await search('json', '&expand=1');
+    expect(keys()).toEqual([DEMO_KEY]);
+  });
+
+  test('fills a vacancy from a validated pool only when the viewer is allowed to use it', async () => {
+    const { cmsStandbys } = require('@/lib/tvbox/search-policy');
+    const formal = cms.slice(0, 5);
+    formal[4] = { ...formal[4], lastHeartbeatStatus: 'invalid' };
+    const pool = {
+      ...cms[7], playbackStatus: 'passed', lastPlaybackAt: new Date().toISOString(),
+      consecutiveValid: 4, origin: 'sub', disabled: false,
+    };
+    db.SourcePool = [
+      { ...pool, key: 'disabled', disabled: true },
+      { ...pool, key: 'unvalidated', playbackStatus: 'failed' },
+      { ...pool, key: 'adult', is_adult: true },
+      pool,
+    ];
+    expect((await cmsStandbys(OWNER, formal)).map((site) => site.key)).toEqual([
+      'cms-3', 'cms-2', 'cms-1', 'cms-0', 'cms-7',
+    ]);
+    getUserEnabledApiKeys.mockReturnValue(new Set(['cms-0']));
+    expect(await cmsStandbys(OWNER, [cms[0]])).toHaveLength(1);
+  });
+
+  test('temporary runtime hints cannot swap the five configured standbys between requests', async () => {
+    const { cmsStandbys } = require('@/lib/tvbox/search-policy');
+    const warm = cms.map((site, i) => ({ ...site, cooling: i >= 5, observedHeight: i < 3 ? 1080 : 0 }));
+    expect((await cmsStandbys(OWNER, warm.reverse())).map((site) => site.key)).toEqual(expected);
+    const ties = cms.map((site) => ({ ...site, lastHeartbeatLatencyMs: 0 }));
+    expect(await cmsStandbys(OWNER, [...ties].reverse())).toEqual(await cmsStandbys(OWNER, ties));
+  });
+
+  test('only a dedicated player fallback requests CMS and seen sites never promote a sixth', async () => {
+    searchFromApi.mockResolvedValue([]);
+    await search('stream', '&playback=1&phase=primary');
+    await search('json', '&playback=1&phase=primary');
+    await search('stream', '&playback=1&expand=1');
+    expect(keys()).toEqual([DEMO_KEY, DEMO_KEY]);
+    const result = await search('stream', '&playback=1&expand=1&phase=fallback&seenSite=cms-7');
+    expect(result.events[0].totalSources).toBe(4);
+    expect(keys().slice(2)).toEqual(expected.slice(1));
+    searchFromApi.mockClear();
+    await search('stream', '&playback=1&expand=1&phase=fallback&offset=5');
+    expect(keys()).toEqual([]);
+  });
+
+  test('a stalled identity/search is bounded and cannot consume the entire playback budget', async () => {
+    jest.useFakeTimers();
+    const timer = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    try {
+      searchFromApi.mockImplementation(async (site) => site.bridgeSourceId ? new Promise(() => {}) : [hit(site)]);
+      const request = search('stream', '&playback=1');
+      await jest.advanceTimersByTimeAsync(5999);
+      expect(keys()).toEqual([DEMO_KEY]);
+      await jest.advanceTimersByTimeAsync(1);
+      expect((await request).bridgeDiagnostics.timedOut).toBe(true);
+      expect(keys()).toEqual([DEMO_KEY, ...expected]);
+    } finally {
+      timer.mockRestore();
+    }
+  });
+
+  test.each(['json', 'stream'])('%s preserves the first TVBox detail if a second detail hangs', async (type) => {
+    jest.useFakeTimers();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    try {
+      const items = [
+        { videoId: 'wanted-' + type, title: 'Fixture', year: '2024' },
+        { videoId: 'extra-' + type, title: 'Fixture sequel', year: '2025' },
+      ];
+      const realSearch = jest.requireActual('@/lib/downstream').searchFromApi;
+      searchFromApi.mockImplementation((site, query, options) =>
+        realSearch(site, query, { ...options, skipCache: true }));
+      fetchMock.mockResolvedValueOnce(makeJsonResponse({ items }))
+        .mockResolvedValueOnce(makeJsonResponse({
+          video: items[0],
+          lines: [{ lineId: 'line', episodes: [{ episodeId: 'episode' }] }],
+        }))
+        .mockImplementation((_, init) => new Promise((_, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+        }));
+      const request = search(type, '&year=2024');
+      await jest.advanceTimersByTimeAsync(6010);
+      const result = await request;
+      expect(result.results.map((row) => row.source)).toEqual([DEMO_KEY]);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(keys()).toEqual([DEMO_KEY]);
+      expect(getAvailableApiSites).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  test.each(['json', 'stream'])('%s does not duplicate an early result in the final batch', async (type) => {
+    searchFromApi.mockImplementation(async (site, query, options) => {
+      const first = hit(site);
+      await options.onBridgeDetail(first);
+      return [first, hit(site, { id: '2' })];
+    });
+    expect((await search(type)).results.map((row) => row.id)).toEqual(['1','2']);
+    expect(keys()).toEqual([DEMO_KEY]);
+  });
+
+  test('cancelling an unfinished primary search never starts CMS', async () => {
+    searchFromApi.mockImplementation(() => new Promise(() => {}));
+    const response = await searchWsRouteGET(makeReq(origin + '/api/search/ws?q=Fixture'));
+    const reader = response.body.getReader();
+    await reader.read();
+    await reader.read();
+    await reader.cancel();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(keys()).toEqual([DEMO_KEY]);
+    expect(searchFromApi.mock.calls[0][2].signal.aborted).toBe(true);
+  });
+
+  test('OrionTV receives the same five CMS resources', async () => {
+    const { GET } = require('@/app/api/search/resources/route');
+    const response = await GET(makeReq(origin + '/api/search/resources'));
+    expect((await response.json()).map((site) => site.key)).toEqual(expected);
   });
 });

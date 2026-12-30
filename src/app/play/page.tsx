@@ -38,6 +38,7 @@ import {
   type PlaybackIntentKind,
   PlaybackSearchBudget,
   type SourceSwitchResult,
+  TvboxPlaybackSearch,
   untilAborted,
 } from '@/lib/player/playback-session';
 import { sortByPlaybackHistory } from '@/lib/player/source-cooldown';
@@ -45,8 +46,10 @@ import { recordSourceThroughput } from '@/lib/player/source-throughput';
 import {
   extractHlsMediaFailure,
   isAutoSelectable,
+  isBridgeSourceKey,
   isUserSelectedSource,
 } from '@/lib/tvbox/bridge-policy';
+import { isTvboxFirstClient } from '@/lib/tvbox/search-mode';
 import { SearchResult } from '@/lib/types';
 import { generateCacheKey, globalCache } from '@/lib/unified-cache';
 import { useAudioTracks } from '@/hooks/play/useAudioTracks';
@@ -351,6 +354,7 @@ function PlayPageClient() {
 
   // 换源相关状态
   const [availableSources, setAvailableSources] = useState<SearchResult[]>([]);
+  const [hasManualSources, setHasManualSources] = useState(false);
   const [sourceSearchLoading, setSourceSearchLoading] = useState(false);
   const [sourceSearchError, setSourceSearchError] = useState<string | null>(
     null,
@@ -859,6 +863,12 @@ function PlayPageClient() {
       year: videoYear,
       searchType,
     };
+    const tvboxFirst = isTvboxFirstClient() && !!target.title.trim();
+    const queryTitle = tvboxFirst ? target.title : searchTitle || videoTitle;
+    const canFetchDetail = (source: string) =>
+      !tvboxFirst ||
+      isBridgeSourceKey(source) ||
+      isPrivateLibrarySource(source);
     const discovered = new Map<string, SearchResult>();
     const sourceKey = (item: SearchResult) =>
       JSON.stringify([item.source, item.id]);
@@ -876,6 +886,7 @@ function PlayPageClient() {
         }
       }
       onInitialSearchUpdate?.();
+      searchBudget.tvbox?.notify();
       setAvailableSources((previous) => {
         const merged = new Map(
           previous.map((source) => [sourceKey(source), source]),
@@ -932,7 +943,9 @@ function PlayPageClient() {
             Array.isArray(result.episodes) &&
             matchesPlayTarget(result, target),
         );
-      const collected = valid(cachedSources || []);
+      const collected = valid(cachedSources || []).filter((item) =>
+        canFetchDetail(item.source),
+      );
       appendSources(collected);
       if (!query.trim()) return collected;
       firstRoundPending = true;
@@ -962,26 +975,41 @@ function PlayPageClient() {
           if (eligibleCount >= 3) finish();
           else if (!timer) timer = setTimeout(finish, 350);
         };
-        roundTimer = setTimeout(
-          finish,
-          PLAYBACK_SEARCH_DEFAULTS.preferredStartupMs,
-        );
+        if (!tvboxFirst) {
+          roundTimer = setTimeout(
+            finish,
+            PLAYBACK_SEARCH_DEFAULTS.preferredStartupMs,
+          );
+        }
         void consider();
-        void (async () => {
+        const readRound = async (standby: boolean) => {
+          if (!active) return;
+          setSourceSearchLoading(true);
+          const round = tvboxFirst ? searchController() : controller;
+          // Also bound a lost HTTP stream. Leave time for the standby round
+          // inside the existing 18-second initialization deadline.
+          const timeout = tvboxFirst
+            ? setTimeout(() => round.abort(), standby ? 9000 : 7500)
+            : undefined;
+          const offset = standby ? 0 : undefined;
+          const url = searchBudget.url(query.trim(), offset, videoYear);
           try {
-            const response = await fetch(
-              searchBudget.url(query.trim(), undefined, videoYear),
-              {
+            const response = await untilAborted(
+              fetch(url, {
                 cache: 'no-store',
-                signal: controller.signal,
-              },
+                signal: round.signal,
+              }),
+              round.signal,
             );
-            if (!response.ok || !response.body) throw new Error('流式搜索失败');
+            if (!response?.ok || !response.body)
+              throw new Error('流式搜索失败');
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
             let buffer = '';
             while (true) {
-              const { value, done } = await reader.read();
+              const chunk = await untilAborted(reader.read(), round.signal);
+              if (!chunk || round.signal.aborted) break;
+              const { value, done } = chunk;
               buffer += decoder.decode(value, { stream: !done });
               const events = buffer.split(/\r?\n\r?\n/);
               buffer = events.pop() || '';
@@ -996,11 +1024,18 @@ function PlayPageClient() {
                   const message = JSON.parse(data);
                   if (
                     active &&
+                    tvboxFirst &&
+                    !standby &&
+                    message.type === 'complete'
+                  )
+                    setHasManualSources(message.expansion?.sources > 0);
+                  if (
+                    active &&
                     (message.type === 'start' ||
                       message.type === 'bridge_sites')
                   )
                     searchBudget.record(
-                      null,
+                      offset ?? null,
                       message.totalSources,
                       message.sites,
                     );
@@ -1031,21 +1066,37 @@ function PlayPageClient() {
               if (done) break;
             }
           } catch (err) {
-            if (!controller.signal.aborted && active) {
-              if (!collected.length && searchBudget.firstRound === 0) {
-                searchBudget.firstRound =
-                  PLAYBACK_SEARCH_DEFAULTS.firstRoundSites;
+            if (!round.signal.aborted && active) {
+              // Keep a transport retry in the same phase. Never replay a batch
+              // after the server has announced its sites.
+              if (
+                standby
+                  ? !searchBudget.offset
+                  : !collected.length && searchBudget.firstRound === 0
+              ) {
+                if (!tvboxFirst)
+                  searchBudget.firstRound =
+                    PLAYBACK_SEARCH_DEFAULTS.firstRoundSites;
                 try {
-                  const fallback = await fetch(
-                    '/api/search?q=' + encodeURIComponent(query.trim()),
-                    { cache: 'no-store', signal: controller.signal },
+                  const fallback = await untilAborted(
+                    fetch(
+                      tvboxFirst
+                        ? url.replace('/search/ws?', '/search?')
+                        : '/api/search?q=' + encodeURIComponent(query.trim()),
+                      { cache: 'no-store', signal: round.signal },
+                    ),
+                    round.signal,
                   );
-                  if (!fallback.ok) throw new Error('搜索失败');
+                  if (!fallback?.ok) throw new Error('搜索失败');
                   const items = valid((await fallback.json()).results || []);
                   appendSources(items);
                   collected.push(...items);
                 } catch {
-                  if (active)
+                  if (
+                    active &&
+                    !round.signal.aborted &&
+                    (!tvboxFirst || standby)
+                  )
                     setSourceSearchError(
                       err instanceof Error ? err.message : '搜索失败',
                     );
@@ -1053,12 +1104,22 @@ function PlayPageClient() {
               }
             }
           } finally {
-            firstRoundPending = false;
-            onInitialSearchUpdate?.();
+            clearTimeout(timeout);
+            if (!standby) {
+              firstRoundPending = false;
+              onInitialSearchUpdate?.();
+              finish();
+            }
             if (active) setSourceSearchLoading(false);
-            finish();
           }
-        })();
+        };
+        if (tvboxFirst) {
+          searchBudget.tvbox = new TvboxPlaybackSearch(
+            () => [...discovered.values()],
+            readRound,
+          );
+          void searchBudget.tvbox.start();
+        } else void readRound(false);
       });
     };
 
@@ -1074,7 +1135,9 @@ function PlayPageClient() {
       );
 
       const recordsPromise = untilAborted(
-        getAllPlayRecords().catch((): Record<string, PlayRecord> => ({})),
+        getAllPlayRecords(
+          tvboxFirst ? { freshWithinMs: 450 } : undefined,
+        ).catch((): Record<string, PlayRecord> => ({})),
         initialization.signal,
       );
       const historyPromise = recordsPromise.then((records) =>
@@ -1084,7 +1147,7 @@ function PlayPageClient() {
         }),
       );
       const searchPromise = fetchSourcesData(
-        searchTitle || videoTitle,
+        queryTitle,
         historyPromise.then((history) => ({
           index: explicitEpisodeIndex ?? Math.max(0, (history?.index || 1) - 1),
           title:
@@ -1098,7 +1161,10 @@ function PlayPageClient() {
       );
       const explicitController = searchController();
       const explicitPromise =
-        currentSource && currentId && !needPreferRef.current
+        currentSource &&
+        currentId &&
+        !needPreferRef.current &&
+        canFetchDetail(currentSource)
           ? fetchSourceDetail(
               currentSource,
               currentId,
@@ -1106,7 +1172,9 @@ function PlayPageClient() {
             )
           : null;
       const historyDetailsPromise = historyPromise.then((history) =>
-        history && (!currentSource || !currentId || needPreferRef.current)
+        history &&
+        canFetchDetail(history.source) &&
+        (!currentSource || !currentId || needPreferRef.current)
           ? fetchSourceDetail(history.source, history.id)
           : [],
       );
@@ -1223,7 +1291,12 @@ function PlayPageClient() {
         sourcesInfo = [...merged.values()];
       };
       mergeDiscovered();
-      if (!hasEpisode(sourcesInfo)) {
+      if (searchBudget.tvbox) {
+        await searchBudget.tvbox.ensureCandidate(() => {
+          mergeDiscovered();
+          return hasEpisode(sourcesInfo);
+        }, controller.signal);
+      } else if (!hasEpisode(sourcesInfo)) {
         const expansionController = searchController();
         const expansionSignal = expansionController.signal;
         let settleFirstRound: () => void = () => undefined;
@@ -1365,7 +1438,7 @@ function PlayPageClient() {
       let preference: InitialPlaybackPreference | undefined;
       let userSelectedTarget: { source: string; id: string } | undefined;
       // 指定源和id且无需优选
-      if (currentSource && currentId && !needPreferRef.current) {
+      if (explicitPromise) {
         const target = sourcesInfo.find(
           (source) =>
             source.source === currentSource && source.id === currentId,
@@ -2356,7 +2429,11 @@ function PlayPageClient() {
       sourceProbeProgress={sourceProbeProgress}
       onManualSpeedTest={handleManualSourceSpeedTest}
       moreSources={moreSources}
-      onSearchMoreSources={() => void searchMoreSources(true)}
+      onSearchMoreSources={
+        isTvboxFirstClient() && !hasManualSources
+          ? undefined
+          : () => void searchMoreSources(true)
+      }
       reliableBackups={countReliableBackups()}
       sustainableSources={sourceCounts().sustainable}
     />

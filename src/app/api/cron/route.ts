@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { persistAdminConfigMutation } from '@/lib/admin-config-mutation';
-import { getConfig, refineConfig } from '@/lib/config';
+import { getAvailableApiSites, getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
 import { fetchPublicHttp } from '@/lib/public-http';
@@ -22,6 +22,9 @@ import {
   isSourcePoolSyncDue,
   runSourcePool,
 } from '@/lib/source-pool';
+import { tvboxFirstEnabled } from '@/lib/tvbox/search-mode';
+import { cmsStandbys } from '@/lib/tvbox/search-policy';
+import { getBridgeSites } from '@/lib/tvbox/source-adapters';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -53,8 +56,33 @@ export async function GET(request: NextRequest) {
   }
 }
 
+async function logSearchReadiness() {
+  const [sites, formal] = await Promise.all([
+    getBridgeSites(undefined, { provider: 'tvbox' }),
+    getAvailableApiSites(),
+  ]);
+  const tvbox = sites.filter((site) => !site.is_adult);
+  const cms = await cmsStandbys(
+    undefined,
+    formal.filter((site) => !site.is_adult),
+  );
+  console.info(
+    '[SearchPolicy] tvbox-first',
+    'approved=' + tvbox.length,
+    'auto=' + tvbox.filter((site) => site.bridgeAuto).length,
+    'standby=' + cms.length,
+  );
+}
+
 async function cronJob() {
   await refreshConfig();
+  if (tvboxFirstEnabled()) {
+    // Aggregate deployment health only, without user, URL or plugin data.
+    // An empty / revoked registry should be distinguishable from a search miss.
+    void logSearchReadiness().catch(() =>
+      console.warn('[SearchPolicy] unavailable'),
+    );
+  }
   await runPeakProbeIfDue();
   await checkVideoSourcesHeartbeat();
   await runSourcePoolCycle();

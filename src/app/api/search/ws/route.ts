@@ -23,12 +23,13 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
-import { bridgeSettings, legadoSettings } from '@/lib/tvbox/bridge-client';
 import {
   BridgeSearchStats,
   createFirstDetailGate,
   PLAYBACK_BRIDGE_BUDGET_MS,
 } from '@/lib/tvbox/playback-search';
+import { CMS_STANDBY_LIMIT } from '@/lib/tvbox/search-mode';
+import { cmsStandbys, searchPolicy } from '@/lib/tvbox/search-policy';
 import {
   BRIDGE_SEARCH_BUDGET_MS,
   getBridgeSites,
@@ -57,8 +58,6 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const query = searchParams.get('q');
   const resolutionFilter = buildResolutionFilterFromSearchParams(searchParams);
-  // expand=1：只搜候选源（第一轮之外的补充搜索）
-  const expand = searchParams.get('expand') === '1';
 
   if (!query) {
     return new Response(JSON.stringify({ error: '搜索关键词不能为空' }), {
@@ -75,11 +74,22 @@ export async function GET(request: NextRequest) {
     searchParams,
     config.SiteConfig.DisableYellowFilter,
   );
-  const allAvailableSites = await getAvailableApiSites(username);
-  const eligibleSites = shouldFilterAdult
-    ? allAvailableSites.filter((site) => !site.is_adult)
-    : allAvailableSites;
-  const playbackRequest = searchParams.get('playback') === '1';
+  const policy = searchPolicy(
+    config,
+    searchParams,
+    username,
+    shouldFilterAdult,
+  );
+  const {
+    expand,
+    playback: playbackRequest,
+    bridgeActive: firstRoundBridge,
+  } = policy;
+  const eligible = async () =>
+    (await getAvailableApiSites(username)).filter(
+      (site) => !shouldFilterAdult || !site.is_adult,
+    );
+  const eligibleSites = policy.first ? [] : await eligible();
   const firstRoundSites = selectTopQualitySources(
     playbackRequest ? dedupeSearchSites(eligibleSites) : eligibleSites,
     MAX_SEARCH_SOURCES,
@@ -109,18 +119,19 @@ export async function GET(request: NextRequest) {
     apiKey: apiKey(site.api),
   });
   const canFilterSeen = seenSites.size > 0 || seenApis.size > 0;
-  const continuation = playback
-    ? await getPlaybackExpansionSources(
-        username,
-        eligibleSites,
-        firstRoundSites,
-      )
-    : [];
-  const firstRoundBridge =
-    !expand &&
-    (((!playbackRequest || config.TvboxBridgeConfig?.autoRecovery === true) &&
-      Boolean(config.TvboxBridgeConfig?.enabled && bridgeSettings())) ||
-      Boolean(config.LegadoSources?.length && legadoSettings()));
+  // A fallback is one bounded batch. Apply "seen" after the cap so a
+  // continuation cannot promote a sixth source, even as quality scores change.
+  const continuation = !playback
+    ? []
+    : policy.first
+      ? policy.fallbackOnly && offset === 0 && !request.signal.aborted
+        ? await cmsStandbys(username, await eligible())
+        : []
+      : await getPlaybackExpansionSources(
+          username,
+          eligibleSites,
+          firstRoundSites,
+        );
   const apiSites = playback
     ? canFilterSeen
       ? continuation
@@ -130,7 +141,7 @@ export async function GET(request: NextRequest) {
           )
           .slice(0, Math.min(batchSites, remaining))
       : continuation.slice(offset, offset + Math.min(batchSites, remaining))
-    : expand
+    : expand && !policy.first
       ? await getExpansionSources(username, firstRoundSites)
       : firstRoundSites;
 
@@ -209,7 +220,7 @@ export async function GET(request: NextRequest) {
       const allResults: any[] = [];
 
       // 没有可搜的源（例如 expand=1 但候选池为空）：直接完成，否则流永远不会关闭
-      if (apiSites.length === 0 && !firstRoundBridge) {
+      if (!policy.first && apiSites.length === 0 && !firstRoundBridge) {
         const completeEvent = `data: ${JSON.stringify({
           type: 'complete',
           totalResults: 0,
@@ -336,7 +347,15 @@ export async function GET(request: NextRequest) {
           if (!gate) {
             await publish(
               await Promise.all(
-                searchQueries.map((q) => searchFromApi(site, q, common)),
+                searchQueries.map((q) =>
+                  searchFromApi(site, q, {
+                    ...common,
+                    onBridgeDetail:
+                      policy.first && site.bridgeSourceId
+                        ? (item) => publish([[item]])
+                        : undefined,
+                  }),
+                ),
               ),
             );
             return;
@@ -392,17 +411,22 @@ export async function GET(request: NextRequest) {
         }
       };
 
-      // Start CMS immediately. Bridge identity, queueing and detail requests
+      // Bridge identity, queueing and detail requests
       // share one deadline, including when the shared identity lookup stalls.
       const searchPromises = apiSites.map((site) => runSiteSearch(site));
       const searchBridgeSites = async () => {
         const started = Date.now();
         const deadline = AbortSignal.timeout(
-          playbackRequest ? PLAYBACK_BRIDGE_BUDGET_MS : BRIDGE_SEARCH_BUDGET_MS,
+          playbackRequest && !policy.first
+            ? PLAYBACK_BRIDGE_BUDGET_MS
+            : BRIDGE_SEARCH_BUDGET_MS,
         );
         const signal = AbortSignal.any([searchSignal, deadline]);
         const available = await untilAborted(
-          getBridgeSites(username, { playback: playbackRequest }),
+          getBridgeSites(username, {
+            playback: playbackRequest,
+            provider: policy.provider,
+          }),
           signal,
         );
         bridgeDiagnostics.identityMs = Date.now() - started;
@@ -412,16 +436,22 @@ export async function GET(request: NextRequest) {
           (site) => !(playbackRequest || shouldFilterAdult) || !site.is_adult,
         );
         const sites = playbackRequest
-          ? eligible.slice(0, Math.max(0, maxSites - apiSites.length))
+          ? eligible.slice(
+              0,
+              Math.max(
+                0,
+                maxSites - (policy.first ? CMS_STANDBY_LIMIT : apiSites.length),
+              ),
+            )
           : eligible;
         if (!sites.length) return;
-        if (playbackRequest) {
+        if (playbackRequest || policy.first) {
           // Announce late-discovered sites before searching so expansion skips
           // them even while their first-round requests are still in flight.
           const event = {
             type: 'bridge_sites',
             totalSources: apiSites.length + sites.length,
-            sites: sites.map(siteIdentity),
+            ...(playbackRequest && { sites: sites.map(siteIdentity) }),
           };
           if (
             !safeEnqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
@@ -443,10 +473,31 @@ export async function GET(request: NextRequest) {
 
       // 等待所有搜索完成后再发送 complete 事件并关闭流
       await Promise.allSettled(searchPromises);
+      if (
+        !streamClosed &&
+        !searchSignal.aborted &&
+        policy.shouldFallback(allResults, normalizedQuery)
+      ) {
+        const standbys = await cmsStandbys(username, await eligible());
+        const event = {
+          type: 'fallback_sites',
+          totalSources: completedSources + standbys.length,
+          ...(playbackRequest && { sites: standbys.map(siteIdentity) }),
+        };
+        if (
+          !searchSignal.aborted &&
+          standbys.length &&
+          safeEnqueue(encoder.encode('data: ' + JSON.stringify(event) + '\n\n'))
+        ) {
+          await Promise.allSettled(standbys.map((site) => runSiteSearch(site)));
+        }
+      }
       if (!streamClosed) {
         const completeEvent = `data: ${JSON.stringify({
           type: 'complete',
           totalResults: allResults.length,
+          ...(policy.first &&
+            !expand && { expansion: policy.manualExpansion, normalizedQuery }),
           ...(firstRoundBridge && playbackRequest && { bridgeDiagnostics }),
           completedSources,
           timestamp: Date.now(),

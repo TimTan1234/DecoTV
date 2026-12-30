@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import type { TvboxBridgeConfig } from '@/lib/admin.types';
+import { isTvboxFirstClient } from '@/lib/tvbox/search-mode';
 
 import { buttonStyles } from './styles';
 
@@ -245,7 +246,7 @@ export default function TvboxBridge({
       {!status.configured ? (
         <p className='text-sm text-[var(--ink-secondary)]'>
           未部署。设置 TVBOX_BRIDGE_URL 后，插件类站点才可经隔离的 Bridge
-          搜索和播放；原生 CMS 源不受影响。
+          搜索和播放。
           {saved && '仍保存有旧的 Bridge 批准，可在下方清理。'}
         </p>
       ) : (
@@ -257,6 +258,15 @@ export default function TvboxBridge({
               : `未就绪${status.health?.error ? `（${status.health.error}）` : ''}`}
             。Bridge 在线不代表站点可播，批准后仍以实际播放为准。
           </p>
+          {isTvboxFirstClient() && (
+            <p className='text-sm text-[var(--ink-secondary)]'>
+              优先搜索已批准的 TVBox
+              站点。找不到匹配影片、缺集或无法播放时，再按质量选用最多 5 个 CMS
+              源。
+              {!saved?.autoRecovery &&
+                '当前未允许自动选源，播放页只能手动选用 TVBox。'}
+            </p>
+          )}
           {status.localMode && (
             <p className='text-sm text-amber-500'>
               本地存储模式只能查看，批准需要数据库存储模式。
@@ -376,7 +386,7 @@ export default function TvboxBridge({
                   checked={autoRecovery}
                   onChange={(event) => setAutoRecovery(event.target.checked)}
                 />
-                允许参与自动换源（受 18 秒恢复预算约束）
+                允许自动选源和故障换源（恢复限时 18 秒）
               </label>
             </div>
             <ul className='max-h-80 space-y-1 overflow-y-auto text-sm'>

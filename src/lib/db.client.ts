@@ -555,7 +555,9 @@ export function generateStorageKey(source: string, id: string): string {
  * 非本地存储模式下使用混合缓存策略：优先返回缓存数据，后台异步同步最新数据。
  * 在服务端渲染阶段 (window === undefined) 时返回空对象，避免报错。
  */
-export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
+export async function getAllPlayRecords(
+  options: { freshWithinMs?: number } = {},
+): Promise<Record<string, PlayRecord>> {
   // 服务器端渲染阶段直接返回空，交由客户端 useEffect 再行请求
   if (typeof window === 'undefined') {
     return {};
@@ -573,10 +575,13 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
         cacheManager.cachePlayRecords(dedupedCached);
       }
 
-      // 返回缓存数据，同时后台异步更新
-      fetchFromApi<Record<string, PlayRecord>>(`/api/playrecords`)
+      // Share the normal refresh with playback. The player can wait briefly
+      // for a newer record from another device while it searches for sources.
+      const refresh = fetchFromApi<Record<string, PlayRecord>>(
+        '/api/playrecords',
+      )
         .then((freshData) => {
-          if (deviceHistoryEnabled()) return;
+          if (deviceHistoryEnabled()) return dedupedCached;
           const { deduped: dedupedFresh } = dedupePlayRecords(freshData);
           // 只有数据真正不同时才更新缓存
           if (JSON.stringify(dedupedCached) !== JSON.stringify(dedupedFresh)) {
@@ -588,13 +593,29 @@ export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
               }),
             );
           }
+          return dedupedFresh;
         })
         .catch((err) => {
           console.warn('后台同步播放记录失败:', err);
           triggerGlobalError('后台同步播放记录失败');
+          return dedupedCached;
         });
 
-      return dedupedCached;
+      if (!options.freshWithinMs) return dedupedCached;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          refresh,
+          new Promise<typeof dedupedCached>((resolve) => {
+            timer = setTimeout(
+              () => resolve(dedupedCached),
+              options.freshWithinMs,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     } else {
       // 缓存为空，直接从 API 获取并缓存
       try {

@@ -43,6 +43,7 @@ import {
 } from '@/lib/motion';
 import { findLatestMatchingPlayRecord } from '@/lib/play-record-dedupe';
 import { matchesPlayTarget } from '@/lib/player/more-sources';
+import { isTvboxFirstClient } from '@/lib/tvbox/search-mode';
 import type { SearchResult } from '@/lib/types';
 import {
   type DoubanCelebrity,
@@ -451,7 +452,13 @@ export default function DetailPage() {
           ? 'movie'
           : undefined;
 
-    fetch(`/api/search?q=${encodeURIComponent(title)}`, {
+    const params = new URLSearchParams({ q: title });
+    if (isTvboxFirstClient()) {
+      params.set('exact', '1');
+      if (year) params.set('year', year);
+      if (stype) params.set('stype', stype);
+    }
+    fetch('/api/search?' + params, {
       signal: controller.signal,
       cache: 'no-store',
     })

@@ -7,6 +7,8 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
+import { tvboxFirstEnabled } from '@/lib/tvbox/search-mode';
+import { cmsStandbys } from '@/lib/tvbox/search-policy';
 
 export const runtime = 'nodejs';
 
@@ -36,7 +38,9 @@ export async function GET(request: NextRequest) {
     const eligibleSites = shouldFilterAdult
       ? config.filter((site) => !site.is_adult)
       : config;
-    const apiSites = selectTopQualitySources(eligibleSites, MAX_SEARCH_SOURCES);
+    const apiSites = tvboxFirstEnabled()
+      ? await cmsStandbys(username, eligibleSites)
+      : selectTopQualitySources(eligibleSites, MAX_SEARCH_SOURCES);
 
     return NextResponse.json(apiSites, {
       headers: {

@@ -9,6 +9,7 @@ import {
   resolveServerDoubanProxyConfig,
 } from '@/lib/douban-proxy';
 import { searchFromApi } from '@/lib/downstream';
+import { tvboxFirstEnabled } from '@/lib/tvbox/search-mode';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -56,6 +57,8 @@ export async function GET(request: NextRequest) {
         }));
       },
       searchSources: async (query) => {
+        // A missing poster is not a video miss. Never trigger speculative CMS searches.
+        if (tvboxFirstEnabled()) return [];
         const config = await getConfig();
         const sites = (await getAvailableApiSites(username))
           .filter((site) => !site.is_adult)

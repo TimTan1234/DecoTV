@@ -20,6 +20,7 @@ import {
   hasMeasuredMediaThroughput,
   isVerifiedPlaybackResult,
 } from '@/lib/player/source-ranking';
+import { isTvboxFirstClient } from '@/lib/tvbox/search-mode';
 import { SearchResult } from '@/lib/types';
 import { type VideoSourceTestResult } from '@/lib/utils';
 
@@ -457,7 +458,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
         ? `新增 ${moreSources.added} 个源`
         : '候选源中没有找到这部剧';
     }
-    return '搜索更多源';
+    return isTvboxFirstClient() ? '搜索手动书源' : '搜索更多源';
   })();
 
   const sourceSortStatusText = (() => {
@@ -759,26 +760,32 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                       </div>
                     </div>
                     <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
-                      <button
-                        type='button'
-                        onClick={onSearchMoreSources}
-                        disabled={
-                          !onSearchMoreSources ||
-                          moreSources.state === 'searching' ||
-                          moreSources.state === 'done'
-                        }
-                        className='inline-flex h-7 max-w-full items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45'
-                        title={moreSourcesLabel}
-                      >
-                        <Search
-                          className={`h-3 w-3 shrink-0 ${
-                            moreSources.state === 'searching'
-                              ? 'animate-pulse'
-                              : ''
-                          }`}
-                        />
-                        <span className='truncate'>{moreSourcesLabel}</span>
-                      </button>
+                      {isTvboxFirstClient() && !onSearchMoreSources ? (
+                        <span className='text-xs text-[var(--ink-secondary)]'>
+                          TVBox 优先 · CMS 按需补源
+                        </span>
+                      ) : (
+                        <button
+                          type='button'
+                          onClick={onSearchMoreSources}
+                          disabled={
+                            !onSearchMoreSources ||
+                            moreSources.state === 'searching' ||
+                            moreSources.state === 'done'
+                          }
+                          className='inline-flex h-7 max-w-full items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-white/[0.05] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45'
+                          title={moreSourcesLabel}
+                        >
+                          <Search
+                            className={`h-3 w-3 shrink-0 ${
+                              moreSources.state === 'searching'
+                                ? 'animate-pulse'
+                                : ''
+                            }`}
+                          />
+                          <span className='truncate'>{moreSourcesLabel}</span>
+                        </button>
+                      )}
                       <button
                         type='button'
                         onClick={handleManualSpeedTest}

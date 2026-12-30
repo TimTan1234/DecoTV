@@ -1,4 +1,4 @@
-/* global afterEach, beforeEach, expect, it, jest */
+/* global afterEach, beforeEach, describe, expect, it, jest */
 const React = require('react');
 const { act, fireEvent, render, screen } = require('@testing-library/react');
 const { TextDecoder, TextEncoder } = require('node:util');
@@ -321,8 +321,8 @@ const calls = (pathname) =>
     .filter((url) => url.pathname === pathname);
 
 /** network() plus a Bridge-aware resolve/probe that the test can steer. */
-function bridgeNetwork({ initial, expand, resolve, probe } = {}) {
-  network({ initial, expand, probe });
+function bridgeNetwork({ initial, firstRound, expand, resolve, probe } = {}) {
+  network({ initial, firstRound, expand, probe });
   const base = global.fetch;
   let mint = 0;
   global.fetch = jest.fn(async (path, options) => {
@@ -1385,4 +1385,164 @@ it('B24 P1-B02: manual Bridge legitimately falls back to CMS when revoked/resolv
   await tick(800);
   // Quality ranking picks higher-quality CMS A over system-selected Bridge
   expect(currentUrl()).toContain('/A/1.m3u8');
+});
+
+describe('TVBox-first playback', () => {
+  let runtime;
+  beforeEach(() => {
+    runtime = window.RUNTIME_CONFIG;
+    window.RUNTIME_CONFIG = { ...runtime, TVBOX_FIRST: true };
+    localStorage.setItem('enableOptimization', 'false');
+  });
+  afterEach(() => { window.RUNTIME_CONFIG = runtime; });
+
+  const phases = () => calls('/api/search/ws').map((req) => req.searchParams.get('phase'));
+  const standbys = () => stream([start(5), found(40, source('C')), found(110, source('D'))]);
+
+  it('uses TVBox on an old CMS link without loading its detail, prefetching CMS or padding backups', async () => {
+    mockParams.set('stitle', 'Fix');
+    mockRecords = {
+      'A+id': { title: 'Fixture', year: '2024', source_name: 'A', cover: '', index: 2,
+        total_episodes: 2, play_time: 55, total_time: 1800, save_time: Date.now() },
+    };
+    sessionStorage.setItem('deco-detail-sources:Fixture', JSON.stringify({
+      results: [source('Z')], savedAt: Date.now(), year: '2024', searchType: '',
+    }));
+    bridgeNetwork({ initial: [bridgeSource(BX, true)], expand: standbys });
+    render(React.createElement(PlayPage));
+    await tick(500);
+    expect(currentUrl()).toContain('/' + BX + '/2.m3u8');
+    play();
+    await tick(3000);
+    expect(calls('/api/search/ws')[0].searchParams.get('q')).toBe('Fixture');
+    expect(calls('/api/detail')).toEqual([]);
+    expect(phases()).toEqual(['primary']);
+    expect(calls('/api/playback/probe').every((url) => url.searchParams.get('source') === BX)).toBe(true);
+  });
+
+  it('does not run CMS at the old four-second mark if TVBox is still searching', async () => {
+    bridgeNetwork({ initial: [], firstRound: () => stream([start(1), found(5200, bridgeSource(BY, true))]), expand: standbys });
+    render(React.createElement(PlayPage));
+    await tick(5000);
+    expect(phases()).toEqual(['primary']);
+    await tick(500);
+    expect(currentUrl()).toContain('/' + BY + '/1.m3u8');
+    expect(phases()).toEqual(['primary']);
+  });
+
+  it('limits a lost primary HTTP stream and accepts early CMS playback without losing late backups', async () => {
+    bridgeNetwork({ firstRound: never, expand: standbys });
+    render(React.createElement(PlayPage));
+    await tick(7499);
+    expect(phases()).toEqual(['primary']);
+    await tick(100);
+    expect(currentUrl()).toContain('/C/1.m3u8');
+    play();
+    await tick(500);
+    fireEvent.click(screen.getByRole('button', { name: '换源' }));
+    expect(screen.getByText('D', { exact: true })).toBeInTheDocument();
+    expect(phases()).toEqual(['primary', 'fallback']);
+  });
+
+  it('asks for CMS once for a missing target episode and returns to TVBox for an available episode', async () => {
+    mockParams.set('index', '1');
+    bridgeNetwork({ initial: [bridgeSource(BX, true, 1)], expand: standbys });
+    render(React.createElement(PlayPage));
+    await tick(500);
+    expect(currentUrl()).toContain('/C/2.m3u8');
+    play();
+    fireEvent.click(screen.getByText('测试第一集'));
+    await tick(800);
+    expect(currentUrl()).toContain('/' + BX + '/1.m3u8');
+    expect(phases()).toEqual(['primary', 'fallback']);
+  });
+
+  it('does not bounce between two failed episode references or search more than one batch', async () => {
+    bridgeNetwork({
+      initial: [bridgeSource(BX, true), bridgeSource(BY, true)], expand: standbys,
+      resolve: () => json({ error: 'no media' }),
+    });
+    render(React.createElement(PlayPage));
+    await tick(20);
+    await tick(500);
+    await tick(500);
+    expect(currentUrl()).toContain('/C/1.m3u8');
+    expect(phases()).toEqual(['primary', 'fallback']);
+    expect(calls('/api/playback/resolve').filter((url) => isRef(url.searchParams.get('url')))).toHaveLength(2);
+  });
+
+  it('lets a late Bridge resolve replace a failed reference before querying CMS', async () => {
+    bridgeNetwork({
+      firstRound: () => stream([start(2), found(0, bridgeSource(BX, true)), found(2000, bridgeSource(BY, true))]),
+      resolve: (url, _, mint) => url.searchParams.get('source') === BX
+        ? json({ error: 'no media' }) : json({ playbackUrl: mint(), mediaType: 'hls' }),
+      expand: standbys,
+    });
+    render(React.createElement(PlayPage));
+    await tick(500);
+    expect(phases()).toEqual(['primary']);
+    await tick(2000);
+    await tick(100);
+    expect(currentUrl()).toContain('/' + BY + '/1.m3u8');
+    expect(phases()).toEqual(['primary']);
+  });
+
+  it('validates an existing TVBox backup on a fatal media error before spending any CMS requests', async () => {
+    bridgeNetwork({ initial: [bridgeSource(BX, true), bridgeSource(BY, true)], expand: standbys });
+    render(React.createElement(PlayPage));
+    await tick(500);
+    play();
+    const first = currentUrl().includes(BX) ? BX : BY;
+    mockVideo.currentTime = 12;
+    fatal();
+    await tick(800);
+    expect(currentUrl()).toContain('/' + (first === BX ? BY : BX) + '/1.m3u8');
+    expect(phases()).toEqual(['primary']);
+  });
+
+  it('requests one CMS batch when there is no other TVBox backup on a fatal media error', async () => {
+    bridgeNetwork({ initial: [bridgeSource(BX, true)], expand: standbys });
+    render(React.createElement(PlayPage));
+    await tick(500);
+    play();
+    mockVideo.currentTime = 12;
+    fatal();
+    await tick(800);
+    expect(currentUrl()).toContain('/C/1.m3u8');
+    expect(phases()).toEqual(['primary', 'fallback']);
+  });
+
+  it('keeps optional Legado results manual without spending the standby search', async () => {
+    bridgeNetwork({
+      firstRound: () => stream([
+        start(1), found(0, bridgeSource(BX, true)),
+        [0, { type: 'complete', expansion: { sources: 1, suggested: false } }],
+      ]),
+      expand: (url) => url.searchParams.has('playback') ? standbys()
+        : stream([start(0), found(0, bridgeSource(BY, false))]),
+    });
+    render(React.createElement(PlayPage));
+    await tick(500);
+    play();
+    fireEvent.click(screen.getByRole('button', { name: '换源' }));
+    fireEvent.click(screen.getByRole('button', { name: '搜索手动书源' }));
+    await tick(500);
+    expect(screen.getByText(BY, { exact: true })).toBeInTheDocument();
+    expect(currentUrl()).toContain('/' + BX + '/1.m3u8');
+    expect(phases()).toEqual(['primary', null]);
+    fatal();
+    await tick(700);
+    expect(currentUrl()).toContain('/C/1.m3u8');
+    expect(phases()).toEqual(['primary', null, 'fallback']);
+  });
+
+  it('a dedicated manual Bridge selection does not trigger speculative CMS', async () => {
+    mockParams.set('source', BX);
+    mockParams.set('id', 'bid');
+    bridgeNetwork({ initial: [bridgeSource(BX, false)], firstRound: () => stream([start(0)]), expand: standbys });
+    render(React.createElement(PlayPage));
+    await tick(500);
+    expect(currentUrl()).toContain('/' + BX + '/1.m3u8');
+    expect(phases()).toEqual(['primary']);
+  });
 });

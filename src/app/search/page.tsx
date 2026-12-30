@@ -26,6 +26,8 @@ import {
   getSearchHistory,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import { rankSearchResults } from '@/lib/search-ranking';
+import { isTvboxFirstClient } from '@/lib/tvbox/search-mode';
 import { SearchResult } from '@/lib/types';
 import { normalizeResolutionLevel } from '@/lib/video-quality';
 
@@ -1143,6 +1145,14 @@ function SearchPageClient() {
         );
         eventSourceRef.current = es;
 
+        const reportedSources = new Set<string>();
+        const countSource = (source: unknown) => {
+          if (typeof source === 'string') {
+            if (reportedSources.has(source)) return;
+            reportedSources.add(source);
+          }
+          setCompletedSources((previous) => previous + 1);
+        };
         es.onmessage = (event) => {
           if (!event.data || currentQueryRef.current !== trimmed) {
             return;
@@ -1168,8 +1178,13 @@ function SearchPageClient() {
                 setHasSearchError(false);
                 break;
               }
+              case 'bridge_sites':
+              case 'fallback_sites':
+                if (typeof payload.totalSources === 'number')
+                  setTotalSources(payload.totalSources);
+                break;
               case 'source_result': {
-                setCompletedSources((previous) => previous + 1);
+                countSource(payload.source);
                 const incoming = sanitizeSearchResults(payload.results);
                 if (incoming.length === 0) {
                   break;
@@ -1185,7 +1200,7 @@ function SearchPageClient() {
                 break;
               }
               case 'source_error':
-                setCompletedSources((previous) => previous + 1);
+                countSource(payload.source);
                 break;
               case 'complete':
                 {
@@ -1196,16 +1211,31 @@ function SearchPageClient() {
                       : totalSources;
 
                   setCompletedSources(completedSourceCount);
+                  if (payload.expansion) setTotalSources(completedSourceCount);
                   flushPendingResults();
 
-                  void (async () => {
-                    const synced =
-                      await fetchCanonicalSearchResults(completedSourceCount);
-                    if (!synced && currentQueryRef.current === trimmed) {
-                      setIsLoading(false);
-                      setHasSearchError(false);
-                    }
-                  })();
+                  if (payload.expansion) {
+                    // This stream already made the TVBox/CMS decision. Replaying
+                    // it via JSON could send a second upstream search on a miss.
+                    const query =
+                      typeof payload.normalizedQuery === 'string'
+                        ? payload.normalizedQuery
+                        : trimmed;
+                    setSafeSearchResults((previous) =>
+                      rankSearchResults(previous, query),
+                    );
+                    setIsLoading(false);
+                    setHasSearchError(false);
+                    handleExpansionInfo(payload.expansion);
+                  } else
+                    void (async () => {
+                      const synced =
+                        await fetchCanonicalSearchResults(completedSourceCount);
+                      if (!synced && currentQueryRef.current === trimmed) {
+                        setIsLoading(false);
+                        setHasSearchError(false);
+                      }
+                    })();
                 }
                 try {
                   es.close();
@@ -1696,7 +1726,7 @@ function SearchPageClient() {
                       onClick={() => expandSearchRef.current?.()}
                       className='inline-flex h-9 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 text-sm font-medium text-[var(--ink-primary)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:bg-white/[0.08]'
                     >
-                      搜索更多源
+                      {isTvboxFirstClient() ? '搜索手动书源' : '搜索更多源'}
                     </button>
                   </div>
                 )
