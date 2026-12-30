@@ -1,4 +1,5 @@
 /** @jest-environment node */
+/* global jest, setImmediate, beforeEach, afterEach, test, expect */
 jest.mock('@/lib/config', () => ({ getConfig: async () => ({}) }));
 jest.mock('@/lib/proxy-security', () => ({
   ...jest.requireActual('@/lib/proxy-security'),
@@ -60,6 +61,7 @@ let env;
 beforeEach(() => {
   env = { ...process.env };
   process.env.M3U8_PREFETCH_ENABLED = 'true';
+  process.env.M3U8_PREFETCH_CONCURRENCY = '4';
   process.env.M3U8_DIRECT_MEDIA = 'false';
   fetchAsset.mockReset().mockImplementation(async () => segment());
 });
@@ -72,6 +74,18 @@ afterEach(async () => {
   state().timer = undefined;
   expect(state().active).toBe(0);
   expect(state().bytes).toBe(0);
+});
+
+test('default concurrency reserves the uplink for foreground playback, including seeks', async () => {
+  delete process.env.M3U8_PREFETCH_CONCURRENCY;
+  const rows = await load();
+  for (const index of [0, 1, 8]) {
+    const response = await asset(req(rows[index]));
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+    await tick();
+    expect(laneCalls('prefetch')).toHaveLength(0);
+  }
 });
 
 test('only opted-in VOD, after master selection, registers the final segment order', async () => {

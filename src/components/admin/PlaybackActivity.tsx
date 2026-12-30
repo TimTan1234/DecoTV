@@ -34,7 +34,7 @@ export default function PlaybackActivity() {
       <dl className='my-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4'>
         {[
           ['播放账号', stats.users],
-          ['播放窗口', stats.sessions],
+          ['活跃窗口', stats.sessions],
           [
             '分片下载速率',
             stats.measured ? stats.mbps.toFixed(2) + ' Mbps' : '—',
@@ -48,9 +48,10 @@ export default function PlaybackActivity() {
         ))}
       </dl>
       <p className='text-xs leading-5 text-[var(--ink-secondary)]'>
-        每 10 秒刷新，统计近 30 秒有上报的在线播放窗口。速率来自{' '}
-        {stats.measured} 个 HLS 窗口，含直连流量。服务启动后命中缓存{' '}
-        {stats.hits} 次，合并测速 {stats.merged} 次。
+        每 10 秒刷新，近 30 秒有上报的窗口中，{stats.starting} 个正在起播，
+        {stats.waiting} 个正在缓冲。速率来自 {stats.measured} 个 HLS
+        窗口，含直连流量。服务启动后命中缓存 {stats.hits} 次，合并测速{' '}
+        {stats.merged} 次。
       </p>
     </section>
   );

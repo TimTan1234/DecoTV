@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { isClientDirectConfigured } from './player/direct-manifest';
 import { fetchWithValidatedRedirects } from './proxy-security';
 import { isLocalHttpFailure, PublicHttpError } from './public-http-queue';
@@ -42,21 +44,28 @@ export interface PlaybackProbeResult {
   mediaErrorKind?: MediaErrorKind;
 }
 
-/** 分片所在主机（代理地址取 url 参数里的上游地址） */
-function mediaHostOf(segmentUrl: string): string | undefined {
+// Separate paths on a shared CDN can fail independently. Exclude expiring
+// query strings and avoid publishing a private media path in the fingerprint.
+function mediaIdentity(rawUrl: string): string | undefined {
   try {
-    const parsed = new URL(segmentUrl);
+    const parsed = new URL(rawUrl);
     const upstream = parsed.searchParams.get('url');
-    if (upstream && /^https?:\/\//i.test(upstream)) {
-      return new URL(upstream).hostname.toLowerCase();
-    }
-    return parsed.hostname.toLowerCase();
+    const media =
+      isInternalPlaybackPath(parsed.pathname) &&
+      upstream &&
+      /^https?:\/\//i.test(upstream)
+        ? new URL(upstream)
+        : parsed;
+    const path = createHash('sha256')
+      .update(media.pathname)
+      .digest('hex')
+      .slice(0, 24);
+    return `${media.host.toLowerCase()}|${path}`;
   } catch {
     return undefined;
   }
 }
 
-/** 同一服务器上的同一视频：分片主机、总时长（秒）和分片数都相同 */
 export function buildMediaFingerprint(inspection: {
   durationSeconds?: number;
   firstSegmentUrl?: string;
@@ -65,7 +74,7 @@ export function buildMediaFingerprint(inspection: {
   if (!inspection.durationSeconds || !inspection.firstSegmentUrl) {
     return undefined;
   }
-  const host = mediaHostOf(inspection.firstSegmentUrl);
+  const host = mediaIdentity(inspection.firstSegmentUrl);
   if (!host) return undefined;
   return `${host}|${Math.round(inspection.durationSeconds)}|${inspection.segmentCount}`;
 }
@@ -75,17 +84,27 @@ export function selectEffectivePlaybackTarget(input: {
   resolvedUrl?: string;
   proxied: boolean;
 }): { playbackUrl: string; resolvedUrl: string; proxied: boolean } {
-  const playbackUrl = input.resolvedUrl?.trim() || input.playbackUrl;
+  // Probe reachability cannot authorize a different browser transport.
+  const path = URL.canParse(input.playbackUrl, 'http://localhost')
+    ? new URL(input.playbackUrl, 'http://localhost').pathname
+    : '';
+  const internal = isInternalPlaybackPath(path);
+  const proxied = input.proxied || (internal && path.startsWith('/api/proxy/'));
+  const playbackUrl =
+    proxied || internal
+      ? input.playbackUrl
+      : input.resolvedUrl?.trim() || input.playbackUrl;
   return {
     playbackUrl,
     resolvedUrl: playbackUrl,
-    proxied: input.proxied && playbackUrl === input.playbackUrl,
+    proxied,
   };
 }
 
 interface ProbeFetchOptions {
   position?: number;
   sample?: boolean;
+  lightweight?: boolean;
   request: Request;
   signal?: AbortSignal;
   timeoutMs: number;
@@ -108,6 +127,7 @@ interface PlaylistInspection {
   firstSegmentUrl?: string;
   segmentCount: number;
   samples: string[];
+  initSegments: Map<string, string>;
 }
 
 const DEFAULT_UA =
@@ -116,8 +136,7 @@ const DEFAULT_UA =
 const MAX_REDIRECTS = 3;
 const PLAYLIST_MAX_BYTES = 2 * 1024 * 1024;
 const MEDIA_PROBE_BYTES = 384 * 1024;
-const PROXY_MANIFEST_PROBE_TIMEOUT_MS = 2000;
-const PROXY_SEGMENT_PROBE_TIMEOUT_MS = 1500;
+const QUICK_PROBE_BYTES = 96 * 1024;
 
 function qualityFromHeight(height: number): string {
   if (!height || height <= 0) return '未知';
@@ -206,14 +225,14 @@ function unwrapSameOriginM3u8ProxyUrl(
     const parsed = resolveFetchUrl(rawUrl, request);
     if (!isSameOriginUrl(parsed, request)) return null;
     if (
-      !parsed.pathname.startsWith('/api/proxy/m3u8-filter') &&
-      !parsed.pathname.startsWith('/api/proxy/m3u8')
-    ) {
+      parsed.pathname !== '/api/proxy/m3u8-filter' ||
+      !parsed.searchParams.get('sig')
+    )
       return null;
-    }
 
     const upstreamUrl = parsed.searchParams.get('url');
     if (!upstreamUrl || !/^https?:\/\//i.test(upstreamUrl)) return null;
+    if (isInternalPlaybackPath(new URL(upstreamUrl).pathname)) return null;
     return {
       url: upstreamUrl,
       referer: parsed.searchParams.get('referer') || undefined,
@@ -231,35 +250,6 @@ function isRecoverableManifestStatus(status: number): boolean {
     status === 503 ||
     status === 504
   );
-}
-
-async function probeDirectHlsFallback(
-  proxyUrl: string,
-  options: ProbeFetchOptions,
-): Promise<PlaybackProbeResult | null> {
-  const fallbackTarget = unwrapSameOriginM3u8ProxyUrl(
-    proxyUrl,
-    options.request,
-  );
-  if (!fallbackTarget) return null;
-
-  try {
-    const directResult = await probeHlsPlaybackUrl(fallbackTarget.url, {
-      ...options,
-      referer: fallbackTarget.referer || options.referer,
-    });
-    if (directResult.status === 'failed' || directResult.playable === false) {
-      return null;
-    }
-
-    return {
-      ...directResult,
-      message: '代理清单异常，直连播放清单验证可用',
-      resolvedUrl: fallbackTarget.url,
-    };
-  } catch {
-    return null;
-  }
 }
 
 function withRequestCookie(headers: Headers, request: Request) {
@@ -444,20 +434,25 @@ async function readBytesWithLimit(
   maxBytes: number,
   timeoutMs: number,
 ) {
-  if (!response.body) return 0;
+  if (!response.body) return { received: 0, emptyImage: false };
 
   const reader = response.body.getReader();
   const deadline = Date.now() + timeoutMs;
   let received = 0;
 
+  // Some CDNs label valid TS as images. Reject padding-only placeholders,
+  // without relying on MIME to recognize encrypted or wrapped video.
+  let emptyImage =
+    response.headers.get('content-type')?.startsWith('image/') ?? false;
   while (received < maxBytes) {
     const { value, done } = await readWithinDeadline(reader, deadline);
     if (done) break;
     received += value.byteLength;
+    if (emptyImage && value.some((byte) => byte !== 0)) emptyImage = false;
   }
 
   await reader.cancel().catch(() => undefined);
-  return received;
+  return { received, emptyImage };
 }
 
 function resolvePlaylistUrl(
@@ -495,6 +490,8 @@ export function inspectHlsPlaylist(
   const variants: string[] = [];
   const segments: string[] = [];
   const ends: number[] = [];
+  const initSegments = new Map<string, string>();
+  let initSegment: string | undefined;
   let duration = 0;
   let elapsed = 0;
   let videoVariant: string | undefined;
@@ -529,6 +526,13 @@ export function inspectHlsPlaylist(
       continue;
     }
 
+    if (line.startsWith('#EXT-X-MAP:')) {
+      initSegment = resolvePlaylistUrl(
+        playlistUrl,
+        extractUriAttribute(line) || '',
+      );
+      continue;
+    }
     if (line.startsWith('#EXTINF:')) {
       duration = Number.parseFloat(line.slice(8));
       continue;
@@ -553,6 +557,7 @@ export function inspectHlsPlaylist(
       pendingVariant = false;
     } else {
       segments.push(resolved);
+      if (initSegment) initSegments.set(resolved, initSegment);
       if (Number.isFinite(duration) && duration > 0) elapsed += duration;
       ends.push(elapsed);
       duration = 0;
@@ -578,6 +583,7 @@ export function inspectHlsPlaylist(
     : [];
   return {
     samples,
+    initSegments,
     durationSeconds:
       content.includes('#EXT-X-ENDLIST') && elapsed > 0 ? elapsed : undefined,
     bandwidthBps,
@@ -620,7 +626,7 @@ async function probeMediaBytes(
   url: string,
   options: ProbeFetchOptions,
   mediaType: PlaybackProbeMediaType,
-  byteLimit = MEDIA_PROBE_BYTES,
+  byteLimit = options.lightweight ? QUICK_PROBE_BYTES : MEDIA_PROBE_BYTES,
 ): Promise<PlaybackProbeResult> {
   const startedAt = Date.now();
   const responseInfo = await fetchProbeUrl(
@@ -656,13 +662,23 @@ async function probeMediaBytes(
     });
   }
 
-  const loadedBytes = await readBytesWithLimit(
+  const { received: loadedBytes, emptyImage } = await readBytesWithLimit(
     responseInfo.response,
     byteLimit,
     options.timeoutMs,
   );
   // 每个分片都要等待响应，吞吐量按请求发出至取样完成的总时间计算。
   const speedKBps = speedFromBytes(loadedBytes, Date.now() - startedAt);
+
+  if (emptyImage && loadedBytes) {
+    return buildResult({
+      status: 'failed',
+      message: '媒体地址只返回了空白占位数据',
+      failureKind: 'fragment',
+      resolvedUrl: url,
+      mediaType,
+    });
+  }
 
   if (!loadedBytes) {
     return buildResult({
@@ -676,16 +692,22 @@ async function probeMediaBytes(
     });
   }
 
-  return buildResult({
-    status: 'ok',
-    message: '媒体分片可访问',
-    pingTime: responseInfo.elapsedMs,
-    startupTimeMs: Date.now() - startedAt,
-    speedKBps,
-    playable: true,
-    resolvedUrl: url,
-    mediaType,
-  });
+  return {
+    ...buildResult({
+      status: 'ok',
+      message: '媒体分片可访问',
+      pingTime: responseInfo.elapsedMs,
+      startupTimeMs: Date.now() - startedAt,
+      speedKBps,
+      playable: true,
+      resolvedUrl: url,
+      mediaType,
+    }),
+    mediaFingerprint:
+      mediaType === 'file' && responseInfo.response.status === 206
+        ? mediaIdentity(responseInfo.url)
+        : undefined,
+  };
 }
 
 async function probeHlsPlaybackUrl(
@@ -714,68 +736,29 @@ async function probeHlsPlaybackUrl(
     };
   }
 
-  const proxyFallbackTarget = unwrapSameOriginM3u8ProxyUrl(
+  const playlistInfo = await fetchProbeUrl(
     url,
-    options.request,
-  );
-  const manifestProbeOptions = proxyFallbackTarget
-    ? {
-        ...options,
-        timeoutMs: Math.min(options.timeoutMs, PROXY_MANIFEST_PROBE_TIMEOUT_MS),
-      }
-    : options;
-  let playlistInfo: ProbeFetchResponse;
-
-  try {
-    playlistInfo = await fetchProbeUrl(
-      url,
-      {
-        cache: 'no-store',
-        headers: {
-          Accept:
-            'application/vnd.apple.mpegurl,application/x-mpegURL,text/plain,*/*;q=0.6',
-        },
+    {
+      cache: 'no-store',
+      headers: {
+        Accept:
+          'application/vnd.apple.mpegurl,application/x-mpegURL,text/plain,*/*;q=0.6',
       },
-      manifestProbeOptions,
-    );
-  } catch (error) {
-    if (isLocalHttpFailure(error)) throw error;
-    if (proxyFallbackTarget) {
-      const directFallback = await probeDirectHlsFallback(url, {
-        ...options,
-        timeoutMs: Math.max(
-          1000,
-          options.timeoutMs - manifestProbeOptions.timeoutMs,
-        ),
-      });
-      if (directFallback) return directFallback;
-
-      return buildResult({
-        status: 'partial',
-        message: isAbortLikeError(error)
-          ? '代理清单响应超时，改用直连播放'
-          : '代理清单请求失败，改用直连播放',
-        failureKind: 'manifest',
-        playable: false,
-        resolvedUrl: proxyFallbackTarget.url,
-        mediaType: 'hls',
-      });
-    }
-    throw error;
-  }
+    },
+    options,
+  );
 
   if (!playlistInfo.response.ok) {
     await playlistInfo.response.body?.cancel().catch(() => undefined);
-    if (isRecoverableManifestStatus(playlistInfo.response.status)) {
-      const directFallback = await probeDirectHlsFallback(url, options);
-      if (directFallback) return directFallback;
-    }
-
     if (isRecoverableManifestStatus(playlistInfo.response.status)) {
       return buildResult({
         status: 'partial',
         message: `播放清单暂时不可访问：HTTP ${playlistInfo.response.status}，播放时将继续尝试`,
         failureKind: 'manifest',
+        httpStatus: playlistInfo.response.status,
+        mediaErrorKind: parseMediaErrorKind(
+          playlistInfo.response.headers.get(MEDIA_ERROR_HEADER),
+        ),
         pingTime: playlistInfo.elapsedMs,
         playable: false,
         resolvedUrl: url,
@@ -803,9 +786,6 @@ async function probeHlsPlaybackUrl(
     options.timeoutMs,
   );
   if (!content.trimStart().startsWith('#EXTM3U')) {
-    const directFallback = await probeDirectHlsFallback(url, options);
-    if (directFallback) return directFallback;
-
     return buildResult({
       status: 'failed',
       message: '上游返回的不是 HLS 播放清单',
@@ -866,9 +846,6 @@ async function probeHlsPlaybackUrl(
   quality = quality !== '未知' ? quality : inspection.quality;
 
   if (!inspection.firstSegmentUrl) {
-    const directFallback = await probeDirectHlsFallback(url, options);
-    if (directFallback) return directFallback;
-
     return buildResult({
       status: 'partial',
       message: '播放清单可访问，未找到首个媒体分片',
@@ -882,26 +859,29 @@ async function probeHlsPlaybackUrl(
   }
 
   try {
-    const segmentProbeOptions = proxyFallbackTarget
-      ? {
-          ...options,
-          timeoutMs: Math.min(
-            options.timeoutMs,
-            PROXY_SEGMENT_PROBE_TIMEOUT_MS,
-          ),
-        }
-      : options;
     const targets = options.sample
       ? inspection.samples
       : inspection.samples.slice(0, 1);
+    // An fMP4 fragment is unusable without the active EXT-X-MAP. Validate
+    // each distinct initialization resource once, including after a seek.
+    const maps = new Set(
+      targets.map((target) => inspection.initSegments.get(target)),
+    );
+    for (const init of maps) {
+      if (!init) continue;
+      const result = await probeMediaBytes(init, options, 'hls', 16384);
+      if (result.status !== 'ok')
+        return {
+          ...result,
+          message: '无法读取视频初始化文件',
+          resolvedUrl: url,
+          playable: false,
+          quality,
+        };
+    }
     const results = await Promise.all(
       targets.map((target, index) =>
-        probeMediaBytes(
-          target,
-          segmentProbeOptions,
-          'hls',
-          index ? 16384 : MEDIA_PROBE_BYTES,
-        ),
+        probeMediaBytes(target, options, 'hls', index ? 16384 : undefined),
       ),
     );
     const segmentResult =
@@ -922,9 +902,6 @@ async function probeHlsPlaybackUrl(
       };
     }
 
-    const directFallback = await probeDirectHlsFallback(url, options);
-    if (directFallback) return directFallback;
-
     if (segmentResult.status === 'failed') {
       return {
         ...segmentResult,
@@ -932,19 +909,6 @@ async function probeHlsPlaybackUrl(
         resolvedUrl: playlistInfo.url || url,
       };
     }
-    if (proxyFallbackTarget) {
-      return buildResult({
-        status: 'partial',
-        message: '代理抽测分片不可用，改用直连播放',
-        failureKind: 'fragment',
-        quality,
-        pingTime: playlistInfo.elapsedMs || segmentResult.pingTime,
-        playable: false,
-        resolvedUrl: proxyFallbackTarget.url,
-        mediaType: 'hls',
-      });
-    }
-
     return buildResult({
       status: 'partial',
       message: '播放清单可访问，抽测分片测速未完成',
@@ -957,24 +921,6 @@ async function probeHlsPlaybackUrl(
     });
   } catch (error) {
     if (isLocalHttpFailure(error)) throw error;
-    const directFallback = await probeDirectHlsFallback(url, options);
-    if (directFallback) return directFallback;
-
-    if (proxyFallbackTarget) {
-      return buildResult({
-        status: 'partial',
-        message: isAbortLikeError(error)
-          ? '代理抽测分片响应超时，改用直连播放'
-          : '代理抽测分片请求失败，改用直连播放',
-        failureKind: 'fragment',
-        quality,
-        pingTime: playlistInfo.elapsedMs,
-        playable: false,
-        resolvedUrl: proxyFallbackTarget.url,
-        mediaType: 'hls',
-      });
-    }
-
     return buildResult({
       status: 'partial',
       message: isAbortLikeError(error)
@@ -1014,6 +960,9 @@ export async function probePlaybackUrl(
       return await probeMediaBytes(playbackUrl, options, 'file');
     }
 
+    const byteLimit = options.lightweight
+      ? QUICK_PROBE_BYTES
+      : MEDIA_PROBE_BYTES;
     const responseInfo = await fetchProbeUrl(
       playbackUrl,
       {
@@ -1021,7 +970,7 @@ export async function probePlaybackUrl(
         headers: {
           Accept:
             'application/vnd.apple.mpegurl,application/x-mpegURL,video/*,audio/*,*/*;q=0.5',
-          Range: `bytes=0-${MEDIA_PROBE_BYTES - 1}`,
+          Range: `bytes=0-${byteLimit - 1}`,
         },
       },
       options,
@@ -1053,9 +1002,9 @@ export async function probePlaybackUrl(
       }
 
       const readStartedAt = Date.now();
-      const loadedBytes = await readBytesWithLimit(
+      const { received: loadedBytes } = await readBytesWithLimit(
         responseInfo.response,
-        MEDIA_PROBE_BYTES,
+        byteLimit,
         options.timeoutMs,
       );
       const speedKBps = speedFromBytes(
@@ -1063,20 +1012,26 @@ export async function probePlaybackUrl(
         responseInfo.elapsedMs + (Date.now() - readStartedAt),
       );
 
-      return buildResult({
-        status: loadedBytes > 0 ? 'ok' : 'partial',
-        message:
-          loadedBytes > 0
-            ? '媒体地址可访问'
-            : '媒体地址可访问，但未读取到测速数据',
-        failureKind: loadedBytes > 0 ? undefined : 'media',
-        pingTime: responseInfo.elapsedMs,
-        startupTimeMs: loadedBytes > 0 ? responseInfo.elapsedMs : undefined,
-        speedKBps,
-        playable: true,
-        resolvedUrl: responseInfo.url || playbackUrl,
-        mediaType: 'file',
-      });
+      return {
+        ...buildResult({
+          status: loadedBytes > 0 ? 'ok' : 'partial',
+          message:
+            loadedBytes > 0
+              ? '媒体地址可访问'
+              : '媒体地址可访问，但未读取到测速数据',
+          failureKind: loadedBytes > 0 ? undefined : 'media',
+          pingTime: responseInfo.elapsedMs,
+          startupTimeMs: loadedBytes > 0 ? responseInfo.elapsedMs : undefined,
+          speedKBps,
+          playable: true,
+          resolvedUrl: responseInfo.url || playbackUrl,
+          mediaType: 'file',
+        }),
+        mediaFingerprint:
+          loadedBytes && responseInfo.response.status === 206
+            ? mediaIdentity(responseInfo.url)
+            : undefined,
+      };
     }
 
     await responseInfo.response.body?.cancel().catch(() => undefined);

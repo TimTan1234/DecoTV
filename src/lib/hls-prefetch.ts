@@ -277,8 +277,10 @@ async function download(
 
 function fill(s: Session, foreground: boolean) {
   if (s.stopped || Date.now() - s.last > IDLE) return;
+  // A miss already occupies one slot. By default let the player's own
+  // forward buffer fill without competing with other viewers on this uplink.
   const slots =
-    Math.min(setting('CONCURRENCY', 4, 6), setting('MAX_CONCURRENCY', 6, 6)) -
+    Math.min(setting('CONCURRENCY', 1, 6), setting('MAX_CONCURRENCY', 6, 6)) -
     Number(foreground);
   const end = Math.min(s.urls.length, s.index + 1 + setting('WINDOW', 8, 12));
   for (let i = s.index + 1; i < end; i++) {

@@ -644,8 +644,9 @@
   color: rgb(255 255 255 / 0.85);
 }
 .dp-loading-mask {
+  /* Keep playback controls above the mask during a slow resume or switch. */
+  z-index: 1;
   background: rgb(0 0 0 / 0.7);
-  pointer-events: auto;
 }
 .dp-spinner {
   inline-size: 44px;

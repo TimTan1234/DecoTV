@@ -141,7 +141,17 @@ describe('buildMediaFingerprint', () => {
         'https://tv.local/api/proxy/m3u8-asset?url=https%3A%2F%2Fcdn.example.com%2Fa%2F0.ts',
       segmentCount: 540,
     });
-    expect(direct).toBe('cdn.example.com|2700|540');
+    expect(direct).toMatch(/^cdn\.example\.com\|[0-9a-f]{24}\|2700\|540$/);
+    const fingerprint = (firstSegmentUrl) =>
+      buildMediaFingerprint({
+        durationSeconds: 2700.4,
+        firstSegmentUrl,
+        segmentCount: 540,
+      });
+    expect(fingerprint('https://cdn.example.com/a/0.ts?token=renewed')).toBe(
+      direct,
+    );
+    expect(fingerprint('https://cdn.example.com/b/0.ts')).not.toBe(direct);
     expect(proxied).toBe(direct);
     expect(
       buildMediaFingerprint({

@@ -69,6 +69,7 @@ import {
   rankBackupSources,
 } from '@/lib/player/source-ranking';
 import { applyThroughputHistory } from '@/lib/player/source-throughput';
+import { hasVideoFrame } from '@/lib/player/video-frame';
 import {
   isAutoSelectable,
   isBridgeEpisodeUrl,
@@ -292,25 +293,6 @@ async function measureHlsWithPlayerRoute(url: string, signal: AbortSignal) {
   );
 }
 
-function unwrapDirectUrlFromM3u8Proxy(url: string): string | null {
-  if (!url || typeof window === 'undefined') return null;
-  try {
-    const parsed = new URL(url, window.location.origin);
-    if (
-      parsed.pathname !== '/api/proxy/m3u8-filter' &&
-      parsed.pathname !== '/api/proxy/m3u8'
-    ) {
-      return null;
-    }
-
-    const upstreamUrl = parsed.searchParams.get('url');
-    if (!upstreamUrl || !/^https?:\/\//i.test(upstreamUrl)) return null;
-    return upstreamUrl;
-  } catch {
-    return null;
-  }
-}
-
 export interface InitialPlaybackPreference {
   reference?: SearchResult;
   episodeIndex: number;
@@ -523,7 +505,7 @@ export function useSourceProbing({
   const shortStallPenaltyRef = useRef<Set<string>>(new Set());
   const lastShortStallSwitchRef = useRef(0);
   const playbackCanPlayRef = useRef(false);
-  const hlsRecoveryRef = useRef({ network: 0, media: 0 });
+  const hlsRecoveryRef = useRef({ media: 0 });
   const playbackStartupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -531,7 +513,6 @@ export function useSourceProbing({
   const playbackVisualWatchdogTimerRef = useRef<ReturnType<
     typeof setInterval
   > | null>(null);
-  const directPlaybackRetryKeysRef = useRef<Set<string>>(new Set());
   const bridgeRefreshKeysRef = useRef<Set<string>>(new Set());
   const supersededBridgeVersionsRef = useRef<Set<string>>(new Set());
   const supersededBridgeUrlsRef = useRef<Array<{ url: string; dir: string }>>(
@@ -1074,6 +1055,9 @@ export function useSourceProbing({
             'unknown') as PlaybackMediaType;
           if (
             playbackUrl &&
+            serverProbe.status === 'ok' &&
+            serverProbe.playable !== false &&
+            !serverProbe.hasError &&
             mediaType !== 'page' &&
             !isBridgeEpisodeUrl(episodeUrl)
           ) {
@@ -1329,7 +1313,8 @@ export function useSourceProbing({
       availableSourcesRef.current.flatMap((source) => {
         const key = getSourceProbeKey(source);
         const result = sourceVideoInfoMapRef.current.get(key);
-        const fingerprint = result?.mediaFingerprint;
+        // A distinct path can rescue playback, but shares a failure domain.
+        const fingerprint = result?.mediaFingerprint?.split('|')[0];
         if (
           !assessLine(source, result) ||
           !fingerprint ||
@@ -1352,8 +1337,9 @@ export function useSourceProbing({
       verified
         .map(
           (source) =>
-            sourceVideoInfoMapRef.current.get(getSourceProbeKey(source))
-              ?.mediaFingerprint,
+            sourceVideoInfoMapRef.current
+              .get(getSourceProbeKey(source))
+              ?.mediaFingerprint?.split('|')[0],
         )
         .filter(Boolean),
     );
@@ -1882,6 +1868,9 @@ export function useSourceProbing({
     }
 
     seedCachedProbeResults(availableSources);
+    // Let foreground preference publish its winner first. The automatic
+    // queue can then reuse its samples instead of racing the same segments.
+    if (intentRef && !ownsPublishedMedia()) return;
     const sourcesToProbe = (
       isAppendOnly
         ? availableSources.filter(
@@ -1898,6 +1887,8 @@ export function useSourceProbing({
     });
   }, [
     availableSourceSignature,
+    mediaCycle,
+    videoUrl,
     availableSources,
     currentEpisodeIndex,
     loading,
@@ -2191,52 +2182,6 @@ export function useSourceProbing({
     };
   }, [detail, currentEpisodeIndex, loading, sessionScope, searchTitle]);
 
-  const retryCurrentSourceDirectly = (reason: string) => {
-    if (recoveryRef.current || !ownsPublishedMedia()) return false;
-    const activeSource = currentSourceRef.current;
-    const activeId = currentIdRef.current;
-    const episodeIndex = currentEpisodeIndexRef.current;
-    if (!activeSource || !activeId || isPrivateLibrarySource(activeSource)) {
-      return false;
-    }
-    // 播放器已经先直连、失败再走代理；这里再换成裸直连地址会丢掉去广告和代理回退
-    if (isClientDirectEnabled()) return false;
-
-    const directUrl = unwrapDirectUrlFromM3u8Proxy(videoUrl);
-    if (!directUrl || directUrl === videoUrl) return false;
-
-    const retryKey = `${activeSource}-${activeId}-${episodeIndex}`;
-    if (directPlaybackRetryKeysRef.current.has(retryKey)) return false;
-    directPlaybackRetryKeysRef.current.add(retryKey);
-
-    const rawEpisodeUrl =
-      detailRef.current?.episodes?.[episodeIndex] ||
-      detailRef.current?.episodes?.[0] ||
-      '';
-    // A Bridge address unwrapped from the proxy loses its required Referer.
-    if (isBridgeEpisodeUrl(rawEpisodeUrl)) return false;
-    if (rawEpisodeUrl) {
-      playbackUrlCacheRef.current.set(
-        `${activeSource}|${rawEpisodeUrl}`,
-        directUrl,
-      );
-    }
-
-    const origin = getPlaybackPosition?.();
-    if (origin && resetProgress)
-      resetProgress(origin.position, origin.duration);
-    else resumeTimeRef.current ??= playerRef.current?.currentTime ?? 0;
-    setMediaCycle(++publication.current);
-    setVideoLoadingStage('sourceChanging');
-    setIsVideoLoading(true);
-    showToast(`${reason}，正在尝试直连播放`, 'info');
-    if (publishedMedia.current) {
-      publishedMedia.current = { ...publishedMedia.current, url: directUrl };
-    }
-    setVideoUrl(directUrl);
-    return true;
-  };
-
   /**
    * A refused Bridge media address (expired signature or token) is
    * re-resolved once per failure cycle, skipping the server's cached
@@ -2528,13 +2473,17 @@ export function useSourceProbing({
   };
 
   const markPlaybackVisible = () => {
+    if (
+      playbackCanPlayRef.current ||
+      !ownsPublishedMedia() ||
+      !hasVideoFrame(playerRef.current?.video)
+    )
+      return;
     markPlaybackCanStart();
+    activity.visible.current();
     if (!recoveryRef.current && !activeBridgeRefreshRef.current)
       setIsVideoLoading(false);
-    const video = playerRef.current?.video as HTMLVideoElement | undefined;
-    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
-      clearPlaybackVisualWatchdog();
-    }
+    clearPlaybackVisualWatchdog();
   };
 
   const startPlaybackVisualWatchdog = () => {
@@ -2548,7 +2497,7 @@ export function useSourceProbing({
       if (!ownsPublishedMedia() || !video || video.paused || video.ended)
         return;
 
-      if (video.videoWidth > 0 && video.videoHeight > 0) {
+      if (hasVideoFrame(video)) {
         clearPlaybackVisualWatchdog();
         return;
       }
@@ -2614,7 +2563,7 @@ export function useSourceProbing({
     }
 
     playbackCanPlayRef.current = false;
-    hlsRecoveryRef.current = { network: 0, media: 0 };
+    hlsRecoveryRef.current = { media: 0 };
     playbackFailureKeysRef.current.delete(
       `${currentSource}-${currentId}-${currentEpisodeIndex}`,
     );
@@ -2630,27 +2579,65 @@ export function useSourceProbing({
       startupAt + PLAYBACK_SEARCH_DEFAULTS.failoverConsiderAfterMs;
     const initialBytes = loadedBytesRef.current;
     let considered = false;
+    let pendingBytes = 0;
     const arm = () => {
       if (playbackStartupTimerRef.current) {
         clearTimeout(playbackStartupTimerRef.current);
       }
-      if (recoveryRef.current) return;
+      if (recoveryRef.current || activeBridgeRefreshRef.current) return;
       playbackStartupTimerRef.current = setTimeout(
         () => {
           if (
             !ownsPublishedMedia() ||
             playbackCanPlayRef.current ||
-            (playerRef.current?.video?.readyState ?? 0) >= 2
+            recoveryRef.current ||
+            activeBridgeRefreshRef.current
           )
             return;
+          const video = playerRef.current?.video;
+          if (hasVideoFrame(video)) {
+            markPlaybackVisible();
+            return;
+          }
+          // Background tabs can suspend frame presentation. Don't penalize
+          // the source or disturb a paused, ready player awaiting a gesture.
+          if (
+            document.hidden ||
+            (video?.paused && video.readyState >= 2 && video.videoWidth)
+          ) {
+            playbackStartupTimerRef.current = setTimeout(arm, 1000);
+            return;
+          }
           const elapsed = Math.round(performance.now() - startupAt);
-          const receivedMedia = loadedBytesRef.current > initialBytes;
+          // FRAG_LOADED fires only after the entire segment arrives. A long
+          // first fragment can still be downloading steadily at the deadline.
+          const main = playerRef.current?.hls?.inFlightFragments?.main;
+          const loaded =
+            main?.state === 'FRAG_LOADING' ? main.frag?.stats.loaded || 0 : 0;
+          const progressing = loaded > pendingBytes;
+          pendingBytes = loaded;
+          const receivedMedia =
+            loadedBytesRef.current > initialBytes || loaded > 0;
           if (!considered && performance.now() < startupDeadline) {
             considered = true;
             if (receivedMedia || countReliableBackups() === 0) {
               arm();
               return;
             }
+          }
+          // If there is no reliable backup, let a progressing transfer finish
+          // its 15 s HLS request, with one second for decode. Never reset it.
+          const transferLimit = startupAt + 16000;
+          if (
+            progressing &&
+            performance.now() < transferLimit &&
+            countReliableBackups() === 0
+          ) {
+            playbackStartupTimerRef.current = setTimeout(
+              arm,
+              transferLimit - performance.now(),
+            );
+            return;
           }
           const reason = receivedMedia
             ? `网络过慢，起播预算已用尽（${elapsed}ms）`
@@ -3557,7 +3544,6 @@ export function useSourceProbing({
     handleManualSourceSpeedTest,
     searchMoreSources,
     preferBestSource,
-    retryCurrentSourceDirectly,
     refreshBridgeMedia,
     notifyBridgeRefreshUserSeek,
     clearPlaybackVisualWatchdog,

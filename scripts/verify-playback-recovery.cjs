@@ -269,8 +269,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const slider = page.getByLabel('播放进度', { exact: true });
         const box = await slider.boundingBox();
         assert(box);
-        // The forced recovery mask intercepts pointer events. Use native
-        // range keyboard actions there, and a pointer on manual switches.
+        // Exercise native range keyboard controls during automatic recovery
+        // and pointer input during a manual switch.
         const keys = restart
           ? ['Home']
           : mode === 'burst'

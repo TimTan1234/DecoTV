@@ -1,4 +1,4 @@
-/* global it, expect, jest */
+/* global it, test, expect, jest */
 const { PlaybackRuntime } = require('../src/lib/playback-runtime');
 
 it('三人同一时间测速只下载一次，手动刷新绕过缓存，私有请求隔离', async () => {
@@ -165,4 +165,28 @@ test('queued recovery is removed when the owning deadline aborts', async () => {
   unblock({ status: 'ok' });
   await Promise.all(running);
   expect(network).not.toHaveBeenCalled();
+});
+
+it('pending windows throttle background probes but do not contribute playback throughput', () => {
+  const runtime = new PlaybackRuntime();
+  runtime.report('1', 'a', 123, 'starting', 100);
+  runtime.report('2', 'b', 3, 'waiting', 100);
+  expect(runtime.snapshot(200)).toMatchObject({
+    users: 2,
+    sessions: 2,
+    starting: 1,
+    waiting: 1,
+    measured: 0,
+    mbps: 0,
+  });
+  runtime.report('1', 'a', 2, true, 250);
+  runtime.report('2', 'b', null, false, 250);
+  expect(runtime.snapshot(300)).toMatchObject({
+    users: 1,
+    sessions: 1,
+    starting: 0,
+    waiting: 0,
+    measured: 1,
+    mbps: 2,
+  });
 });

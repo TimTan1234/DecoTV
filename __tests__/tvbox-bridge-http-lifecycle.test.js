@@ -1,4 +1,5 @@
 /** @jest-environment node */
+/* global jest, beforeEach, expect, it, describe, setImmediate */
 
 jest.mock('@/lib/auth', () => {
   const actual = jest.requireActual('@/lib/auth');
@@ -111,7 +112,12 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function makeRefPath(videoId, episodeId = 'ep-1', site = SITE, now = Date.now()) {
+function makeRefPath(
+  videoId,
+  episodeId = 'ep-1',
+  site = SITE,
+  now = Date.now(),
+) {
   return bridgeEpisodeReference(site, videoId, 'line-1', episodeId, now);
 }
 
@@ -192,6 +198,24 @@ function expectCleanState() {
   expect(state.inFlight?.size ?? 0).toBe(0);
   expect(state.pending.size).toBe(0);
   expect(state.refreshPending.size).toBe(0);
+}
+
+function expectSignedManifest(body) {
+  const { verifyM3U8ProxySignature } = require('@/lib/m3u8-proxy');
+  expect(body.proxied).toBe(true);
+  expect(body.resolvedUrl).toBe(body.playbackUrl);
+  const target = new URL(body.playbackUrl);
+  expect(target.origin).toBe('https://decotv.example');
+  expect(target.pathname).toBe('/api/proxy/m3u8-filter');
+  const query = target.searchParams;
+  expect(
+    verifyM3U8ProxySignature(
+      query.get('url'),
+      query.get('referer') || undefined,
+      query.get('sig'),
+    ),
+  ).toBe(true);
+  return query;
 }
 
 let playSeq = 0;
@@ -570,7 +594,11 @@ describe('TVBox Bridge HTTP lifecycle revocation & strict error codes (P1-B04 & 
     expect(autoBody.bridgeCode).toBe('auto-not-allowed');
     expectNoMediaLeak(autoBody);
     expect(manualBody.status).toBe('ok');
-    expect(manualBody.playbackUrl).toContain('203.0.113.4:8000');
+    const manifest = expectSignedManifest(manualBody);
+    expect(manifest.get('url')).toMatch(
+      /^https:\/\/203\.0\.113\.4:8000\/v-\d+\/index\.m3u8$/,
+    );
+    expect(manifest.get('referer')).toBe('https://203.0.113.4:8000/');
     expectCleanState();
   });
 
@@ -993,7 +1021,9 @@ describe('TVBox Bridge HTTP lifecycle revocation & strict error codes (P1-B04 & 
     );
 
     // Detail timeout
-    bridgeApi.detail.mockRejectedValueOnce(new BridgeError('timeout', 'detail'));
+    bridgeApi.detail.mockRejectedValueOnce(
+      new BridgeError('timeout', 'detail'),
+    );
     await resolveGET(
       makeReq(
         `/api/playback/resolve?url=${encodeURIComponent(makeExpiredRef('r6-16-dt'))}&source=${SITE.key}`,
@@ -1001,8 +1031,12 @@ describe('TVBox Bridge HTTP lifecycle revocation & strict error codes (P1-B04 & 
     );
 
     expectCleanState();
-    expect(globalThis.decotvBridgePlaybackV2.entries.size).toBeLessThanOrEqual(2000);
-    expect(globalThis.decotvBridgePlaybackV2.generation.size).toBeLessThanOrEqual(2000);
+    expect(globalThis.decotvBridgePlaybackV2.entries.size).toBeLessThanOrEqual(
+      2000,
+    );
+    expect(
+      globalThis.decotvBridgePlaybackV2.generation.size,
+    ).toBeLessThanOrEqual(2000);
   });
 
   it('R6-17: cache hit adds zero play()/detail() calls and native CMS bypasses Bridge lifecycle completely', async () => {
@@ -1494,15 +1528,15 @@ describe('TVBox Bridge HTTP lifecycle revocation & strict error codes (P1-B04 & 
 
       const res = await probeGET(
         makeReq(
-          `/api/playback/probe?url=${encodeURIComponent(makeRef('r7-09'))}&source=${SITE.key}`,
+          `/api/playback/probe?url=${encodeURIComponent(makeRef('r7-09'))}&source=${SITE.key}&adfilter=proxy`,
         ),
       );
       const body = await res.json();
       expect(body.status).toBe('ok');
       expect(body.hasError).toBe(false);
       expect(body.resolved).toBe(true);
-      expect(body.playbackUrl).toBe(newUrl);
-      expect(body.resolvedUrl).toBe(newUrl);
+      expect(expectSignedManifest(body).get('url')).toBe(newUrl);
+      expect(JSON.stringify(body)).not.toContain(encodeURIComponent(oldUrl));
       expect(JSON.stringify(body)).not.toContain(oldUrl);
       expect(body.mediaVersion).toBeTruthy();
       expect(bridgeApi.play).toHaveBeenCalledTimes(2);
@@ -1582,8 +1616,12 @@ describe('TVBox Bridge HTTP lifecycle revocation & strict error codes (P1-B04 & 
         }
       }
       expectCleanState();
-      expect(globalThis.decotvBridgePlaybackV2.entries.size).toBeLessThanOrEqual(2000);
-      expect(globalThis.decotvBridgePlaybackV2.generation.size).toBeLessThanOrEqual(2000);
+      expect(
+        globalThis.decotvBridgePlaybackV2.entries.size,
+      ).toBeLessThanOrEqual(2000);
+      expect(
+        globalThis.decotvBridgePlaybackV2.generation.size,
+      ).toBeLessThanOrEqual(2000);
     });
   });
 });

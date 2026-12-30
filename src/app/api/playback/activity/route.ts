@@ -27,15 +27,22 @@ export async function POST(request: NextRequest) {
     return new Response(null, { status: 400 });
   const user = auth.username || '__local__';
   const id = JSON.stringify([user, body.id]);
+  const pending =
+    !body.playing &&
+    !body.failed &&
+    (body.phase === 'starting' || body.phase === 'waiting')
+      ? body.phase
+      : false;
   if (!body.playing) bridgeStreaks.delete(id);
-  if (body.playing || body.failed === true) {
+  if (pending || body.playing || body.failed === true) {
     const site = await findApiSite(body.source, user);
     const previous = bridgeStreaks.get(id);
     bridgeStreaks.delete(id);
     if (!site) return new Response(null, { status: 403 });
     const height =
       Number.isInteger(body.height) && body.height <= 8640 ? body.height : 0;
-    playbackRuntime.observe(body.source, height, body.failed === true);
+    if (!pending)
+      playbackRuntime.observe(body.source, height, body.failed === true);
     if (
       isBridgeSourceKey(body.source) &&
       site.bridgeIdentity &&
@@ -73,6 +80,6 @@ export async function POST(request: NextRequest) {
     Number.isFinite(body.mbps) && body.mbps >= 0 && body.mbps <= 1000
       ? body.mbps
       : null;
-  playbackRuntime.report(id, user, mbps, body.playing);
+  playbackRuntime.report(id, user, mbps, pending || body.playing);
   return new Response(null, { status: 204 });
 }

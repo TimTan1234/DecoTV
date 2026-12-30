@@ -6,6 +6,7 @@ import { PassThrough, Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
+import { mediaBackoffSeconds, recordMediaLimit } from './media-backoff';
 import {
   acquireMediaHost,
   createHttpLane,
@@ -134,6 +135,7 @@ export async function fetchPublicHttp(
     headers?: RequestInit['headers'];
     method?: 'GET' | 'HEAD';
     contextHeaders?: boolean;
+    mediaBackoff?: boolean;
     trustedOrigin?: string;
     trustedPath?: string;
     trustedQuery?: string;
@@ -220,6 +222,15 @@ export async function fetchPublicHttp(
           signal,
         );
       }
+      // Check again for each redirect, *after* any wait for a connection.
+      if (options.mediaBackoff) {
+        const wait = mediaBackoffSeconds(url.hostname);
+        if (wait)
+          return new Response(null, {
+            status: 429,
+            headers: { 'Retry-After': String(wait) },
+          });
+      }
       const message = await new Promise<IncomingMessage>((resolve, reject) => {
         const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
         const requestOptions = {
@@ -255,6 +266,13 @@ export async function fetchPublicHttp(
       for (const [name, value] of Object.entries(message.headers))
         if (typeof value === 'string' && name !== 'set-cookie')
           responseHeaders.set(name, value);
+      if (options.mediaBackoff && status === 429) {
+        const wait = recordMediaLimit(
+          url.hostname,
+          responseHeaders.get('retry-after'),
+        );
+        responseHeaders.set('Retry-After', String(wait));
+      }
       const declared = Number(responseHeaders.get('content-length'));
       const maxWire = options.maxWireBytes ?? options.maxBytes;
       const noBody =

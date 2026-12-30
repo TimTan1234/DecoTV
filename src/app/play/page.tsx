@@ -732,7 +732,6 @@ function PlayPageClient() {
     autoSwitchToNextVerifiedSourceRef,
     handleManualSourceSpeedTest,
     searchMoreSources,
-    retryCurrentSourceDirectly,
     refreshBridgeMedia,
     notifyBridgeRefreshUserSeek,
     clearPlaybackVisualWatchdog,
@@ -824,6 +823,16 @@ function PlayPageClient() {
   // 进入页面时直接获取全部源信息
   useEffect(() => {
     const controller = new AbortController();
+    // Some TV WebViews have AbortController but no AbortSignal.any.
+    const searchController = () => {
+      const child = new AbortController();
+      if (controller.signal.aborted) child.abort();
+      else
+        controller.signal.addEventListener('abort', () => child.abort(), {
+          once: true,
+        });
+      return child;
+    };
     let active = true;
     const initialization = new AbortController();
     const budgetTimer = setTimeout(
@@ -884,18 +893,20 @@ function PlayPageClient() {
     const fetchSourceDetail = async (
       source: string,
       id: string,
+      signal = controller.signal,
     ): Promise<SearchResult[]> => {
       try {
         const detailResponse = await fetch(
           `/api/detail?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`,
-          { cache: 'no-store', signal: controller.signal },
+          { cache: 'no-store', signal },
         );
         if (!detailResponse.ok) throw new Error('获取视频详情失败');
         const detailData = (await detailResponse.json()) as SearchResult;
+        if (signal.aborted) return [];
         appendSources([detailData]);
         return [detailData];
       } catch (err) {
-        if (!controller.signal.aborted) console.error('获取视频详情失败:', err);
+        if (!signal.aborted) console.error('获取视频详情失败:', err);
         return [];
       }
     };
@@ -1085,9 +1096,14 @@ function PlayPageClient() {
             : null,
         })),
       );
+      const explicitController = searchController();
       const explicitPromise =
         currentSource && currentId && !needPreferRef.current
-          ? fetchSourceDetail(currentSource, currentId)
+          ? fetchSourceDetail(
+              currentSource,
+              currentId,
+              explicitController.signal,
+            )
           : null;
       const historyDetailsPromise = historyPromise.then((history) =>
         history && (!currentSource || !currentId || needPreferRef.current)
@@ -1140,7 +1156,23 @@ function PlayPageClient() {
         );
       let sourcesInfo: SearchResult[];
       if (explicitPromise) {
-        const explicitDetails = await explicitPromise;
+        // Search may already have the exact source, item and episode. Keep
+        // listening for late streamed matches even after the first batch.
+        const exactSearch = new Promise<SearchResult[]>((resolve) => {
+          onInitialSearchUpdate = () => {
+            const match = discovered.get(
+              JSON.stringify([currentSource, currentId]),
+            );
+            if (match && hasEpisode([match])) resolve([match]);
+          };
+          onInitialSearchUpdate();
+        });
+        const explicitDetails = await Promise.race([
+          explicitPromise,
+          exactSearch,
+        ]);
+        onInitialSearchUpdate = undefined;
+        explicitController.abort();
         sourcesInfo = hasEpisode(explicitDetails)
           ? explicitDetails
           : explicitDetails.concat(await searchPromise);
@@ -1192,11 +1224,8 @@ function PlayPageClient() {
       };
       mergeDiscovered();
       if (!hasEpisode(sourcesInfo)) {
-        const expansionController = new AbortController();
-        const expansionSignal = AbortSignal.any([
-          controller.signal,
-          expansionController.signal,
-        ]);
+        const expansionController = searchController();
+        const expansionSignal = expansionController.signal;
         let settleFirstRound: () => void = () => undefined;
         const firstRoundSettled = new Promise<void>((resolve) => {
           settleFirstRound = resolve;
@@ -1593,9 +1622,6 @@ function PlayPageClient() {
     }, 0);
 
     resetPendingPrivateAudioSwitch();
-
-    // 隐藏换源加载状态
-    if (!recoveryRef.current) setIsVideoLoading(false);
   };
 
   const handlePlayerVolumeChange = (volume: number) => {
@@ -1723,6 +1749,7 @@ function PlayPageClient() {
 
   const handlePlayerTimeUpdate = (currentTime: number, duration: number) => {
     if (!ownsCurrentMedia()) return;
+    if (!playbackCanPlayRef.current) markPlaybackVisible();
     const player = playerRef.current;
     if (!player) return;
     const now = Date.now();
@@ -1793,7 +1820,6 @@ function PlayPageClient() {
       })
     )
       return;
-    if (retryCurrentSourceDirectly(reason)) return;
     autoSwitchToNextVerifiedSourceRef.current(reason);
   };
 
@@ -1820,50 +1846,43 @@ function PlayPageClient() {
     ) {
       recordPlaybackFragment(0, 0, 0, true);
     }
-    if (!data?.fatal) return;
+    // hls.js can still schedule retries for a missing VOD fragment if no
+    // alternative rendition exists. Keep transient failures and live gaps
+    // under its normal retry policy.
+    // An outstanding request can fail after the user has already sought
+    // elsewhere. Only fast-fail the init segment or data needed right now.
+    const position =
+      seekTarget.current?.position ??
+      playerRef.current?.video?.currentTime ??
+      0;
+    const missingVodFragment =
+      data?.type === Hls.ErrorTypes.NETWORK_ERROR &&
+      data.frag?.type === 'main' &&
+      data.details === 'fragLoadError' &&
+      [401, 403, 404, 410].includes(data.response?.code) &&
+      (data.frag.sn === 'initSegment' ||
+        (data.frag.start <= position &&
+          position < data.frag.start + data.frag.duration)) &&
+      hls.levels.length === 1 &&
+      hls.latestLevelDetails?.live === false;
+    if (!data?.fatal && !missingVodFragment) return;
 
-    const {
-      message,
-      kind: hlsFailureKind,
-      failFast,
-      slow,
-    } = describeHlsError(String(data?.details || ''));
+    const { message, kind: hlsFailureKind } = describeHlsError(
+      String(data?.details || ''),
+    );
 
-    // 实例由播放器持有，这里只停止加载。
     switch (data.type) {
       case Hls.ErrorTypes.NETWORK_ERROR:
-        if (
-          !recoveryRef.current &&
-          !failFast &&
-          hlsRecoveryRef.current.network < 1
-        ) {
-          hlsRecoveryRef.current.network += 1;
-          console.log('网络错误，尝试恢复...');
-          hls.startLoad();
-          return;
-        }
+        // hls.js has exhausted its retry policy. Restarting this load here
+        // resets its budget and can hammer a missing or rate-limited segment.
         hls.stopLoad();
-        // A refused signed Bridge address (manifest, playlist or fragment)
-        // gets one fresh resolution before switching sources.
         if (refreshBridgeMedia(message, extractHlsMediaFailure(data))) return;
-        if (retryCurrentSourceDirectly(message)) return;
-        // 分片下载慢：没有备用源时恢复加载，继续缓冲而不是报错
-        if (
-          !autoSwitchToNextVerifiedSourceRef.current(
-            message,
-            hlsFailureKind,
-            slow,
-          ) &&
-          slow
-        ) {
-          hls.startLoad();
-        }
+        autoSwitchToNextVerifiedSourceRef.current(message, hlsFailureKind);
         break;
       case Hls.ErrorTypes.MEDIA_ERROR:
+        // The Vidstack HLS provider already calls recoverMediaError once.
         if (!recoveryRef.current && hlsRecoveryRef.current.media < 1) {
           hlsRecoveryRef.current.media += 1;
-          console.log('媒体错误，尝试恢复...');
-          hls.recoverMediaError();
           return;
         }
         hls.stopLoad();
@@ -1905,11 +1924,6 @@ function PlayPageClient() {
       // 记下本机实际下载速度，下次选源时参考
       const { loaded, loading } = data.frag.stats;
       if (data.frag.type !== 'main' || data.frag.sn === 'initSegment') return;
-      hlsHandlersRef.current.recordFragment(
-        loaded,
-        loading.end - loading.start,
-        hls.levels[data.frag.level]?.bitrate || 0,
-      );
       // A memory hit or an in-flight join measures only the last hop.
       if (data.frag.url?.includes('&pfid=')) {
         const transport = data.networkDetails as
@@ -1922,6 +1936,11 @@ function PlayPageClient() {
             : transport?.headers?.get('X-DecoTV-Prefetch');
         if (prefetch === 'hit' || prefetch === 'join') return;
       }
+      hlsHandlersRef.current.recordFragment(
+        loaded,
+        loading.end - loading.start,
+        hls.levels[data.frag.level]?.bitrate || 0,
+      );
       recordSourceThroughput(
         currentSourceRef.current,
         loaded,

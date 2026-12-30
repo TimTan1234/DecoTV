@@ -3,11 +3,14 @@ import { NextResponse } from 'next/server';
 
 import { closePlayback, prefetchSegment } from '@/lib/hls-prefetch';
 import { normalizeHlsSegment } from '@/lib/hls-segment';
-import { verifyM3U8ProxySignature } from '@/lib/m3u8-proxy';
 import {
-  fetchWithValidatedRedirects,
-  normalizeHeaderUrl,
-} from '@/lib/proxy-security';
+  mediaBudget,
+  mediaContexts,
+  shouldRetryUpstreamStatus,
+} from '@/lib/hls-upstream';
+import { verifyM3U8ProxySignature } from '@/lib/m3u8-proxy';
+import { retryAfterSeconds } from '@/lib/media-backoff';
+import { fetchWithValidatedRedirects } from '@/lib/proxy-security';
 import { isLocalHttpFailure, PublicHttpError } from '@/lib/public-http-queue';
 import {
   classifyUpstreamHttpStatus,
@@ -21,13 +24,8 @@ export const runtime = 'nodejs';
 const DEFAULT_UA =
   'Mozilla/5.0 (Linux; Android 10; AndroidTV) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-const DESKTOP_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-  '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 const FETCH_TIMEOUT_MS = 15000;
-const FETCH_RETRY_TIMEOUT_MS = 8000;
 const MAX_REDIRECTS = 3;
-const MAX_UPSTREAM_ATTEMPTS = 5;
 
 function withCorsHeaders(headers: Headers) {
   headers.set('Access-Control-Allow-Origin', '*');
@@ -38,7 +36,7 @@ function withCorsHeaders(headers: Headers) {
   );
   headers.set(
     'Access-Control-Expose-Headers',
-    `Content-Length, Content-Range, Accept-Ranges, Content-Type, X-DecoTV-Prefetch, X-DecoTV-Prefetch-Stats, ${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
+    `Content-Length, Content-Range, Accept-Ranges, Content-Type, X-DecoTV-Prefetch, X-DecoTV-Prefetch-Stats, Retry-After, ${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
   );
 }
 
@@ -48,12 +46,18 @@ function jsonError(
   options?: {
     errorKind?: MediaErrorKind;
     upstreamStatus?: number;
+    retryAfter?: string | null;
     localOverload?: boolean;
   },
 ) {
   const headers = new Headers();
   withCorsHeaders(headers);
   headers.set('Cache-Control', 'no-store');
+  if (status === 429)
+    headers.set(
+      'Retry-After',
+      String(retryAfterSeconds(options?.retryAfter ?? null)),
+    );
   if (options?.errorKind) headers.set(MEDIA_ERROR_HEADER, options.errorKind);
   if (options?.upstreamStatus !== undefined)
     headers.set(UPSTREAM_STATUS_HEADER, String(options.upstreamStatus));
@@ -109,35 +113,6 @@ function copyHeader(
   }
 }
 
-function resolveReferer(
-  decodedUrl: string,
-  request: Request,
-  explicit?: string,
-) {
-  const sanitizedExplicitReferer = normalizeHeaderUrl(explicit);
-  const inboundReferer = normalizeHeaderUrl(request.headers.get('referer'));
-  let fallbackReferer: string | undefined;
-  try {
-    fallbackReferer = new URL(decodedUrl).origin + '/';
-  } catch {
-    fallbackReferer = undefined;
-  }
-  return sanitizedExplicitReferer || fallbackReferer || inboundReferer;
-}
-
-function shouldRetryUpstreamStatus(status: number): boolean {
-  return (
-    status === 401 ||
-    status === 403 ||
-    status === 404 ||
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504
-  );
-}
-
 async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   const { searchParams } = new URL(request.url);
   const url = searchParams.get('url');
@@ -158,18 +133,6 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
       errorKind: 'proxy-invalid-signature',
     });
   }
-
-  const refererToSend = resolveReferer(decodedUrl, request, referer);
-  let fallbackReferer: string | undefined;
-  let playlistDirectoryReferer: string | undefined;
-  try {
-    fallbackReferer = new URL(decodedUrl).origin + '/';
-    playlistDirectoryReferer = new URL('.', decodedUrl).toString();
-  } catch {
-    fallbackReferer = undefined;
-    playlistDirectoryReferer = undefined;
-  }
-  const inboundReferer = normalizeHeaderUrl(request.headers.get('referer'));
 
   const segment = method === 'GET' && kind === 'segment';
   const range = request.headers.get('range');
@@ -202,50 +165,9 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
     return headers;
   };
 
-  const attempts: Array<{
-    referer?: string;
-    userAgent: string;
-    includeOrigin: boolean;
-  }> = [];
-  const pushAttempt = (
-    attemptReferer: string | undefined,
-    userAgent: string,
-    includeOrigin: boolean,
-  ) => {
-    if (
-      attempts.some(
-        (attempt) =>
-          attempt.referer === attemptReferer &&
-          attempt.userAgent === userAgent &&
-          attempt.includeOrigin === includeOrigin,
-      )
-    ) {
-      return;
-    }
-    attempts.push({ referer: attemptReferer, userAgent, includeOrigin });
-  };
-
   const requestUa = request.headers.get('user-agent') || DEFAULT_UA;
-  for (const attemptReferer of [
-    refererToSend,
-    fallbackReferer,
-    playlistDirectoryReferer,
-    inboundReferer,
-    undefined,
-  ]) {
-    pushAttempt(attemptReferer, requestUa, true);
-  }
-  for (const attemptReferer of [
-    refererToSend,
-    fallbackReferer,
-    playlistDirectoryReferer,
-    inboundReferer,
-    undefined,
-  ]) {
-    pushAttempt(attemptReferer, DESKTOP_UA, true);
-    pushAttempt(attemptReferer, DESKTOP_UA, false);
-  }
-
+  const attempts = mediaContexts(decodedUrl, referer, requestUa);
+  const remaining = mediaBudget(FETCH_TIMEOUT_MS);
   const prefetch =
     segment && (!range || fetchWhole)
       ? prefetchSegment(request, decodedUrl, referer, requestUa)
@@ -253,9 +175,7 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   const reuse = await prefetch?.read();
   let upstream: Response | null = reuse ?? null;
   let lastErrorTimeout = false;
-  for (const [index, attempt] of (reuse ? [] : attempts)
-    .slice(0, MAX_UPSTREAM_ATTEMPTS)
-    .entries()) {
+  for (const attempt of reuse ? [] : attempts) {
     try {
       const fetchAsset = () =>
         fetchWithValidatedRedirects(
@@ -272,7 +192,7 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
           },
           {
             lane: 'media',
-            timeoutMs: index === 0 ? FETCH_TIMEOUT_MS : FETCH_RETRY_TIMEOUT_MS,
+            timeoutMs: remaining(),
             maxRedirects: MAX_REDIRECTS,
             maxBytes: 64 * 1024 * 1024,
           },
@@ -313,7 +233,8 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
         e?.name === 'TimeoutError' ||
         e?.name === 'AbortError' ||
         /timeout|timed out|abort/i.test(String(e?.message || ''));
-      continue;
+      upstream = null;
+      break;
     }
   }
 
@@ -326,10 +247,12 @@ async function handleAssetRequest(request: Request, method: 'GET' | 'HEAD') {
   }
 
   if (!upstream.ok && upstream.status !== 206) {
+    await upstream.body?.cancel().catch(() => undefined);
     const classified = classifyUpstreamHttpStatus(upstream.status);
     return jsonError(classified.message, classified.proxyStatus, {
       errorKind: classified.kind,
       upstreamStatus: upstream.status,
+      retryAfter: upstream.headers.get('retry-after'),
     });
   }
 

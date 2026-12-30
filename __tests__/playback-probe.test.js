@@ -62,7 +62,7 @@ describe('playback proxy fallback selection', () => {
     'https://decotv.example.com/api/proxy/m3u8-filter?url=https%3A%2F%2Fcdn.example.com%2Fmovie.m3u8';
   const directUrl = 'https://cdn.example.com/movie.m3u8';
 
-  it('keeps the direct URL validated by the probe instead of the failed proxy URL', () => {
+  it('preserves the proxy when a probe reports an upstream URL', () => {
     expect(
       selectEffectivePlaybackTarget({
         playbackUrl: proxyUrl,
@@ -70,13 +70,28 @@ describe('playback proxy fallback selection', () => {
         proxied: true,
       }),
     ).toEqual({
-      playbackUrl: directUrl,
-      resolvedUrl: directUrl,
-      proxied: false,
+      playbackUrl: proxyUrl,
+      resolvedUrl: proxyUrl,
+      proxied: true,
     });
   });
 
-  it('uses a cached direct fallback before returning an internal proxy URL', () => {
+  it('recognizes a pre-signed HLS URL while preserving private library routing', () => {
+    for (const [url, proxied] of [
+      [proxyUrl, true],
+      ['/api/private-library/stream?id=1', false],
+    ]) {
+      expect(
+        selectEffectivePlaybackTarget({
+          playbackUrl: url,
+          resolvedUrl: directUrl,
+          proxied: false,
+        }),
+      ).toEqual({ playbackUrl: url, resolvedUrl: url, proxied });
+    }
+  });
+
+  it('ignores stale direct cache entries for internal proxy URLs', () => {
     const cacheKey = `source-a|${proxyUrl}`;
     const cache = new Map([[cacheKey, directUrl]]);
 
@@ -89,13 +104,13 @@ describe('playback proxy fallback selection', () => {
         origin: 'https://decotv.example.com',
       }),
     ).toEqual({
-      url: directUrl,
+      url: proxyUrl,
       cacheKey,
-      fromCache: true,
+      fromCache: false,
     });
   });
 
-  it('falls back to the direct manifest when the proxy returns non-HLS content', async () => {
+  it('stays on the proxy when it returns non-HLS content', async () => {
     const directManifest = 'https://decotv.example.com/upstream/movie.m3u8';
     const malformedProxyUrl =
       'https://decotv.example.com/api/proxy/m3u8-filter?url=' +
@@ -126,14 +141,15 @@ describe('playback proxy fallback selection', () => {
         mediaType: 'hls',
       });
 
-      expect(result.status).not.toBe('failed');
-      expect(result.resolvedUrl).toBe(directManifest);
+      expect(result.status).toBe('failed');
+      expect(result.resolvedUrl).toBe(malformedProxyUrl);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
     } finally {
       global.fetch = originalFetch;
     }
   });
 
-  it('falls back to direct playback when the proxied first segment fails', async () => {
+  it('keeps a failed proxied segment on the signed path', async () => {
     const directManifest = 'https://decotv.example.com/upstream/movie.m3u8';
     const proxyManifest =
       'https://decotv.example.com/api/proxy/m3u8-filter?url=' +
@@ -168,8 +184,9 @@ describe('playback proxy fallback selection', () => {
         mediaType: 'hls',
       });
 
-      expect(result.status).not.toBe('failed');
-      expect(result.resolvedUrl).toBe(directManifest);
+      expect(result.status).toBe('failed');
+      expect(result.resolvedUrl).toBe(proxyManifest);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
     } finally {
       global.fetch = originalFetch;
     }
@@ -322,5 +339,62 @@ it('分片测速包含等待响应和读取内容的完整时间', async () => {
   } finally {
     clock.mockRestore();
     global.fetch = original;
+  }
+});
+
+it('checks the init resource active at the resume position before accepting fMP4', async () => {
+  const old = global.fetch;
+  global.fetch = jest
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(
+        '#EXTM3U\n#EXT-X-MAP:URI="intro.mp4"\n#EXTINF:6,\n0.m4s\n#EXT-X-MAP:URI="main.mp4"\n#EXTINF:8,\n1.m4s\n#EXT-X-ENDLIST',
+      ),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  try {
+    const result = await probePlaybackUrl('https://tv.example/play.m3u8', {
+      mediaType: 'hls',
+      timeoutMs: 1000,
+      request: new Request('https://tv.example/api/playback/probe'),
+      position: 7,
+    });
+    expect(result).toMatchObject({
+      status: 'failed',
+      playable: false,
+      httpStatus: 404,
+      failureKind: 'fragment',
+    });
+    expect(global.fetch.mock.calls[1][0]).toBe('https://tv.example/main.mp4');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    global.fetch = old;
+  }
+});
+
+it('a seekable file supplies a stable recovery identity without query parameters', async () => {
+  const old = global.fetch;
+  global.fetch = jest.fn().mockResolvedValueOnce(
+    new Response('video', {
+      status: 206,
+      headers: { 'content-type': 'video/mp4' },
+    }),
+  );
+  try {
+    const result = await probePlaybackUrl(
+      'https://tv.example/clip.mp4?token=private',
+      {
+        mediaType: 'file',
+        lightweight: true,
+        timeoutMs: 1000,
+        request: new Request('https://tv.example/api/playback/probe'),
+      },
+    );
+    expect(result.mediaFingerprint).toMatch(/^tv\.example\|[0-9a-f]{24}$/);
+    expect(global.fetch.mock.calls[0][1].headers.get('range')).toBe(
+      'bytes=0-98303',
+    );
+  } finally {
+    global.fetch = old;
   }
 });

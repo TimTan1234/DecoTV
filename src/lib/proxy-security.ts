@@ -51,6 +51,7 @@ export async function fetchWithValidatedRedirects(
     method: init.method === 'HEAD' ? 'HEAD' : 'GET',
     headers: init.headers,
     contextHeaders: true,
+    mediaBackoff: true,
     stream: true,
   });
 }

@@ -1,5 +1,6 @@
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react';
 
+import { hasVideoFrame } from '@/lib/player/video-frame';
 import { isBridgeEpisodeUrl } from '@/lib/tvbox/bridge-policy';
 
 import type { DecoPlayerHandle } from '@/components/player/types';
@@ -14,6 +15,7 @@ export function usePlaybackActivity(
 ) {
   const bytes = useRef(0);
   const failure = useRef<() => void>(() => undefined);
+  const visible = useRef<() => void>(() => undefined);
   const addBytes = useCallback((size: number) => {
     bytes.current += size;
   }, []);
@@ -32,10 +34,18 @@ export function usePlaybackActivity(
     let seq = 0;
     let anchor: { time: number; frames: number } | undefined;
     let observed: HTMLVideoElement | undefined;
-    let sent = false;
+    type Phase = 'starting' | 'playing' | 'waiting' | 'stopped';
+    let phase: Phase = 'stopped';
+    let started = false;
+    let failedSource = false;
     let last = performance.now();
     bytes.current = 0;
-    const report = (playing: boolean, failed = false) => {
+    const report = (next: Phase, failed = false, heartbeat = false) => {
+      if (failedSource || (!failed && phase === next && !heartbeat)) return;
+      failedSource = failed;
+      phase = next;
+      const playing = next === 'playing';
+      if (playing) started = true;
       const video = player.current?.video;
       const now = performance.now();
       const mbps =
@@ -59,8 +69,6 @@ export function usePlaybackActivity(
         sample.frames > anchor.frames
       );
       anchor = sample;
-      if (!playing && !sent && !failed) return;
-      sent = playing;
       void fetch('/api/playback/activity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -69,6 +77,7 @@ export function usePlaybackActivity(
           id,
           source,
           playing,
+          phase,
           failed,
           ...(version && { version, seq: ++seq, advanced }),
           mbps,
@@ -76,50 +85,78 @@ export function usePlaybackActivity(
         }),
       }).catch(() => undefined);
     };
-    const stop = () => report(false);
+    const stop = () => report('stopped');
+    const waiting = () => {
+      const video = player.current?.video;
+      if (video && !video.paused && !video.ended)
+        report(started ? 'waiting' : 'starting');
+    };
+    const playing = () => {
+      const video = player.current?.video;
+      if (video && !video.paused && !video.seeking && hasVideoFrame(video))
+        report('playing');
+    };
+    const pause = () => {
+      // Provider setup can pause or empty a new element before its first frame.
+      if (started) stop();
+    };
+    const listeners = {
+      pause,
+      ended: stop,
+      error: stop,
+      seeking: waiting,
+      emptied: pause,
+      waiting,
+      playing,
+    };
     const observe = (video?: HTMLVideoElement) => {
       if (observed === video) return;
       anchor = undefined;
-      for (const event of [
-        'pause',
-        'ended',
-        'error',
-        'seeking',
-        'emptied',
-        'waiting',
-      ]) {
-        observed?.removeEventListener?.(event, stop);
-        video?.addEventListener?.(event, stop);
+      for (const [name, handler] of Object.entries(listeners)) {
+        observed?.removeEventListener?.(name, handler);
+        video?.addEventListener?.(name, handler);
       }
       observed = video;
     };
     const tick = () => {
       const video = player.current?.video;
       observe(video ?? undefined);
-      report(
-        Boolean(
-          video &&
-          !video.paused &&
-          !video.ended &&
-          !video.error &&
-          !video.seeking &&
-          video.readyState >= 2 &&
-          video.videoWidth &&
-          video.videoHeight &&
-          video.currentTime > 0,
-        ),
-      );
+      if (!video || video.ended || video.error || video.paused) {
+        if (
+          started ||
+          phase !== 'starting' ||
+          video?.ended ||
+          video?.error ||
+          hasVideoFrame(video)
+        )
+          stop();
+        else report('starting', false, true);
+        return;
+      }
+      const ready =
+        !video.seeking &&
+        hasVideoFrame(video) &&
+        video.currentTime > 0 &&
+        (phase !== 'waiting' || video.readyState >= 3);
+      report(ready ? 'playing' : started ? 'waiting' : 'starting', false, true);
     };
-    failure.current = () => report(false, true);
+    failure.current = () => report('stopped', true);
+    visible.current = () => {
+      observe(player.current?.video ?? undefined);
+      playing();
+    };
+    observe(player.current?.video ?? undefined);
+    report('starting');
     const timer = setInterval(tick, 10000);
     window.addEventListener('pagehide', stop);
     return () => {
       failure.current = () => undefined;
+      visible.current = () => undefined;
       window.removeEventListener('pagehide', stop);
       clearInterval(timer);
       observe();
       stop();
     };
   }, [source, url, player, episode, index]);
-  return { addBytes, failure };
+  return { addBytes, failure, visible };
 }

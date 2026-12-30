@@ -35,6 +35,7 @@ import { isLikelyHlsUrl } from '@/lib/player/hls-url';
 import { formatPlayerTime, stepRate } from '@/lib/player/player-logic';
 import { preconnectManifest, preconnectUrl } from '@/lib/player/preconnect';
 
+import { mediaDuration } from './media-duration';
 import { type PlayerPanel, PlayerUiProvider } from './PlayerContext';
 import PlayerControls, { LockButton, PLAYBACK_RATES } from './PlayerControls';
 import PlayerGestures from './PlayerGestures';
@@ -300,8 +301,9 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
     // the imperative handle and produce the same native seeking/seeked events.
     const seekByUser = useCallback((time: number) => {
       const player = playerRef.current;
-      if (!player || !Number.isFinite(time) || !(player.duration > 0)) return;
-      const target = Math.max(0, Math.min(time, player.duration));
+      const duration = mediaDuration(player);
+      if (!player || !Number.isFinite(time) || !(duration > 0)) return;
+      const target = Math.max(0, Math.min(time, duration));
       latest.current.onUserSeek?.(target);
       setResumeText(null);
       player.currentTime = target;
@@ -424,7 +426,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
           if (playerRef.current) playerRef.current.currentTime = value;
         },
         get duration() {
-          return playerRef.current?.duration ?? 0;
+          return mediaDuration(playerRef.current);
         },
         get paused() {
           return playerRef.current?.paused ?? true;
@@ -653,7 +655,7 @@ const DecoPlayer = forwardRef<DecoPlayerHandle, DecoPlayerProps>(
             onTimeUpdate={(detail) =>
               latest.current.onTimeUpdate?.(
                 detail.currentTime,
-                playerRef.current?.duration ?? 0,
+                mediaDuration(playerRef.current),
               )
             }
             onRateChange={(rate) => latest.current.onRateChange?.(rate)}

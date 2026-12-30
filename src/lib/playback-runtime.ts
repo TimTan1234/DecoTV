@@ -10,7 +10,13 @@ type SharedProbe = {
 
 /** 测速请求最多排队这么久；客户端的等待时间要包含这一段。 */
 export const PROBE_QUEUE_WAIT_MS = 4000;
-type Session = { at: number; mbps: number | null; user: string };
+type Activity = boolean | 'starting' | 'waiting';
+type Session = {
+  at: number;
+  mbps: number | null;
+  user: string;
+  activity: Activity;
+};
 type Observation = { hd: number; sd: number; failed: number };
 
 export class PlaybackRuntime {
@@ -31,13 +37,18 @@ export class PlaybackRuntime {
     id: string,
     user: string,
     mbps: number | null,
-    playing: boolean,
+    activity: Activity,
     now = Date.now(),
   ) {
     this.trim(now);
-    if (!playing) this.sessions.delete(id);
+    if (!activity) this.sessions.delete(id);
     else if (this.sessions.has(id) || this.sessions.size < 500)
-      this.sessions.set(id, { at: now, mbps, user });
+      this.sessions.set(id, {
+        at: now,
+        mbps: activity === true ? mbps : null,
+        user,
+        activity,
+      });
   }
 
   private trim(now: number) {
@@ -70,6 +81,8 @@ export class PlaybackRuntime {
     const sessions = Array.from(this.sessions.values());
     return {
       sessions: sessions.length,
+      starting: sessions.filter((s) => s.activity === 'starting').length,
+      waiting: sessions.filter((s) => s.activity === 'waiting').length,
       users: new Set(sessions.map((s) => s.user)).size,
       measured: sessions.filter((s) => s.mbps !== null).length,
       mbps: sessions.reduce((sum, s) => sum + (s.mbps ?? 0), 0),

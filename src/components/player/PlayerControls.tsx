@@ -11,6 +11,7 @@ import {
 
 import { formatPlayerTime } from '@/lib/player/player-logic';
 
+import { mediaDuration } from './media-duration';
 import { type PlayerPanel, usePlayerUi } from './PlayerContext';
 import PlayerIcon, { type PlayerIconName } from './PlayerIcon';
 import type {
@@ -76,7 +77,8 @@ function ProgressBar({
 
   useEffect(() => {
     if (!player) return;
-    return player.subscribe(({ currentTime, duration, bufferedEnd }) => {
+    return player.subscribe(({ currentTime, bufferedEnd }) => {
+      const duration = mediaDuration(player);
       const seek = seekRef.current;
       if (!seek) return;
       if (!scrubbing.current) {
@@ -107,10 +109,10 @@ function ProgressBar({
     const t = Number(seek.value);
     seek.style.setProperty(
       '--played',
-      `${(t / (player.duration || 1)) * 100}%`,
+      `${(t / (mediaDuration(player) || 1)) * 100}%`,
     );
     if (timeRef.current) {
-      timeRef.current.textContent = `${formatPlayerTime(t)} / ${formatPlayerTime(player.duration)}`;
+      timeRef.current.textContent = `${formatPlayerTime(t)} / ${formatPlayerTime(mediaDuration(player))}`;
     }
   };
 
@@ -127,7 +129,7 @@ function ProgressBar({
     if (!seek || !tip || !player) return;
     const r = seek.getBoundingClientRect();
     const p = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-    tip.textContent = formatPlayerTime(p * (player.duration || 0));
+    tip.textContent = formatPlayerTime(p * (mediaDuration(player) || 0));
     tip.style.left = `${p * 100}%`;
   };
 
@@ -207,7 +209,8 @@ export default function PlayerControls({
   // 时间文字：直接写 DOM，拖动进度条时由 ProgressBar 接管
   useEffect(() => {
     if (!player) return;
-    return player.subscribe(({ currentTime, duration }) => {
+    return player.subscribe(({ currentTime }) => {
+      const duration = mediaDuration(player);
       if (scrubbing.current || !timeRef.current) return;
       timeRef.current.textContent = `${formatPlayerTime(currentTime)} / ${formatPlayerTime(duration)}`;
     });

@@ -67,10 +67,11 @@ jest.mock('@vidstack/react', () => {
     isHLSProvider: () => true,
     MediaPlayer: React.forwardRef((props, ref) => {
       mockMedia = props;
+      const initial = React.useRef(props);
       React.useImperativeHandle(ref, () => mockPlayer);
       React.useEffect(() => {
-        mockUrls.push(props.src.src);
-        props.onProviderChange(mockPlayer.provider);
+        mockUrls.push(initial.current.src.src);
+        initial.current.onProviderChange(mockPlayer.provider);
       }, []);
       return React.createElement(
         'div',
@@ -85,20 +86,14 @@ jest.mock('@vidstack/react', () => {
 });
 jest.mock('@/components/player/DecoPlayer', () => {
   const React = require('react');
-  return React.forwardRef((props, ref) => {
-    if (mockUseControls) {
-      const Player = jest.requireActual(
-        '@/components/player/DecoPlayer',
-      ).default;
-      return React.createElement(Player, { ...props, ref });
-    }
+  const FixturePlayer = React.forwardRef((props, ref) => {
     mockCycle = React.useRef(props);
     mockCycle.current = props;
     React.useEffect(() => {
       if (props.src.includes('/X/1')) mockStamp?.('url');
     }, [props.src]);
     React.useImperativeHandle(ref, () => mockPlayer);
-    React.useEffect(() => props.onHlsInstance(mockHls), []);
+    React.useEffect(() => mockCycle.current.onHlsInstance(mockHls), []);
     return React.createElement(
       'div',
       { 'data-testid': 'player', 'data-url': props.src },
@@ -125,6 +120,12 @@ jest.mock('@/components/player/DecoPlayer', () => {
       ),
       props.loadingText,
     );
+  });
+  return React.forwardRef((props, ref) => {
+    const Player = mockUseControls
+      ? jest.requireActual('@/components/player/DecoPlayer').default
+      : FixturePlayer;
+    return React.createElement(Player, { ...props, ref });
   });
 });
 
@@ -660,7 +661,7 @@ it('T04 a late first-round target episode supersedes a hung expansion', async ()
   expect(expansionSignal.aborted).toBe(true);
 });
 
-it('a legacy direct retry retains media ownership for the next HLS fatal event', async () => {
+it('a proxy failure switches to a verified backup without a raw browser retry', async () => {
   const a = source('A');
   const direct = a.episodes[0];
   const proxied = '/api/proxy/m3u8?url=' + encodeURIComponent(direct);
@@ -671,9 +672,7 @@ it('a legacy direct retry retains media ownership for the next HLS fatal event',
   expect(currentUrl()).toBe(proxied);
   fatal();
   await tick(0);
-  expect(currentUrl()).toBe(direct);
-  fatal();
-  await tick(0);
+  expect(mockUrls).not.toContain(direct);
   expect(currentUrl()).toContain('/B/1.m3u8');
 });
 
@@ -1463,3 +1462,134 @@ it.each(['recovery', 'manual'])(
     expect(mockUrls).toHaveLength(2);
   },
 );
+
+it('an exact streamed match can start when the selected detail request hangs', async () => {
+  network({
+    firstRound: () =>
+      stream([start(2), found(0, source('B')), found(800, source('A'))]),
+  });
+  const base = global.fetch;
+  let pending;
+  global.fetch = jest.fn((path, options) => {
+    if (path.startsWith('/api/detail?')) {
+      pending = options.signal;
+      return never();
+    }
+    return base(path, options);
+  });
+  render(React.createElement(PlayPage));
+  await tick(500);
+  expect(mockUrls).toHaveLength(0);
+  await tick(400);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  expect(pending.aborted).toBe(true);
+});
+
+it.each([0, 4])(
+  'synthetic canplay with readyState %i and zero presented frames cannot disarm startup recovery',
+  async (readyState) => {
+    network();
+    mockVideo.readyState = readyState;
+    mockVideo.getVideoPlaybackQuality = () => ({
+      totalVideoFrames: 1,
+      droppedVideoFrames: 1,
+    });
+    render(React.createElement(PlayPage));
+    await tick(0);
+    act(() => mockCycle.current.onCanPlay());
+    await tick(6999);
+    expect(currentUrl()).toContain('/A/1.m3u8');
+    await tick(2);
+    expect(currentUrl()).toContain('/B/1.m3u8');
+  },
+);
+
+it('a decoded frame after synthetic canplay clears the startup deadline', async () => {
+  network();
+  mockVideo.getVideoPlaybackQuality = () => ({
+    totalVideoFrames: 0,
+    droppedVideoFrames: 0,
+  });
+  render(React.createElement(PlayPage));
+  await tick(0);
+  act(() => mockCycle.current.onCanPlay());
+  mockVideo.getVideoPlaybackQuality = () => ({
+    totalVideoFrames: 1,
+    droppedVideoFrames: 0,
+  });
+  update(0.5);
+  mockVideo.paused = true;
+  mockVideo.readyState = 1;
+  await tick(13000);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  expect(mockRecovery.current).toBeNull();
+});
+
+it('the provider owns media recovery and a fatal 429 does not restart HLS', async () => {
+  network();
+  render(React.createElement(PlayPage));
+  await tick(0);
+  emit(Hls.Events.ERROR, {
+    fatal: true,
+    type: Hls.ErrorTypes.MEDIA_ERROR,
+    details: 'bufferAppendError',
+  });
+  expect(mockHls.recoverMediaError).not.toHaveBeenCalled();
+  emit(Hls.Events.ERROR, {
+    fatal: true,
+    type: Hls.ErrorTypes.NETWORK_ERROR,
+    details: 'fragLoadError',
+    response: { code: 429 },
+  });
+  await tick(0);
+  expect(mockHls.startLoad).not.toHaveBeenCalled();
+  expect(currentUrl()).toContain('/B/1.m3u8');
+});
+
+it('a single rendition with a missing VOD init fragment does not retry inside hls.js', async () => {
+  network();
+  render(React.createElement(PlayPage));
+  await tick(0);
+  mockHls.levels = [{}];
+  mockHls.latestLevelDetails = { live: false };
+  const failure = {
+    fatal: false,
+    type: Hls.ErrorTypes.NETWORK_ERROR,
+    details: 'fragLoadError',
+    frag: { type: 'main', sn: 'initSegment' },
+    response: { code: 404 },
+  };
+  emit(Hls.Events.ERROR, { ...failure, response: { code: 502 } });
+  // The user already moved to 5s when the request for 12s failed.
+  mockVideo.currentTime = 5;
+  emit(Hls.Events.ERROR, {
+    ...failure,
+    frag: { type: 'main', sn: 12, start: 12, duration: 1 },
+  });
+
+  expect(mockHls.stopLoad).not.toHaveBeenCalled();
+  emit(Hls.Events.ERROR, failure);
+  await tick(0);
+  expect(mockHls.stopLoad).toHaveBeenCalled();
+  expect(currentUrl()).toContain('/B/1.m3u8');
+});
+
+it('a long first segment making byte progress with no backup gets one bounded chance to finish', async () => {
+  network({ initial: [source('A')] });
+  mockVideo.readyState = 0;
+  const stats = { loaded: 10000 };
+  mockHls.inFlightFragments = {
+    main: { state: 'FRAG_LOADING', frag: { stats } },
+  };
+  render(React.createElement(PlayPage));
+  await tick(7100);
+  stats.loaded = 20000;
+  await tick(5900);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  expect(mockRecovery.current).toBeNull();
+  mockVideo.readyState = 4;
+  act(() => mockCycle.current.onLoadedData());
+  await tick(4000);
+  expect(currentUrl()).toContain('/A/1.m3u8');
+  expect(mockRecovery.current).toBeNull();
+});

@@ -45,16 +45,16 @@ export function selectImmediatePlaybackUrl(input: {
     input.sourceKey,
     input.currentSourceKey,
   );
-  const cachedUrl = input.cache.get(cacheKey)?.trim();
-  if (cachedUrl) {
-    return { url: cachedUrl, cacheKey, fromCache: true };
-  }
-
   if (
     input.sourceKey === 'private_library' ||
     isInternalPlaybackUrl(rawUrl, input.origin)
   ) {
     return { url: rawUrl, cacheKey, fromCache: false };
+  }
+
+  const cachedUrl = input.cache.get(cacheKey)?.trim();
+  if (cachedUrl) {
+    return { url: cachedUrl, cacheKey, fromCache: true };
   }
 
   return null;

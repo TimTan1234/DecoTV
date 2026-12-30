@@ -67,6 +67,7 @@ export function shouldKeepUserSelectedBridge(
 
 /** Structured upstream/proxy media error categories exposed by HLS proxy routes. */
 export type MediaErrorKind =
+  | 'upstream-rate-limited'
   | 'upstream-auth-refused'
   | 'upstream-media-expired'
   | 'proxy-invalid-signature'
@@ -80,6 +81,7 @@ export const MEDIA_ERROR_HEADER = 'X-DecoTV-Media-Error';
 export const UPSTREAM_STATUS_HEADER = 'X-DecoTV-Upstream-Status';
 
 const VALID_MEDIA_ERROR_KINDS = new Set<MediaErrorKind>([
+  'upstream-rate-limited',
   'upstream-auth-refused',
   'upstream-media-expired',
   'proxy-invalid-signature',
@@ -103,6 +105,13 @@ export function classifyUpstreamHttpStatus(status: number): {
   proxyStatus: number;
   message: string;
 } {
+  if (status === 429) {
+    return {
+      kind: 'upstream-rate-limited',
+      proxyStatus: 429,
+      message: 'Upstream media rate limited',
+    };
+  }
   if (status === 401 || status === 403) {
     return {
       kind: 'upstream-auth-refused',

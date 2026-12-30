@@ -282,6 +282,7 @@ export async function GET(request: NextRequest) {
     if (afterConfigFailure) return probeDenied(afterConfigFailure);
 
     const sample = searchParams.get('sample') === '1';
+    const lightweight = searchParams.get('refresh') !== '1';
     const position = Number(searchParams.get('position'));
     const seconds = Number.isFinite(position) ? Math.max(0, position) : 0;
     if (!URL.canParse(playbackUrl, origin)) {
@@ -318,6 +319,7 @@ export async function GET(request: NextRequest) {
             targetReferer,
             targetMediaType,
             sample,
+            lightweight,
             seconds,
           ])
         : '';
@@ -332,6 +334,7 @@ export async function GET(request: NextRequest) {
               signal,
               timeoutMs: networkTimeoutMs,
               sample,
+              lightweight,
               position: seconds,
               referer: targetReferer,
               mediaType: targetMediaType,
@@ -370,7 +373,8 @@ export async function GET(request: NextRequest) {
       probeResult.status === 'failed' &&
       shouldRefreshBridgeMedia({
         rawUrl,
-        status: 'httpStatus' in probeResult ? probeResult.httpStatus : undefined,
+        status:
+          'httpStatus' in probeResult ? probeResult.httpStatus : undefined,
         mediaErrorKind:
           'mediaErrorKind' in probeResult
             ? probeResult.mediaErrorKind

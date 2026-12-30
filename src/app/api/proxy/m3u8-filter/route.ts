@@ -9,15 +9,18 @@ import {
 import { getConfig } from '@/lib/config';
 import { playbackToken, registerVod } from '@/lib/hls-prefetch';
 import {
+  mediaBudget,
+  mediaContexts,
+  shouldRetryUpstreamStatus,
+} from '@/lib/hls-upstream';
+import {
   getBaseUrl,
   resolveUrl,
   signM3U8ProxyRequest,
   verifyM3U8ProxySignature,
 } from '@/lib/m3u8-proxy';
-import {
-  fetchWithValidatedRedirects,
-  normalizeHeaderUrl,
-} from '@/lib/proxy-security';
+import { retryAfterSeconds } from '@/lib/media-backoff';
+import { fetchWithValidatedRedirects } from '@/lib/proxy-security';
 import { isLocalHttpFailure, PublicHttpError } from '@/lib/public-http-queue';
 import { getEffectiveRequestOrigin } from '@/lib/request-protocol';
 import {
@@ -32,15 +35,9 @@ export const runtime = 'nodejs';
 const DEFAULT_UA =
   'Mozilla/5.0 (Linux; Android 10; AndroidTV) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-const DESKTOP_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-  '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
-
 const FETCH_TIMEOUT_MS = 10000;
-const FETCH_RETRY_TIMEOUT_MS = 6000;
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
-const MAX_UPSTREAM_ATTEMPTS = 6;
 
 /**
  * 解析广告过滤是否启用：admin 后台开关 > 环境变量 > 默认开。
@@ -101,25 +98,6 @@ function inferAssetKind(upstreamUrl: string): 'segment' | 'key' | 'map' {
     return 'map';
   }
   return 'segment';
-}
-
-function shouldRetryUpstreamStatus(status: number): boolean {
-  return (
-    status === 401 ||
-    status === 403 ||
-    status === 404 ||
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504
-  );
-}
-
-function pushUnique<T>(items: T[], item: T) {
-  if (!items.includes(item)) {
-    items.push(item);
-  }
 }
 
 function buildAssetProxyUrl(
@@ -305,7 +283,11 @@ function proxyErrorResponse(
   error: string,
   status: number,
   errorKind: MediaErrorKind,
-  extra?: { upstreamStatus?: number; localOverload?: boolean },
+  extra?: {
+    upstreamStatus?: number;
+    localOverload?: boolean;
+    retryAfter?: string | null;
+  },
 ) {
   const headers = new Headers();
   headers.set('Cache-Control', 'no-store');
@@ -314,8 +296,13 @@ function proxyErrorResponse(
   headers.set('Access-Control-Allow-Headers', 'Content-Type, Range, Accept');
   headers.set(
     'Access-Control-Expose-Headers',
-    `${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
+    `Retry-After, ${MEDIA_ERROR_HEADER}, ${UPSTREAM_STATUS_HEADER}`,
   );
+  if (status === 429)
+    headers.set(
+      'Retry-After',
+      String(retryAfterSeconds(extra?.retryAfter ?? null)),
+    );
   headers.set(MEDIA_ERROR_HEADER, errorKind);
   if (extra?.upstreamStatus !== undefined) {
     headers.set(UPSTREAM_STATUS_HEADER, String(extra.upstreamStatus));
@@ -365,23 +352,8 @@ export async function GET(request: Request) {
 
   const ua = request.headers.get('user-agent') || DEFAULT_UA;
 
-  // 上游资源站常按 Referer/Origin 做白名单校验。优先级：
-  //   1. URL 显式参数 ?referer=...（客户端已知最准确的来源）
-  //   2. 上游 URL 自身的 origin（很多源站允许同源 Referer）
-  //   3. 入站请求自带的 Referer（最后兜底）
-  const sanitizedExplicitReferer = normalizeHeaderUrl(explicitReferer);
-  const inboundReferer = normalizeHeaderUrl(request.headers.get('referer'));
-  let fallbackReferer: string | undefined;
-  let playlistDirectoryReferer: string | undefined;
-  try {
-    fallbackReferer = new URL(decodedUrl).origin + '/';
-    playlistDirectoryReferer = new URL('.', decodedUrl).toString();
-  } catch {
-    fallbackReferer = undefined;
-    playlistDirectoryReferer = undefined;
-  }
-  const refererToSend =
-    sanitizedExplicitReferer || fallbackReferer || inboundReferer;
+  const attempts = mediaContexts(decodedUrl, explicitReferer, ua);
+  const remaining = mediaBudget(FETCH_TIMEOUT_MS);
 
   const buildUpstreamHeaders = (
     refererValue?: string,
@@ -406,54 +378,10 @@ export async function GET(request: Request) {
     return headers;
   };
 
-  let effectiveRefererToSend = refererToSend;
-
-  const attempts: Array<{
-    referer?: string;
-    userAgent: string;
-    includeOrigin: boolean;
-  }> = [];
-  const pushAttempt = (
-    referer: string | undefined,
-    userAgent: string,
-    includeOrigin: boolean,
-  ) => {
-    if (
-      attempts.some(
-        (attempt) =>
-          attempt.referer === referer &&
-          attempt.userAgent === userAgent &&
-          attempt.includeOrigin === includeOrigin,
-      )
-    ) {
-      return;
-    }
-    attempts.push({ referer, userAgent, includeOrigin });
-  };
-
-  const refererCandidates: Array<string | undefined> = [];
-  pushUnique(refererCandidates, refererToSend);
-  pushUnique(refererCandidates, fallbackReferer);
-  pushUnique(refererCandidates, playlistDirectoryReferer);
-  pushUnique(refererCandidates, inboundReferer);
-  pushUnique(refererCandidates, undefined);
-
-  pushAttempt(refererToSend, ua, true);
-  for (const referer of refererCandidates) {
-    pushAttempt(referer, ua, true);
-  }
-  for (const referer of refererCandidates) {
-    pushAttempt(referer, DESKTOP_UA, true);
-  }
-  for (const referer of refererCandidates) {
-    pushAttempt(referer, DESKTOP_UA, false);
-  }
-
+  let effectiveRefererToSend: string | undefined;
   let upstream: Response | null = null;
   let lastErrorTimeout = false;
-  for (const [index, attempt] of attempts
-    .slice(0, MAX_UPSTREAM_ATTEMPTS)
-    .entries()) {
+  for (const attempt of attempts) {
     try {
       const response = await fetchWithValidatedRedirects(
         decodedUrl,
@@ -468,7 +396,7 @@ export async function GET(request: Request) {
         },
         {
           lane: 'media',
-          timeoutMs: index === 0 ? FETCH_TIMEOUT_MS : FETCH_RETRY_TIMEOUT_MS,
+          timeoutMs: remaining(),
           maxRedirects: MAX_REDIRECTS,
         },
       );
@@ -494,7 +422,8 @@ export async function GET(request: Request) {
         e?.name === 'TimeoutError' ||
         e?.name === 'AbortError' ||
         /timeout|timed out|abort/i.test(String(e?.message || ''));
-      continue;
+      upstream = null;
+      break;
     }
   }
 
@@ -507,12 +436,16 @@ export async function GET(request: Request) {
   }
 
   if (!upstream.ok) {
+    await upstream.body?.cancel().catch(() => undefined);
     const classified = classifyUpstreamHttpStatus(upstream.status);
     return proxyErrorResponse(
       classified.message,
       classified.proxyStatus,
       classified.kind,
-      { upstreamStatus: upstream.status },
+      {
+        upstreamStatus: upstream.status,
+        retryAfter: upstream.headers.get('retry-after'),
+      },
     );
   }
 
