@@ -178,6 +178,16 @@ and credentials never reach the browser.
 Extensionless HLS is detected by content sniffing; relative segments resolve
 against the playlist directory.
 
+For multi-line VOD, the adapter returns every eligible line in the detail
+response. A missing episode title carries `generatedTitle: true` so Core can
+distinguish a display label from a verified episode number. Core keeps
+alternate line identifiers on the server and resolves one line at a time.
+The `unsupported-media` response keeps its v1 status and code. Its optional
+`reason` distinguishes a required web parser, a missing URL, a rejected
+address, redirect failures, media probe errors and unrecognized formats.
+Only predefined categories leave the adapter. The response omits upstream
+bodies, URLs, credentials and parser arguments.
+
 ## Meow container requirements (found in the PoC)
 
 1. Meow `trim-guard-libs.sh` strips `natives/linux_64/libunicorn_java.so`

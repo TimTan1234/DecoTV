@@ -27,6 +27,7 @@ export class BridgeError extends Error {
     readonly stage: BridgeStage,
     readonly retryable = false,
     readonly status?: number,
+    readonly reason?: string,
   ) {
     super(code);
   }
@@ -253,6 +254,12 @@ async function call(
         stage,
         error.retryable === true,
         response.status,
+        stage === 'play' &&
+          code === 'unsupported-media' &&
+          typeof error.reason === 'string' &&
+          /^[a-z-]{1,40}$/.test(error.reason)
+          ? error.reason
+          : undefined,
       );
     }
     noteSuccess();

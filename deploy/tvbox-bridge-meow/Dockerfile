@@ -9,7 +9,7 @@ FROM ${NODE_IMAGE}
 WORKDIR /app
 # Only the adapter script. No JAR, plugin, subscription, token or media data
 # is ever copied into this image.
-COPY server.mjs ./server.mjs
+COPY --chmod=0444 server.mjs ./server.mjs
 # Writable state for subscription-managed configuration versions. A named
 # Docker volume mounted here inherits this ownership on first use.
 RUN mkdir -p /state /ack && chown 65532:65532 /state /ack

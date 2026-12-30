@@ -12,6 +12,7 @@ export function usePlaybackActivity(
   url: string,
   episode?: string,
   index?: number,
+  mediaVersion?: string,
 ) {
   const bytes = useRef(0);
   const failure = useRef<() => void>(() => undefined);
@@ -80,6 +81,8 @@ export function usePlaybackActivity(
           phase,
           failed,
           ...(version && { version, seq: ++seq, advanced }),
+          // Only a server-issued opaque version. No episode data or media URL.
+          ...(version && advanced && mediaVersion && { mediaVersion }),
           mbps,
           height: video?.videoHeight || 0,
         }),
@@ -157,6 +160,6 @@ export function usePlaybackActivity(
       observe();
       stop();
     };
-  }, [source, url, player, episode, index]);
+  }, [source, url, player, episode, index, mediaVersion]);
   return { addBytes, failure, visible };
 }

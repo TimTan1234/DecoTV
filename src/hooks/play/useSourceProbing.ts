@@ -105,6 +105,7 @@ export interface PlaybackResolveResponse {
   resolved?: boolean;
   proxied?: boolean;
   mediaVersion?: string;
+  remainingLines?: number;
   error?: string;
 }
 
@@ -385,12 +386,34 @@ export function useSourceProbing({
   showToast,
   onSwitchSource,
 }: UseSourceProbingOptions) {
+  const publishedMedia = useRef<
+    | {
+        generation: number;
+        source: string;
+        id: string;
+        index: number;
+        url: string;
+        mediaVersion?: string;
+        remainingLines?: number;
+      }
+    | undefined
+  >(undefined);
+  const publicationForActivity = publishedMedia.current;
   const activity = usePlaybackActivity(
     playerRef,
     currentSource,
     videoUrl,
     detail?.episodes?.[currentEpisodeIndex],
     currentEpisodeIndex,
+    publicationForActivity &&
+      publicationForActivity.source === currentSource &&
+      (!intentRef ||
+        publicationForActivity.generation === intentRef.current.generation) &&
+      publicationForActivity.id === currentId &&
+      publicationForActivity.index === currentEpisodeIndex &&
+      publicationForActivity.url === videoUrl
+      ? publicationForActivity.mediaVersion
+      : undefined,
   );
   const [playbackQuality, setPlaybackQuality] = useState<
     Partial<VideoSourceTestResult>
@@ -608,17 +631,6 @@ export function useSourceProbing({
   // the actual publication, including retries within a single intent.
   const publication = useRef(0);
   const [mediaCycle, setMediaCycle] = useState(0);
-  const publishedMedia = useRef<
-    | {
-        generation: number;
-        source: string;
-        id: string;
-        index: number;
-        url: string;
-        mediaVersion?: string;
-      }
-    | undefined
-  >(undefined);
   const ownsPublishedMedia = () => {
     if (!intentRef) return true;
     const media = publishedMedia.current;
@@ -2222,6 +2234,7 @@ export function useSourceProbing({
         index: currentEpisodeIndex,
         url,
         mediaVersion: resolved?.mediaVersion,
+        remainingLines: resolved?.remainingLines,
       };
       if (transaction)
         recoveryMediaRef.current = { target, url, playing: false };
@@ -2321,6 +2334,7 @@ export function useSourceProbing({
       !shouldRefreshBridgeMedia({
         rawUrl,
         ...failure,
+        remainingLines: published?.remainingLines,
         alreadyRefreshed: bridgeRefreshKeysRef.current.has(key),
       })
     )
@@ -2451,6 +2465,7 @@ export function useSourceProbing({
           ...published,
           url,
           mediaVersion: result.mediaVersion,
+          remainingLines: result.remainingLines,
         };
         refreshState.phase = 'confirming';
         refreshState.publishedUrl = url;

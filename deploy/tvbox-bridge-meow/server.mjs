@@ -186,6 +186,15 @@ function fail(res, status, code, stage, retryable = false) {
   send(res, status, { code, stage, retryable, requestId: res.requestId || '' });
 }
 
+// Keep the v1 error code. Only return a fixed category, never the upstream
+// response, URL, credential headers, or parser arguments.
+function unsupportedMedia(res, reason) {
+  return send(res, 422, {
+    code: 'unsupported-media', stage: 'play', retryable: false,
+    requestId: res.requestId || '', reason,
+  });
+}
+
 function tokenMatches(header) {
   const expected = Buffer.from(`Bearer ${TOKEN}`);
   const actual = Buffer.from(String(header || ''));
@@ -1077,6 +1086,7 @@ function parseDetailLines(vod) {
       episodes.push({
         episodeId,
         title: title || `第 ${j + 1} 集`,
+        ...(!title && { generatedTitle: true }),
         order: j + 1,
       });
     }
@@ -1257,15 +1267,15 @@ async function readAtMostBytes(response, limit) {
  * allow-list (stripped on cross-origin redirect), bounded bytes and timeout.
  */
 async function mediaType(url, headers, signal) {
-  if (HLS_EXT.test(url)) return 'hls';
-  if (FILE_EXT.test(url)) return 'file';
+  if (HLS_EXT.test(url)) return { type: 'hls' };
+  if (FILE_EXT.test(url)) return { type: 'file' };
   const sniffSignal = AbortSignal.any([
     signal,
     AbortSignal.timeout(SNIFF_TIMEOUT_MS),
   ]);
   try {
     let current = await validatePublicMediaUrl(url, { resolveDns: true });
-    if (!current) return null;
+    if (!current) return { reason: 'probe-failed' };
     const initialOrigin = current.origin;
     for (let hop = 0; hop <= MAX_SNIFF_REDIRECTS; hop += 1) {
       const response = await fetch(current.toString(), {
@@ -1282,29 +1292,35 @@ async function mediaType(url, headers, signal) {
         response.headers.get('location')
       ) {
         await response.body?.cancel().catch(() => undefined);
-        if (hop >= MAX_SNIFF_REDIRECTS) return null;
+        if (hop >= MAX_SNIFF_REDIRECTS) return { reason: 'redirect-limit' };
         const nextUrl = new URL(
           response.headers.get('location'),
           current,
         ).toString();
         current = await validatePublicMediaUrl(nextUrl, { resolveDns: true });
-        if (!current) return null;
+        if (!current) return { reason: 'redirect-rejected' };
         continue;
       }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        if ([401, 403].includes(response.status)) return { reason: 'probe-denied' };
+        if ([404, 410].includes(response.status)) return { reason: 'probe-missing' };
+        if (response.status === 429) return { reason: 'probe-rate-limited' };
+        return { reason: 'probe-failed' };
+      }
       const type = String(response.headers.get('content-type') || '');
-      const head = response.ok
-        ? (await readAtMostBytes(response, LIMITS.sniffBytes)).toString('utf8')
-        : '';
-      if (!response.ok) await response.body?.cancel().catch(() => undefined);
+      const head = (await readAtMostBytes(response, LIMITS.sniffBytes)).toString('utf8');
+      sniffSignal.throwIfAborted();
       if (/mpegurl/i.test(type) || head.trimStart().startsWith('#EXTM3U'))
-        return 'hls';
-      if (/^video\//i.test(type)) return 'file';
-      return null;
+        return { type: 'hls' };
+      if (/^video\//i.test(type)) return { type: 'file' };
+      return { reason: 'unknown-format' };
     }
   } catch (error) {
     if (signal.aborted) throw error;
+    if (sniffSignal.aborted) return { reason: 'probe-timeout' };
   }
-  return null;
+  return { reason: 'probe-failed' };
 }
 
 // ----------------------------------------------------------------- server
@@ -1564,16 +1580,14 @@ async function handle(req, res, signal) {
     // parse=1 / jx=1 need a web parser; anything but a public http(s) direct
     // address is not playable media.
     if (Number(data.parse || 0) === 1 || Number(data.jx || 0) === 1)
-      return fail(res, 422, 'unsupported-media', stage);
-    if (
-      !mediaUrl ||
-      mediaUrl.length > LIMITS.url ||
-      !(await validatePublicMediaUrl(mediaUrl))
-    )
-      return fail(res, 422, 'unsupported-media', stage);
+      return unsupportedMedia(res, 'parser-required');
+    if (!mediaUrl) return unsupportedMedia(res, 'empty-url');
+    if (mediaUrl.length > LIMITS.url) return unsupportedMedia(res, 'url-too-long');
+    if (!(await validatePublicMediaUrl(mediaUrl)))
+      return unsupportedMedia(res, 'address-rejected');
     const headers = normalizeHeaders(data.header);
-    const type = await mediaType(mediaUrl, headers, deadline);
-    if (!type) return fail(res, 422, 'unsupported-media', stage);
+    const { type, reason } = await mediaType(mediaUrl, headers, deadline);
+    if (!type) return unsupportedMedia(res, reason);
     return send(res, 200, { type, url: mediaUrl, headers, expiresAt: null });
   } finally {
     release();

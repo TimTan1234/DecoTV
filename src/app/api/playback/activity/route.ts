@@ -4,6 +4,7 @@ import { verifyApiAuth } from '@/lib/auth';
 import { playbackRuntime } from '@/lib/playback-runtime';
 import { findApiSite } from '@/lib/search-expansion';
 import { isBridgeSourceKey } from '@/lib/tvbox/bridge-policy';
+import { rememberPlayedLine } from '@/lib/tvbox/playback-cache';
 import {
   bridgeStreaks,
   identityTag,
@@ -56,6 +57,8 @@ export async function POST(request: NextRequest) {
         site.bridgeRevision + '.' + identityTag(site.bridgeIdentity)
     ) {
       const now = Date.now();
+      if (body.mediaVersion && (!previous || body.seq > previous.seq))
+        rememberPlayedLine(user, site, body.mediaVersion);
       if (
         previous &&
         previous.key === body.source &&

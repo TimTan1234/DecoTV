@@ -10,6 +10,7 @@ import {
   legadoSettings,
 } from './bridge-client';
 import { BRIDGE_EPISODE_PATH } from './bridge-policy';
+import { type DetailLine, forgetLines, rememberLines } from './episode-lines';
 import {
   PLAYBACK_BRIDGE_BUDGET_MS,
   type PlaybackBridgeSearch,
@@ -95,6 +96,7 @@ type ReferenceFields = {
   revision: number;
   identity: string;
   expires: number;
+  multi?: boolean;
 };
 
 function referenceSignature(
@@ -114,6 +116,8 @@ function referenceSignature(
         fields.lineId,
         fields.episodeId,
         fields.expires,
+        // Legacy and single-line signatures stay byte-for-byte compatible.
+        ...(fields.multi ? ['multi'] : []),
       ]),
     )
     .digest('base64url');
@@ -130,6 +134,7 @@ export function bridgeEpisodeReference(
   lineId: string,
   episodeId: string,
   now = Date.now(),
+  multi = false,
 ) {
   const fields = {
     source: site.key,
@@ -139,6 +144,7 @@ export function bridgeEpisodeReference(
     revision: site.bridgeRevision ?? -1,
     tag: identityTag(site.bridgeIdentity),
     expires: Math.floor((now + REFERENCE_TTL_MS) / 1000),
+    multi,
   };
   return `${BRIDGE_EPISODE_PATH}?${new URLSearchParams({
     s: fields.source,
@@ -148,6 +154,7 @@ export function bridgeEpisodeReference(
     r: String(fields.revision),
     i: fields.tag,
     x: String(fields.expires),
+    ...(multi && { m: '1' }),
     g: referenceSignature(fields),
   })}`;
 }
@@ -188,6 +195,7 @@ export function parseBridgeEpisodeReference(
   const revision = Number(get('r'));
   const expires = Number(get('x'));
   const tag = get('i');
+  const multi = get('m') === '1';
   const signature = get('g');
   if (
     !/^bridge_[\da-f]{16}$/.test(source) ||
@@ -207,6 +215,7 @@ export function parseBridgeEpisodeReference(
     revision,
     tag,
     expires,
+    multi,
   });
   if (
     !expected ||
@@ -224,6 +233,7 @@ export function parseBridgeEpisodeReference(
     tag,
     expires,
     expired: expires * 1000 <= now,
+    ...(multi && { multi: true }),
   };
 }
 
@@ -456,6 +466,7 @@ export function bridgeStageSnapshot() {
 /** Drop runtime state for sources that are no longer approved. */
 export function forgetBridgeSites(keep: Set<string>) {
   bridgeStreaks.clear();
+  forgetLines(keep);
   for (const map of [stages, siteHealth])
     for (const key of map.keys()) if (!keep.has(key)) map.delete(key);
   for (const key of videoMetaCache.keys()) {
@@ -508,8 +519,6 @@ function baseResult(
   };
 }
 
-type DetailLine = { lineId: string; rows: { id: string; title: string }[] };
-
 async function fetchDetail(
   site: ApiSite,
   videoId: string,
@@ -533,9 +542,13 @@ async function fetchDetail(
         .slice(0, MAX_EPISODES)
         .map((episode, index) => {
           const row = record(episode);
+          const title = text(row?.title, 80);
           return {
             id: identifier(row?.episodeId),
-            title: text(row?.title, 80) || `第 ${index + 1} 集`,
+            title: title || `第 ${index + 1} 集`,
+            ...((!title || row?.generatedTitle === true) && {
+              generatedTitle: true,
+            }),
             order: Number(row?.order),
           };
         })
@@ -545,6 +558,8 @@ async function fetchDetail(
       return { lineId, rows };
     })
     .filter((line) => line.lineId && line.rows.length);
+  if (video?.videoId && video.videoId !== videoId)
+    throw new BridgeError('protocol', 'detail');
   return { video, lines };
 }
 
@@ -671,13 +686,15 @@ export async function getBridgeDetail(
         remarks: text(video.remarks, 120) || recovered.remarks || '',
       };
     }
-    // Same rule as the CMS path: one line per result, the most complete one wins.
+    // Keep a stable public episode list and the alternatives on the server.
+    const multi = rememberLines(site, videoId, lines);
     const line = lines.reduce((best, item) =>
       item.rows.length > best.rows.length ? item : best,
     );
     const result = baseResult(site, mergedVideo, videoId);
+    const now = Date.now();
     result.episodes = line.rows.map((row) =>
-      bridgeEpisodeReference(site, videoId, line.lineId, row.id),
+      bridgeEpisodeReference(site, videoId, line.lineId, row.id, now, multi),
     );
     result.episodes_titles = line.rows.map((row) => row.title);
     noteBridgeStage(site.key, 'detail');
@@ -703,11 +720,13 @@ export async function verifyBridgeEpisode(
     signal,
     DETAIL_TIMEOUT_MS,
   );
-  return lines.some(
+  const exists = lines.some(
     (line) =>
       line.lineId === ids.lineId &&
       line.rows.some((row) => row.id === ids.episodeId),
   );
+  if (exists) rememberLines(site, ids.videoId, lines);
+  return exists;
 }
 
 const asBridgeError = (error: unknown, stage: 'search' | 'detail') =>

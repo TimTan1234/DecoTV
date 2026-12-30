@@ -195,24 +195,35 @@ const REFUSED = new Set([401, 403, 404, 410]);
 
 /**
  * Whether a playback failure on a Bridge episode warrants one forced
- * re-resolution: only for an upstream refused/expired address (never for
- * proxy signature failures, ordinary 502s, timeouts or network errors), and
- * at most once per failure cycle.
+ * re-resolution. A server/network error may use an untried line, but must
+ * never refresh the same address or route around a proxy error.
  */
 export function shouldRefreshBridgeMedia(input: {
   rawUrl?: string;
   status?: number;
   mediaErrorKind?: MediaErrorKind;
   nativeCode?: number;
+  remainingLines?: number;
   alreadyRefreshed: boolean;
 }) {
   if (input.alreadyRefreshed || !isBridgeEpisodeUrl(input.rawUrl)) return false;
+  const spare = (input.remainingLines ?? 0) > 0;
   if (input.mediaErrorKind) {
     return (
       input.mediaErrorKind === 'upstream-auth-refused' ||
-      input.mediaErrorKind === 'upstream-media-expired'
+      input.mediaErrorKind === 'upstream-media-expired' ||
+      (spare &&
+        [
+          'upstream-server-error',
+          'upstream-timeout',
+          'upstream-network',
+        ].includes(input.mediaErrorKind))
     );
   }
-  if (input.status !== undefined) return REFUSED.has(input.status);
+  if (input.status !== undefined)
+    return (
+      REFUSED.has(input.status) ||
+      (spare && input.status >= 500 && input.status < 600)
+    );
   return input.nativeCode === 2 || input.nativeCode === 4;
 }

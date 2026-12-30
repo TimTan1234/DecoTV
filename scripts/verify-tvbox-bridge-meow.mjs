@@ -53,6 +53,17 @@ const media = http.createServer((req, res) => {
     res.writeHead(302, { location: '/noext/after' });
     return res.end();
   }
+  if (req.url.startsWith('/html')) {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    return res.end('<html>fixture-only</html>');
+  }
+  if (req.url.startsWith('/blocked')) {
+    // An error page can carry a misleading video Content-Type.
+    res.writeHead(403, { 'content-type': 'video/mp4' });
+    return res.end('fixture-only');
+  }
+  if (req.url.startsWith('/throttle')) return res.writeHead(429).end();
+  if (req.url.startsWith('/slow-sniff')) return;
   res.writeHead(404).end();
 });
 const fake = http.createServer(async (req, res) => {
@@ -337,6 +348,33 @@ try {
     assert.equal((await play()).data.code, 'unsupported-media');
     playAnswer = { url: `http://${MEDIA_HOST}:${mediaPort}/missing` };
     assert.equal((await play()).data.code, 'unsupported-media');
+  });
+
+  await check('refusals keep the v1 code with a specific safe reason and no private fields', async () => {
+    const url = `http://${MEDIA_HOST}:${mediaPort}`;
+    for (const [answer, reason] of [
+      [{ url, parse: 1 }, 'parser-required'],
+      [{ url, jx: '1' }, 'parser-required'],
+      [{ url: '  ' }, 'empty-url'],
+      [{ url: url + '/' + 'x'.repeat(9000) }, 'url-too-long'],
+      [{ url: 'http://127.0.0.1/test' }, 'address-rejected'],
+      [{ url: url + '/redir-private' }, 'redirect-rejected'],
+      [{ url: url + '/redir-loop' }, 'redirect-limit'],
+      [{ url: url + '/blocked' }, 'probe-denied'],
+      [{ url: url + '/missing' }, 'probe-missing'],
+      [{ url: url + '/throttle' }, 'probe-rate-limited'],
+      [{ url: url + '/html' }, 'unknown-format'],
+      [{ url: url + '/slow-sniff' }, 'probe-timeout'],
+    ]) {
+      playAnswer = answer;
+      const res = await call('/v1/play', {
+        ...scope(), videoId: 'v', lineId: 'l', episodeId: 'e', timeoutMs: 5500,
+      });
+      assert.deepEqual([res.status, res.data], [422, {
+        code: 'unsupported-media', stage: 'play', retryable: false,
+        requestId: res.data.requestId, reason,
+      }]);
+    }
   });
 
   await check('logs carry no token, plugin parameters or media addresses', async () => {

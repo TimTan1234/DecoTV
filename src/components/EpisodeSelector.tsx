@@ -990,7 +990,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                                 </div>
                               ) : (
                                 <span
-                                  className='truncate text-red-400'
+                                  className='line-clamp-2 min-w-0 break-words text-red-400'
                                   title={videoInfo.message || '检测失败'}
                                 >
                                   {videoInfo.message || '检测失败'}

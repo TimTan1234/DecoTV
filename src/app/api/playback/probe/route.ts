@@ -156,6 +156,8 @@ export async function GET(request: NextRequest) {
   const probeBridgeFailure = (failure: {
     error?: string;
     bridgeCode?: string;
+    bridgeReason?: string;
+    attemptedLines?: number;
     failureKind?: 'timeout' | 'resolver';
   }) =>
     NextResponse.json(
@@ -167,6 +169,10 @@ export async function GET(request: NextRequest) {
             (failure.bridgeCode === 'timeout' ? 'timeout' : 'resolver'),
         }),
         ...(failure.bridgeCode ? { bridgeCode: failure.bridgeCode } : {}),
+        ...(failure.bridgeReason && { bridgeReason: failure.bridgeReason }),
+        ...(failure.attemptedLines && {
+          attemptedLines: failure.attemptedLines,
+        }),
         resolved: false,
         playbackUrl: '',
         resolvedUrl: '',
@@ -179,6 +185,8 @@ export async function GET(request: NextRequest) {
     probeBridgeFailure({
       error: failure.error || 'Bridge 站点未批准',
       bridgeCode: failure.bridgeCode,
+      bridgeReason: failure.bridgeReason,
+      attemptedLines: failure.attemptedLines,
     });
 
   try {
@@ -365,14 +373,22 @@ export async function GET(request: NextRequest) {
       if (afterProbeFailure) return probeDenied(afterProbeFailure);
     }
 
-    // If probing a cached Bridge address already hits an upstream refused/expired
-    // status (401/403/404/410, never proxy signature errors or 502), force one
-    // refresh inside the same deadline before rejecting a recoverable candidate.
-    if (
+    // One refresh for an expired single-line URL. With multiple lines keep
+    // trying *unvisited* alternatives under the original probe deadline.
+    let lastRemaining = Infinity;
+    while (
       bridge &&
-      probeResult.status === 'failed' &&
+      (probeResult.status === 'failed' ||
+        (bridge.remainingLines &&
+          probeResult.status === 'partial' &&
+          'httpStatus' in probeResult &&
+          probeResult.playable === false)) &&
+      (lastRemaining === Infinity ||
+        ((bridge.remainingLines ?? 0) > 0 &&
+          (bridge.remainingLines ?? 0) < lastRemaining)) &&
       shouldRefreshBridgeMedia({
         rawUrl,
+        remainingLines: bridge.remainingLines,
         status:
           'httpStatus' in probeResult ? probeResult.httpStatus : undefined,
         mediaErrorKind:
@@ -382,6 +398,7 @@ export async function GET(request: NextRequest) {
         alreadyRefreshed,
       })
     ) {
+      lastRemaining = bridge.remainingLines ?? 0;
       if (deadline.aborted) {
         return probeBridgeFailure({
           error: 'Bridge 媒体刷新超时或已取消',
@@ -425,6 +442,8 @@ export async function GET(request: NextRequest) {
                 : 'Bridge 媒体刷新未返回有效地址'),
           bridgeCode:
             refreshed?.bridgeCode || (aborted ? 'timeout' : 'invalid'),
+          bridgeReason: refreshed?.bridgeReason,
+          attemptedLines: refreshed?.attemptedLines,
           failureKind:
             aborted || refreshed?.bridgeCode === 'timeout'
               ? 'timeout'

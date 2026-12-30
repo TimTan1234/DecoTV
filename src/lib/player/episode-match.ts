@@ -26,6 +26,26 @@ function normalize(label?: string) {
   return (label || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
+/**
+ * Same-site retries must never infer an episode from its array position.
+ * Lines can be reversed, have gaps or contain trailers. Treat a season,
+ * a split episode and a special as distinct unless the label is identical.
+ */
+export function lineEpisodeKey(label: string, single: boolean): string {
+  const name = normalize(label);
+  if (!name || extra.test(name)) return '';
+  if (
+    single &&
+    /^(?:正片|电影|完整版|蓝光|高清|超清|hd|bd|1080p|720p|4k)$/.test(name)
+  )
+    return 'movie';
+  const n = episodeNumber(name);
+  if (n === undefined || /[上下中]|part\d|第.+季|\d[-~至]\d/.test(name))
+    return 'label:' + name;
+  const season = name.match(/^s(\d+)e/)?.[1];
+  return 'episode:' + (season ? Number(season) : '') + ':' + n;
+}
+
 /** 有明确编号时只匹配同一集，缺少编号时按正片顺序回退。 */
 export function matchEpisode(
   target: Listing,

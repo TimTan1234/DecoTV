@@ -1,6 +1,12 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { bridgeApi, BridgeError } from './bridge-client';
+import {
+  cachedLines,
+  episodeChoices,
+  type EpisodeIds,
+  forgetLines,
+} from './episode-lines';
 import {
   bridgeScope,
   identityTag,
@@ -30,16 +36,28 @@ const MAX_TTL_MS = 5 * 60_000;
 const UNKNOWN_TTL_MS = 60_000;
 const CLOCK_SKEW_MS = 30_000;
 const MAX_ENTRIES = 2000;
+const PREFERENCE_TTL_MS = 6 * 60 * 60_000;
+const FAILED_LOOKUP_TTL_MS = 5000;
+const MAX_LINE_HINTS = 500;
 
 type Media = {
   url: string;
   mediaType: 'hls' | 'file';
   referer?: string;
   expiresAt: number;
-  /** Opaque monotonic version token identifying this minted address. */
+  /** Opaque version token identifying this minted address. */
   version: string;
+  remainingLines?: number;
 };
-type Entry = { media: Media; expires: number; minted: number };
+type Entry = {
+  media: Media;
+  expires: number;
+  minted: number;
+  lineId?: string;
+  tried?: string[];
+};
+type LinePreference = { lineId: string; until: number };
+type FailedLookup = { error: BridgeError; until: number };
 type RevocationCode = 'not-approved' | 'reference-stale';
 type InFlightRecord = {
   key: string;
@@ -49,6 +67,8 @@ type InFlightRecord = {
   promise: Promise<Media>;
 };
 type ResolveContext = {
+  key?: string;
+  signal?: AbortSignal;
   source: string;
   revision: number;
   tag: string;
@@ -64,6 +84,8 @@ const globalCache = globalThis as typeof globalThis & {
     generation: Map<string, number>;
     inFlight: Set<InFlightRecord>;
     activeResolves: Set<ResolveContext>;
+    preferences: Map<string, LinePreference>;
+    rejected: Map<string, FailedLookup>;
     seq: number;
   };
 };
@@ -74,17 +96,22 @@ const cache = (globalCache.decotvBridgePlaybackV2 ??= {
   generation: new Map(),
   inFlight: new Set(),
   activeResolves: new Set(),
+  preferences: new Map(),
+  rejected: new Map(),
   seq: 0,
 });
 cache.refreshPending ??= new Map();
 cache.generation ??= new Map();
 cache.inFlight ??= new Set();
 cache.activeResolves ??= new Set();
+cache.preferences ??= new Map();
+cache.rejected ??= new Map();
 cache.seq ??= 0;
 
 const ERRORS: Record<string, string> = {
-  'unsupported-headers': 'Bridge 媒体需要暂不支持的请求头或凭据',
-  'unsupported-media': 'Bridge 返回了暂不支持的媒体类型或二次解析结果',
+  'unsupported-headers': '线路需要额外请求头或登录凭据',
+  'unsupported-media': '线路未提供可直接播放的视频',
+  'upstream-error': '站点解析播放地址失败',
   'unsafe-media': 'Bridge 返回的媒体地址不安全',
   expired: 'Bridge 返回的媒体地址已过期',
   timeout: 'Bridge 解析超时',
@@ -97,6 +124,30 @@ const ERRORS: Record<string, string> = {
   'revision-mismatch': 'Bridge 插件或配置已变更，需要重新批准',
   'auto-not-allowed': 'Bridge 站点未允许参与自动换源',
 };
+
+const MEDIA_REASONS: Record<string, string> = {
+  'parser-required': '线路需要二次解析',
+  'empty-url': '线路未返回播放地址',
+  'url-too-long': '播放地址过长',
+  'address-rejected': '播放地址未通过安全检查',
+  'redirect-rejected': '媒体跳转地址验证失败',
+  'redirect-limit': '媒体地址跳转次数过多',
+  'probe-denied': '媒体服务器拒绝访问',
+  'probe-missing': '媒体地址失效或不存在',
+  'probe-rate-limited': '媒体服务器限制访问频率',
+  'probe-failed': '媒体探测请求失败',
+  'probe-timeout': '媒体探测超时',
+  'unknown-format': '返回内容无法识别为视频',
+};
+
+class ExhaustedLines extends BridgeError {
+  constructor(
+    last: BridgeError,
+    readonly attempts: number,
+  ) {
+    super(last.code, last.stage, last.retryable, last.status, last.reason);
+  }
+}
 
 export type ForgetBridgeScope = {
   revision?: number;
@@ -159,6 +210,12 @@ export function forgetBridgeMedia(
   keep?: Set<string>,
   scope?: ForgetBridgeScope,
 ) {
+  forgetLines(keep);
+  for (const map of [cache.preferences, cache.rejected]) {
+    for (const key of map.keys()) {
+      if (!keyMatchesKeep(key, keep, scope)) map.delete(key);
+    }
+  }
   for (const key of cache.entries.keys()) {
     if (!keyMatchesKeep(key, keep, scope)) {
       cache.entries.delete(key);
@@ -244,12 +301,15 @@ function prune(now: number) {
 function withSignal<T>(promise: Promise<T>, signal?: AbortSignal) {
   if (!signal) return promise;
   return new Promise<T>((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason);
     const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
+    // The shared operation may reject after the last listener has cancelled,
+    // including a cancellation between creation and registration. Always
+    // attach the rejection handler, even when this caller no longer waits.
     promise
       .then(resolve, reject)
       .finally(() => signal.removeEventListener('abort', abort));
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
   });
 }
 
@@ -308,65 +368,237 @@ export function mediaHeaderPolicy(
   return { referer };
 }
 
+async function requestLine(
+  site: ApiSite,
+  ids: EpisodeIds,
+  username: string,
+  timeoutMs: number,
+  multi: boolean,
+): Promise<Entry> {
+  const raw = await bridgeApi.play(
+    {
+      ...bridgeScope(site),
+      ...ids,
+      // Server-generated user scope; the Bridge never sees the account name.
+      scope: createHash('sha256')
+        .update(`decotv-bridge-scope\n${username}`)
+        .digest('hex')
+        .slice(0, 32),
+    },
+    { timeoutMs },
+  );
+  const data =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const url = typeof data.url === 'string' ? data.url.trim() : '';
+  if (!url || url.length > 4096 || !isPublicHttpUrl(url))
+    throw new BridgeError('unsafe-media', 'play');
+  const parsed = new URL(url);
+  if (parsed.username || parsed.password)
+    throw new BridgeError('unsafe-media', 'play');
+  const mediaType =
+    data.type === 'hls' ? 'hls' : data.type === 'file' ? 'file' : null;
+  if (!mediaType) throw new BridgeError('unsupported-media', 'play');
+  const { referer } = mediaHeaderPolicy(data.headers, mediaType);
+  const now = Date.now();
+  const expiresAt =
+    typeof data.expiresAt === 'string' ? Date.parse(data.expiresAt) : NaN;
+  const ttl = Number.isFinite(expiresAt)
+    ? Math.min(MAX_TTL_MS, expiresAt - now - CLOCK_SKEW_MS)
+    : UNKNOWN_TTL_MS;
+  if (ttl <= 0) throw new BridgeError('expired', 'play');
+  const version = multi ? randomUUID() : `v${++cache.seq}`;
+  return {
+    ...(multi && { lineId: ids.lineId }),
+    media: {
+      // The player picks HLS by URL shape; a fragment hint is never sent
+      // upstream and relative segment URIs resolve without it.
+      url:
+        mediaType === 'hls' && !isLikelyHlsUrl(url)
+          ? `${url.split('#')[0]}#.m3u8`
+          : url,
+      mediaType,
+      referer,
+      expiresAt: now + ttl,
+      version,
+    },
+    expires: now + ttl,
+    minted: now,
+  };
+}
+
+function rememberHint<T>(map: Map<string, T>, key: string, value: T) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_LINE_HINTS) map.delete(map.keys().next().value as string);
+}
+
+function preferenceKey(username: string, site: ApiSite, videoId: string) {
+  return JSON.stringify([
+    username,
+    site.key,
+    site.bridgeRevision,
+    site.bridgeIdentity,
+    videoId,
+  ]);
+}
+
+/** Only decoded playback of a still-current media version can train the next episode. */
+export function rememberPlayedLine(
+  username: string,
+  site: ApiSite,
+  version: unknown,
+) {
+  if (typeof version !== 'string' || version.length !== 36) return;
+  for (const [key, entry] of cache.entries) {
+    if (
+      !entry.lineId ||
+      entry.media.version !== version ||
+      entry.expires <= Date.now()
+    )
+      continue;
+    const [owner, source, revision, identity, video] = JSON.parse(key);
+    if (
+      owner !== username ||
+      source !== site.key ||
+      revision !== site.bridgeRevision ||
+      identity !== site.bridgeIdentity
+    )
+      return;
+    rememberHint(cache.preferences, preferenceKey(username, site, video), {
+      lineId: entry.lineId,
+      until: Date.now() + PREFERENCE_TTL_MS,
+    });
+    return;
+  }
+}
+
+const LINE_FAILURES = new Set([
+  'unsupported-media',
+  'unsupported-headers',
+  'unsafe-media',
+  'expired',
+  'not-found',
+  'upstream-error',
+  'timeout',
+]);
+
+// A single shared play() may outlive its first caller. Do not issue another
+// request after a revocation, or when all interested clients have left.
+async function checkLineRetry(
+  site: ApiSite,
+  username: string,
+  record: InFlightRecord,
+) {
+  if (record.revokedCode) throw new BridgeError(record.revokedCode, 'play');
+  const current = await findApiSite(site.key, username);
+  if (record.revokedCode) throw new BridgeError(record.revokedCode, 'play');
+  if (!current?.bridgeSourceId) throw new BridgeError('not-approved', 'play');
+  if (
+    current.bridgeRevision !== site.bridgeRevision ||
+    current.bridgeIdentity !== site.bridgeIdentity ||
+    current.bridgeSourceId !== site.bridgeSourceId
+  )
+    throw new BridgeError('reference-stale', 'play');
+  const interested = [...cache.activeResolves].filter(
+    (c) => c.key === record.key && !c.revokedCode && !c.signal?.aborted,
+  );
+  if (!interested.length || cache.generation.get(record.key) !== record.gen)
+    throw new BridgeError('cancelled', 'play');
+  if (
+    !interested.some((c) => !c.auto || (current.bridgeAuto && !c.autoRevoked))
+  )
+    throw new BridgeError('auto-not-allowed', 'play');
+}
+
+/** One in-flight operation, one time budget, no parallel plugin fan-out. */
 async function requestMedia(
   site: ApiSite,
-  ids: { videoId: string; lineId: string; episodeId: string },
+  ids: EpisodeIds,
   username: string,
+  record: InFlightRecord,
+  failed?: Entry,
 ): Promise<Entry> {
-  try {
-    const raw = await bridgeApi.play(
-      {
-        ...bridgeScope(site),
-        ...ids,
-        // Server-generated user scope; the Bridge never sees the account name.
-        scope: createHash('sha256')
-          .update(`decotv-bridge-scope\n${username}`)
-          .digest('hex')
-          .slice(0, 32),
-      },
-      { timeoutMs: PLAY_TIMEOUT_MS },
-    );
-    const data =
-      raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-    const url = typeof data.url === 'string' ? data.url.trim() : '';
-    if (!url || url.length > 4096 || !isPublicHttpUrl(url))
-      throw new BridgeError('unsafe-media', 'play');
-    const parsed = new URL(url);
-    if (parsed.username || parsed.password)
-      throw new BridgeError('unsafe-media', 'play');
-    const mediaType =
-      data.type === 'hls' ? 'hls' : data.type === 'file' ? 'file' : null;
-    if (!mediaType) throw new BridgeError('unsupported-media', 'play');
-    const { referer } = mediaHeaderPolicy(data.headers, mediaType);
-    const now = Date.now();
-    const expiresAt =
-      typeof data.expiresAt === 'string' ? Date.parse(data.expiresAt) : NaN;
-    const ttl = Number.isFinite(expiresAt)
-      ? Math.min(MAX_TTL_MS, expiresAt - now - CLOCK_SKEW_MS)
-      : UNKNOWN_TTL_MS;
-    if (ttl <= 0) throw new BridgeError('expired', 'play');
-    noteBridgeStage(site.key, 'play');
-    const version = `v${++cache.seq}`;
-    return {
-      media: {
-        // The player picks HLS by URL shape; a fragment hint is never sent
-        // upstream and relative segment URIs resolve without it.
-        url:
-          mediaType === 'hls' && !isLikelyHlsUrl(url)
-            ? `${url.split('#')[0]}#.m3u8`
-            : url,
-        mediaType,
-        referer,
-        expiresAt: now + ttl,
-        version,
-      },
-      expires: now + ttl,
-      minted: now,
-    };
-  } catch (error) {
-    noteBridgeStage(site.key, 'play', error);
-    throw error;
+  const all = episodeChoices(ids, cachedLines(site, ids.videoId));
+  const multi = all.length > 1;
+  const failedLine = failed?.lineId;
+  const series = preferenceKey(username, site, ids.videoId);
+  const hint = cache.preferences.get(series);
+  if (hint && (hint.until <= Date.now() || hint.lineId === failedLine))
+    cache.preferences.delete(series);
+  const preferred = cache.preferences.get(series)?.lineId;
+  // A refresh can follow an HTTP refusal from a successfully resolved URL.
+  // Move forward through the actual episode's lines. Never bounce A → B → A.
+  const tried = new Set(failed?.tried);
+  const choices = all.filter((c) => !tried.has(c.lineId));
+  if (!choices.length) {
+    // All alternatives were exhausted. A short-lived token can still expire
+    // on an otherwise good line during playback, so refresh just that line.
+    choices.push(all.find((c) => c.lineId === failedLine) ?? ids);
   }
+  choices.sort(
+    (a, b) => Number(b.lineId === preferred) - Number(a.lineId === preferred),
+  );
+  const deadline = Date.now() + PLAY_TIMEOUT_MS;
+  let attempts = 0;
+  let last = new BridgeError('timeout', 'play');
+  let deterministic = true;
+  for (const choice of choices) {
+    if (attempts) await checkLineRetry(site, username, record);
+    const left = deadline - Date.now();
+    if (attempts && left < 500) {
+      deterministic = false;
+      break;
+    }
+    const timeout = Math.min(
+      left,
+      Math.max(3000, Math.ceil(left / (choices.length - attempts))),
+    );
+    attempts++;
+    tried.add(choice.lineId);
+    try {
+      const entry = await requestLine(site, choice, username, timeout, multi);
+      if (multi) {
+        entry.tried = [...tried];
+        entry.media.remainingLines = choices.length - attempts;
+      }
+      if (
+        !record.revokedCode &&
+        cache.generation.get(record.key) === record.gen
+      ) {
+        cache.rejected.delete(record.key);
+        noteBridgeStage(site.key, 'play');
+      }
+      return entry;
+    } catch (error) {
+      if (record.revokedCode) throw new BridgeError(record.revokedCode, 'play');
+      if (!(error instanceof BridgeError) || !LINE_FAILURES.has(error.code)) {
+        noteBridgeStage(site.key, 'play', error);
+        throw error;
+      }
+      last = error;
+      if (
+        error.retryable ||
+        !['unsupported-media', 'unsupported-headers', 'unsafe-media'].includes(
+          error.code,
+        )
+      )
+        deterministic = false;
+      if (choice.lineId === preferred && cache.preferences.get(series) === hint)
+        cache.preferences.delete(series);
+    }
+  }
+  const failure = tried.size > 1 ? new ExhaustedLines(last, tried.size) : last;
+  if (cache.generation.get(record.key) === record.gen) {
+    noteBridgeStage(site.key, 'play', failure);
+    // The startup probe, playback resolver and side panel can all ask for the
+    // same unplayable episode in quick succession. Never cache auth failures.
+    if (multi && deterministic && attempts === choices.length)
+      rememberHint(cache.rejected, record.key, {
+        error: failure,
+        until: Date.now() + FAILED_LOOKUP_TTL_MS,
+      });
+  }
+  throw failure;
 }
 
 export type BridgeResolution = PlaybackUrlResolution & {
@@ -375,6 +607,9 @@ export type BridgeResolution = PlaybackUrlResolution & {
   /** Opaque version token for the minted media address (used to correlate refreshes). */
   mediaVersion?: string;
   bridgeCode?: string;
+  bridgeReason?: string;
+  attemptedLines?: number;
+  remainingLines?: number;
 };
 
 export type BridgeResolveGuard = {
@@ -388,14 +623,32 @@ export type BridgeResolveGuard = {
   readonly context: ResolveContext | null;
 };
 
-function buildBridgeFailure(rawUrl: string, code: string): BridgeResolution {
+function buildBridgeFailure(
+  rawUrl: string,
+  code: string,
+  error?: BridgeError,
+): BridgeResolution {
+  const reason =
+    code === 'unsupported-media' &&
+    error?.reason &&
+    Object.hasOwn(MEDIA_REASONS, error.reason)
+      ? error.reason
+      : undefined;
+  const message = reason
+    ? MEDIA_REASONS[reason]
+    : Object.hasOwn(ERRORS, code)
+      ? ERRORS[code]
+      : 'Bridge 解析失败';
+  const count = error instanceof ExhaustedLines ? error.attempts : 0;
   return {
     originalUrl: rawUrl,
     resolvedUrl: '',
     mediaType: 'unknown',
     resolved: false,
-    error: ERRORS[code] || `Bridge 解析失败（${code}）`,
+    error: count ? `${message}（已尝试 ${count} 条线路）` : message,
     bridgeCode: code,
+    ...(reason && { bridgeReason: reason }),
+    ...(count && { attemptedLines: count }),
   };
 }
 
@@ -529,6 +782,7 @@ export async function resolveBridgeEpisode(
   try {
     // Current approval, identity and the user's own source permissions.
     const site = await findApiSite(ref.source, username);
+    signal?.throwIfAborted();
     const initialFailure = validateSite(site);
     if (initialFailure || !site) return initialFailure ?? fail('not-approved');
     const ids = {
@@ -545,12 +799,17 @@ export async function resolveBridgeEpisode(
       ref.lineId,
       ref.episodeId,
     ]);
-    if (ref.expired) {
+    ctx.key = key;
+    ctx.signal = signal;
+    // The signed multi-line hint survives a Core restart or catalogue eviction.
+    // Never accept fallback coordinates from a query parameter or a client.
+    if (ref.expired || (ref.multi && !cachedLines(site, ids.videoId))) {
       const exists = await verifyBridgeEpisode(site, ids, signal);
       const afterDetailCtx = checkContext();
       if (afterDetailCtx) return afterDetailCtx;
       // Re-verify per-user access and autoRecovery after async detail I/O.
       const freshSite = await findApiSite(ref.source, username);
+      signal?.throwIfAborted();
       const afterDetailFailure = validateSite(freshSite);
       if (afterDetailFailure) return afterDetailFailure;
       if (!exists) return fail('reference-missing');
@@ -570,6 +829,9 @@ export async function resolveBridgeEpisode(
         }
         let pending = cache.pending.get(key);
         if (!pending) {
+          const rejected = cache.rejected.get(key);
+          if (rejected && rejected.until > now) throw rejected.error;
+          cache.rejected.delete(key);
           const gen = ++cache.seq;
           cache.generation.set(key, gen);
           const record: InFlightRecord = {
@@ -579,7 +841,7 @@ export async function resolveBridgeEpisode(
             promise: Promise.resolve() as unknown as Promise<Media>,
           };
           cache.inFlight.add(record);
-          const nextPending = requestMedia(site, ids, username)
+          const nextPending = requestMedia(site, ids, username, record)
             .then((entry) => {
               if (record.revokedCode) {
                 throw new BridgeError(record.revokedCode, 'play');
@@ -638,7 +900,7 @@ export async function resolveBridgeEpisode(
           promise: Promise.resolve() as unknown as Promise<Media>,
         };
         cache.inFlight.add(record);
-        const nextPending = requestMedia(site, ids, username)
+        const nextPending = requestMedia(site, ids, username, record, hit)
           .then((entry) => {
             if (record.revokedCode) {
               throw new BridgeError(record.revokedCode, 'play');
@@ -682,12 +944,15 @@ export async function resolveBridgeEpisode(
       referer: media.referer,
       expiresAt: media.expiresAt,
       mediaVersion: media.version,
+      ...(media.remainingLines && { remainingLines: media.remainingLines }),
     };
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     const ctxFailure = checkContext();
     if (ctxFailure) return ctxFailure;
-    return fail(error instanceof BridgeError ? error.code : 'invalid');
+    return error instanceof BridgeError
+      ? buildBridgeFailure(rawUrl, error.code, error)
+      : fail('invalid');
   } finally {
     if (ownsContext) {
       cache.activeResolves.delete(ctx);
