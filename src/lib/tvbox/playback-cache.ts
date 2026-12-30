@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { bridgeApi, BridgeError } from './bridge-client';
+import { bridgeApi, BridgeError, MIN_LINE_TIMEOUT_MS } from './bridge-client';
 import {
   cachedLines,
   episodeChoices,
@@ -38,6 +38,8 @@ const CLOCK_SKEW_MS = 30_000;
 const MAX_ENTRIES = 2000;
 const PREFERENCE_TTL_MS = 6 * 60 * 60_000;
 const FAILED_LOOKUP_TTL_MS = 5000;
+const LINE_PROGRESS_TTL_MS = 60_000;
+const SINGLE_REFUSAL_TTL_MS = 10_000;
 const MAX_LINE_HINTS = 500;
 
 type Media = {
@@ -58,6 +60,7 @@ type Entry = {
 };
 type LinePreference = { lineId: string; until: number };
 type FailedLookup = { error: BridgeError; until: number };
+type LineProgress = { catalogue: string; tried: string[]; until: number };
 type RevocationCode = 'not-approved' | 'reference-stale';
 type InFlightRecord = {
   key: string;
@@ -86,6 +89,7 @@ const globalCache = globalThis as typeof globalThis & {
     activeResolves: Set<ResolveContext>;
     preferences: Map<string, LinePreference>;
     rejected: Map<string, FailedLookup>;
+    unfinished: Map<string, LineProgress>;
     seq: number;
   };
 };
@@ -98,6 +102,7 @@ const cache = (globalCache.decotvBridgePlaybackV2 ??= {
   activeResolves: new Set(),
   preferences: new Map(),
   rejected: new Map(),
+  unfinished: new Map<string, LineProgress>(),
   seq: 0,
 });
 cache.refreshPending ??= new Map();
@@ -106,6 +111,7 @@ cache.inFlight ??= new Set();
 cache.activeResolves ??= new Set();
 cache.preferences ??= new Map();
 cache.rejected ??= new Map();
+cache.unfinished ??= new Map();
 cache.seq ??= 0;
 
 const ERRORS: Record<string, string> = {
@@ -211,7 +217,7 @@ export function forgetBridgeMedia(
   scope?: ForgetBridgeScope,
 ) {
   forgetLines(keep);
-  for (const map of [cache.preferences, cache.rejected]) {
+  for (const map of [cache.preferences, cache.rejected, cache.unfinished]) {
     for (const key of map.keys()) {
       if (!keyMatchesKeep(key, keep, scope)) map.delete(key);
     }
@@ -528,7 +534,18 @@ async function requestMedia(
   const preferred = cache.preferences.get(series)?.lineId;
   // A refresh can follow an HTTP refusal from a successfully resolved URL.
   // Move forward through the actual episode's lines. Never bounce A → B → A.
-  const tried = new Set(failed?.tried);
+  // A slow prefix can consume the whole budget. Resume only on a subsequent
+  // request for the same user's episode, using a fresh list of approved IDs.
+  // The digest also invalidates progress if a site replaces a line in place.
+  const catalogue = multi
+    ? createHash('sha256').update(JSON.stringify(all)).digest('hex')
+    : '';
+  const progress = cache.unfinished.get(record.key);
+  const resume =
+    progress && progress.until > Date.now() && progress.catalogue === catalogue
+      ? progress.tried
+      : undefined;
+  const tried = new Set<string>(failed?.tried ?? resume);
   const choices = all.filter((c) => !tried.has(c.lineId));
   if (!choices.length) {
     // All alternatives were exhausted. A short-lived token can still expire
@@ -545,7 +562,9 @@ async function requestMedia(
   for (const choice of choices) {
     if (attempts) await checkLineRetry(site, username, record);
     const left = deadline - Date.now();
-    if (attempts && left < 500) {
+    // Don't count an unused line as failed when there isn't enough time
+    // left even for the adapter's minimum timeout plus the transport margin.
+    if (attempts && left < MIN_LINE_TIMEOUT_MS) {
       deterministic = false;
       break;
     }
@@ -566,6 +585,7 @@ async function requestMedia(
         cache.generation.get(record.key) === record.gen
       ) {
         cache.rejected.delete(record.key);
+        cache.unfinished.delete(record.key);
         noteBridgeStage(site.key, 'play');
       }
       return entry;
@@ -592,10 +612,32 @@ async function requestMedia(
     noteBridgeStage(site.key, 'play', failure);
     // The startup probe, playback resolver and side panel can all ask for the
     // same unplayable episode in quick succession. Never cache auth failures.
-    if (multi && deterministic && attempts === choices.length)
+    if (multi && attempts < choices.length) {
+      rememberHint(cache.unfinished, record.key, {
+        catalogue,
+        tried: [...tried],
+        until: Date.now() + LINE_PROGRESS_TTL_MS,
+      });
+    } else {
+      cache.unfinished.delete(record.key);
+    }
+    // A single explicit refusal may be asked for again after the other
+    // stations' 8 s budget. Forced refreshes always bypass this short cache.
+    const singleRefusal =
+      !multi &&
+      site.bridgeProvider !== 'legado' &&
+      last.code === 'unsupported-media' &&
+      (last.reason === 'empty-url' || last.reason === 'parser-required');
+    if (
+      (multi || singleRefusal) &&
+      deterministic &&
+      attempts === choices.length
+    )
       rememberHint(cache.rejected, record.key, {
         error: failure,
-        until: Date.now() + FAILED_LOOKUP_TTL_MS,
+        until:
+          Date.now() +
+          (singleRefusal ? SINGLE_REFUSAL_TTL_MS : FAILED_LOOKUP_TTL_MS),
       });
   }
   throw failure;

@@ -397,3 +397,123 @@ test('one cancelled viewer does not prevent another waiting on the same multi-li
   expect((await second).resolved).toBe(true);
   expect(tried()).toEqual(['a1', 'b1']);
 });
+const longMenu = () =>
+  Array.from({ length: 12 }, (_, i) => ({
+    lineId: 'line' + (i + 1),
+    episodes: episodes(String.fromCharCode(97 + i), [1, 2]),
+  }));
+function simulatedTimeouts() {
+  let now = Date.now();
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  bridgeApi.play.mockImplementation(async (_, options) => {
+    now += options.timeoutMs;
+    throw new BridgeError('timeout', 'play', true);
+  });
+  return (ms) => {
+    now += ms;
+  };
+}
+test('preserves a line for the next request if the adapter cannot fit in the remaining budget', async () => {
+  const [ref] = await lookup(longMenu());
+  const advance = simulatedTimeouts();
+  bridgeApi.play.mockImplementation(async () => {
+    advance(2300);
+    throw refusal();
+  });
+  expect((await resolve(ref)).attemptedLines).toBe(3);
+  expect(tried()).toEqual(['a1', 'b1', 'c1']);
+  bridgeApi.play.mockResolvedValue(delivery);
+  expect((await resolve(ref)).resolved).toBe(true);
+  expect(tried().at(-1)).toBe('d1');
+});
+test('another request picks up untried lines on a 12-line episode, without extending a single round', async () => {
+  const [ref] = await lookup(longMenu());
+  simulatedTimeouts();
+  for (const count of [3, 6, 9]) {
+    const start = Date.now();
+    const answers = await Promise.all([resolve(ref), resolve(ref)]);
+    for (const result of answers) {
+      expect(result).toMatchObject({ attemptedLines: count, resolved: false });
+    }
+    expect(Date.now() - start).toBeLessThanOrEqual(8000);
+    expect(tried()).toHaveLength(count);
+  }
+  bridgeApi.play.mockResolvedValue(delivery);
+  const found = await resolve(ref);
+  expect(found).toMatchObject({ resolved: true, remainingLines: 2 });
+  expect(tried()).toEqual('abcdefghij'.split('').map((f) => f + '1'));
+  const fresh = await resolve(ref, {
+    refresh: true,
+    failedVersion: found.mediaVersion,
+  });
+  expect(fresh).toMatchObject({ resolved: true, remainingLines: 1 });
+  expect(tried().at(-1)).toBe('k1');
+});
+test.each([
+  'another viewer',
+  'another episode',
+  'expired',
+  'revoked',
+  'changed rows',
+])('an incomplete round is isolated when %s', async (mode) => {
+  const rows = longMenu();
+  const [ref, second] = await lookup(rows);
+  const advance = simulatedTimeouts();
+  await resolve(ref);
+  expect(tried()).toEqual(['a1', 'b1', 'c1']);
+  if (mode === 'expired') advance(61000);
+  if (mode === 'revoked') forgetBridgeMedia(new Set());
+  if (mode === 'changed rows') {
+    rows[2].episodes[0].episodeId = 'replacement';
+    await lookup(rows);
+  }
+  bridgeApi.play.mockResolvedValue(delivery);
+  const result = await resolve(
+    mode === 'another episode' ? second : ref,
+    mode === 'another viewer' ? { username: 'bob' } : {},
+  );
+  expect(result.resolved).toBe(true);
+  expect(tried().at(-1)).toBe(mode === 'another episode' ? 'a2' : 'a1');
+});
+test('partial progress is cleared by a completed pass and does not train another episode', async () => {
+  const [ref, second] = await lookup(longMenu());
+  const advance = simulatedTimeouts();
+  await resolve(ref);
+  bridgeApi.play.mockRejectedValue(refusal());
+  const all = await resolve(ref);
+  expect(all.attemptedLines).toBe(12);
+  expect(new Set(tried()).size).toBe(12);
+  advance(6000);
+  bridgeApi.play.mockResolvedValue(delivery);
+  await resolve(ref);
+  await resolve(second);
+  expect(tried().slice(-2)).toEqual(['a1', 'a2']);
+});
+test.each(['empty-url', 'parser-required'])(
+  'a single %s is not probed again after a slow sibling, and refresh bypasses the refusal',
+  async (reason) => {
+    const [ref, other] = await lookup(lines.slice(0, 1));
+    let now = Date.now();
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    bridgeApi.play.mockRejectedValue(refusal(reason));
+    await resolve(ref);
+    await resolve(other);
+    now += 8500;
+    expect((await resolve(ref)).bridgeReason).toBe(reason);
+    expect(tried()).toEqual(['a1', 'a2']);
+    bridgeApi.play.mockResolvedValue(delivery);
+    expect((await resolve(ref, { refresh: true })).resolved).toBe(true);
+    now += 2000;
+    expect((await resolve(other)).resolved).toBe(true);
+    expect(tried()).toEqual(['a1', 'a2', 'a1', 'a2']);
+  },
+);
+test('a single timeout is retried normally without being cached as an empty address', async () => {
+  const [ref] = await lookup(lines.slice(0, 1));
+  bridgeApi.play.mockRejectedValueOnce(
+    new BridgeError('timeout', 'play', true),
+  );
+  await resolve(ref);
+  expect((await resolve(ref)).resolved).toBe(true);
+  expect(tried()).toEqual(['a1', 'a1']);
+});

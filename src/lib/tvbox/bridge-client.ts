@@ -46,6 +46,8 @@ const IDENTITY_BACKOFF_MAX_MS = 60_000;
 const IDENTITY_TIMEOUT_MS = 3000;
 /** The adapter answers with its own timeout before ours fires. */
 const ADAPTER_MARGIN_MS = 500;
+const MIN_ADAPTER_TIMEOUT_MS = 1000;
+export const MIN_LINE_TIMEOUT_MS = MIN_ADAPTER_TIMEOUT_MS + ADAPTER_MARGIN_MS;
 
 export function bridgeSettings() {
   const raw = process.env.TVBOX_BRIDGE_URL?.trim();
@@ -225,7 +227,10 @@ async function call(
         ? JSON.stringify({
             ...body,
             requestId,
-            timeoutMs: Math.max(1000, timeoutMs - ADAPTER_MARGIN_MS),
+            timeoutMs: Math.max(
+              MIN_ADAPTER_TIMEOUT_MS,
+              timeoutMs - ADAPTER_MARGIN_MS,
+            ),
             configId: settings.configId,
           })
         : undefined,
