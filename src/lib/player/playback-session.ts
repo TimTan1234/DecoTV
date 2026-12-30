@@ -334,11 +334,14 @@ export class PlaybackSearchBudget {
     }
   }
 
-  url(query: string, offset?: number, year?: string) {
+  url(query: string, offset?: number, year?: string, searchType?: string) {
     const params = new URLSearchParams({ q: query, playback: '1' });
     if (year && /^\d{4}$/.test(year)) params.set('year', year);
-    if (this.tvbox)
+    if (this.tvbox) {
       params.set('phase', offset === undefined ? 'primary' : 'fallback');
+      if (searchType === 'movie' || searchType === 'tv')
+        params.set('stype', searchType);
+    }
     if (offset !== undefined) {
       params.set('expand', '1');
       params.set('offset', String(offset));

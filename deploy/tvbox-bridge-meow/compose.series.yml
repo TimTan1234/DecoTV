@@ -1,0 +1,126 @@
+# Optional one-site series overlay. See README.md. Materialize the external
+# files on the Docker host first. Never put tokens or plugin bytes in Git.
+services:
+  decotv-core:
+    env_file:
+      - ${SERIES_DIR:?set SERIES_DIR}/core.env
+    networks:
+      - tvbox-series-front
+
+  tvbox-series-adapter:
+    image: ${SERIES_ADAPTER_IMAGE:?pin SERIES_ADAPTER_IMAGE}
+    restart: unless-stopped
+    user: '65532:65532'
+    read_only: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    cpus: 0.5
+    mem_limit: 192m
+    pids_limit: 64
+    env_file:
+      - ${SERIES_DIR:?set SERIES_DIR}/site.env
+      - ${SERIES_DIR:?set SERIES_DIR}/adapter.env
+    environment:
+      MEOW_URL: http://tvbox-series-meow:9979
+      BRIDGE_PLUGIN_PATH: /approved/spider.jar
+      BRIDGE_CONFIG_PATH: /approved/config.json
+    volumes:
+      - ${SERIES_DIR:?set SERIES_DIR}/approved:/approved:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    networks:
+      - tvbox-series-front
+      - tvbox-series-private
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:8080/v1/health',
+          {headers:{authorization:'Bearer '+process.env.BRIDGE_TOKEN},signal:AbortSignal.timeout(4500)})
+          .then(r=>r.json()).then(r=>process.exit(r.ready&&r.pluginVerified?0:1)).catch(()=>process.exit(1))
+      interval: 45s
+      timeout: 6s
+      retries: 3
+      start_period: 60s
+
+  tvbox-series-meow:
+    image: ${SERIES_MEOW_IMAGE:?pin SERIES_MEOW_IMAGE}
+    restart: unless-stopped
+    depends_on:
+      - tvbox-series-egress
+    user: '65532:65532'
+    read_only: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    cpus: 1.25
+    mem_limit: 850m
+    pids_limit: 128
+    env_file:
+      - ${SERIES_DIR:?set SERIES_DIR}/site.env
+    environment:
+      HOME: /work/tmp
+      _JAVA_OPTIONS: >-
+        -Duser.home=/work/tmp -Djava.io.tmpdir=/work/tmp
+        -Dhttp.proxyHost=tvbox-series-egress -Dhttp.proxyPort=8081
+        -Dhttps.proxyHost=tvbox-series-egress -Dhttps.proxyPort=8081
+        -XX:ActiveProcessorCount=2
+    volumes:
+      - ${SERIES_DIR:?set SERIES_DIR}/approved:/approved:ro
+    tmpfs:
+      - /work/tmp:size=96m,mode=0700,uid=65532,gid=65532,exec,nosuid,nodev
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+      - /data:size=128m,mode=0700,uid=65532,gid=65532,noexec,nosuid,nodev
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        echo "$$BRIDGE_PLUGIN_SHA256  /approved/spider.jar" | sha256sum -c - >/dev/null
+        echo "$$BRIDGE_CONFIG_SHA256  /approved/config.json" | sha256sum -c - >/dev/null
+        cp /approved/config.json /data/config.sites.json
+        exec java $$JAVA_OPTS -cp 'classes:libs/*' ApiServer "$$MEOW_PORT"
+    networks:
+      - tvbox-series-private
+
+  tvbox-series-egress:
+    image: ${SERIES_ADAPTER_IMAGE:?pin SERIES_ADAPTER_IMAGE}
+    restart: unless-stopped
+    user: '65532:65532'
+    read_only: true
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    cpus: 0.25
+    mem_limit: 96m
+    pids_limit: 48
+    env_file:
+      - ${SERIES_DIR:?set SERIES_DIR}/egress.env
+    volumes:
+      - ${SERIES_DIR:?set SERIES_DIR}/series-egress.mjs:/app/series-egress.mjs:ro
+    command: ['node', '/app/series-egress.mjs']
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:8081/',{signal:AbortSignal.timeout(2500)})
+          .then(r=>process.exit(r.status===403?0:1)).catch(()=>process.exit(1))
+      interval: 45s
+      timeout: 4s
+      retries: 3
+      start_period: 8s
+    networks:
+      - tvbox-series-private
+      - tvbox-series-egress
+
+networks:
+  tvbox-series-front:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  tvbox-series-private:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  tvbox-series-egress: {}

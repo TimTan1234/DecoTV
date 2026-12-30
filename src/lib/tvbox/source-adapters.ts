@@ -8,6 +8,8 @@ import {
   bridgeSettings,
   currentBridgeIdentity,
   legadoSettings,
+  supplementSettings,
+  type TvboxTarget,
 } from './bridge-client';
 import { BRIDGE_EPISODE_PATH } from './bridge-policy';
 import { type DetailLine, forgetLines, rememberLines } from './episode-lines';
@@ -18,9 +20,11 @@ import {
 import type { AdminConfig } from '../admin.types';
 import { type ApiSite, getConfig, getUserEnabledApiKeys } from '../config';
 import { getM3U8ProxySecret } from '../m3u8-proxy';
+import { lineEpisodeKey } from '../player/episode-match';
 import { normalizePlayTitle } from '../player/normalize-play-title';
 import { PublicHttpError } from '../public-http-queue';
 import { getCachedSearchPage, setCachedSearchPage } from '../search-cache';
+import { isAdultSite } from '../source-pool';
 import type { SearchResult } from '../types';
 
 /**
@@ -292,7 +296,12 @@ export function bridgeApiSites(
  */
 export async function getBridgeSites(
   username: string | undefined,
-  options: { playback?: boolean; provider?: 'tvbox' | 'legado' } = {},
+  options: {
+    playback?: boolean;
+    provider?: 'tvbox' | 'legado';
+    target?: TvboxTarget;
+    key?: string;
+  } = {},
 ): Promise<ApiSite[]> {
   const tvbox =
     options.provider === 'legado' ? [] : await getTvboxSites(username, options);
@@ -322,9 +331,53 @@ export function legadoApiSites(
   ).filter((site) => !allowed || allowed.has(site.key));
 }
 
+/** This approval is deployer-pinned. A registry cannot opt in a second site,
+ * replace the managed subscription, or enable automatic playback by itself. */
+export function supplementApiSite(
+  config: AdminConfig,
+  current: BridgeIdentity | null,
+): ApiSite | undefined {
+  const pin = supplementSettings();
+  const main = config.TvboxBridgeConfig;
+  const source = current?.supplement;
+  if (
+    !pin ||
+    !main?.enabled ||
+    main.configId !== bridgeSettings()?.configId ||
+    !source ||
+    source.id !== pin.sourceId ||
+    source.reason ||
+    source.reasonCode ||
+    current?.identity !== pin.identity ||
+    current.revision !== pin.revision ||
+    bridgeCircuitOpen(Date.now(), 'supplement') ||
+    isAdultSite({
+      key: source.id,
+      name: source.name,
+      api: '',
+      is_adult: source.adult,
+    })
+  )
+    return;
+  const key = bridgeSiteKey(pin.configId, source.id);
+  if (main.sources.some((site) => site.key === key)) return;
+  return {
+    key,
+    name: source.name,
+    api: `bridge://${pin.configId}/${source.id}`,
+    bridgeProvider: 'supplement',
+    bridgeSourceId: source.id,
+    bridgeRevision: pin.revision,
+    bridgeIdentity: pin.identity,
+    bridgeAuto: main.autoRecovery === true,
+    requestPolicy: 'public',
+    is_adult: false,
+  };
+}
+
 async function getTvboxSites(
   username: string | undefined,
-  options: { playback?: boolean },
+  options: { playback?: boolean; target?: TvboxTarget; key?: string },
 ): Promise<ApiSite[]> {
   const initialConfig = await getConfig();
   const initialBridge = initialConfig.TvboxBridgeConfig;
@@ -334,8 +387,20 @@ async function getTvboxSites(
       .then((m) => m.startManagedApply())
       .catch(() => undefined);
   if (options.playback && !initialBridge.autoRecovery) return [];
-  const identity = await currentBridgeIdentity();
-  if (!identity) return [];
+  const pin = supplementSettings();
+  const extraKey = pin && bridgeSiteKey(pin.configId, pin.sourceId);
+  // Revalidating a signed episode on either backend must never wait for the
+  // other backend. Discovery can also run each group under its own deadline.
+  const target = options.key
+    ? options.key === extraKey
+      ? 'supplement'
+      : 'primary'
+    : options.target;
+  const [identity, extra] = await Promise.all([
+    target !== 'supplement' ? currentBridgeIdentity() : null,
+    target !== 'primary' && pin ? currentBridgeIdentity('supplement') : null,
+  ]);
+  if (!identity && !extra) return [];
   // Re-read the latest config after awaiting Bridge identity so user/group
   // permission changes or Bridge disablement during the await take effect.
   const config = await getConfig();
@@ -343,9 +408,10 @@ async function getTvboxSites(
   if (!bridge?.enabled) return [];
   if (options.playback && !bridge.autoRecovery) return [];
   const allowed = getUserEnabledApiKeys(config, username);
-  return bridgeApiSites(config, identity).filter(
-    (site) => !allowed || allowed.has(site.key),
-  );
+  const sites = bridgeApiSites(config, identity);
+  const supplement = extra && supplementApiSite(config, extra);
+  if (supplement) sites.push(supplement);
+  return sites.filter((site) => !allowed || allowed.has(site.key));
 }
 
 /**
@@ -493,6 +559,7 @@ export function bridgeScope(site: ApiSite) {
 const annotate = (site: ApiSite, result: SearchResult): SearchResult => ({
   ...result,
   bridge_auto: site.bridgeAuto === true,
+  ...(site.bridgeProvider === 'supplement' && { bridge_supplement: true }),
 });
 
 function baseResult(
@@ -638,6 +705,35 @@ async function recoverMissingDetailMeta(
   return recovered;
 }
 
+/** Supplemental results must have real episode labels. A movie with several
+ * editions, or an upstream-generated sequence, is not evidence of a series.
+ * Prefer a strict majority when one mirror appends unrelated extra rows. */
+function seriesLine(lines: DetailLine[]) {
+  const series = lines.filter((line) => {
+    const keys = new Set<string>();
+    for (const row of line.rows) {
+      if (row.generatedTitle) continue;
+      const key = lineEpisodeKey(row.title, false);
+      if (key.startsWith('episode:')) keys.add(key);
+      if (keys.size >= 2) return true;
+    }
+    return false;
+  });
+  if (!series.length) throw new BridgeError('not-series', 'detail');
+  const counts = new Map<number, number>();
+  for (const { rows } of series)
+    counts.set(rows.length, (counts.get(rows.length) || 0) + 1);
+  return (
+    series.find(
+      ({ rows }) => (counts.get(rows.length) || 0) > series.length / 2,
+    ) ?? series[0]
+  );
+}
+
+function excludedMovie(error: unknown) {
+  return error instanceof BridgeError && error.code === 'not-series';
+}
+
 export async function getBridgeDetail(
   site: ApiSite,
   id: string,
@@ -687,10 +783,13 @@ export async function getBridgeDetail(
       };
     }
     // Keep a stable public episode list and the alternatives on the server.
+    const line =
+      site.bridgeProvider === 'supplement'
+        ? seriesLine(lines)
+        : lines.reduce((best, item) =>
+            item.rows.length > best.rows.length ? item : best,
+          );
     const multi = rememberLines(site, videoId, lines);
-    const line = lines.reduce((best, item) =>
-      item.rows.length > best.rows.length ? item : best,
-    );
     const result = baseResult(site, mergedVideo, videoId);
     const now = Date.now();
     result.episodes = line.rows.map((row) =>
@@ -700,7 +799,8 @@ export async function getBridgeDetail(
     noteBridgeStage(site.key, 'detail');
     return annotate(site, result);
   } catch (error) {
-    if (!signal?.aborted) noteBridgeStage(site.key, 'detail', error);
+    if (!signal?.aborted && !excludedMovie(error))
+      noteBridgeStage(site.key, 'detail', error);
     throw error;
   }
 }
@@ -845,7 +945,16 @@ export async function searchBridge(
       };
     })
     .sort((a, b) => b.score - a.score);
-  const candidates = ranked.slice(0, DETAIL_FANOUT);
+  // Some catalogs append unrelated popular titles even for an exact search.
+  // Do not spend the backup's deadline expanding them. Keep same-name entries
+  // since a movie or special often precedes the actual series.
+  const candidates = (
+    site.bridgeProvider === 'supplement'
+      ? ranked.filter((item) => needle && item.score >= 2)
+      : ranked
+  ).slice(0, DETAIL_FANOUT);
+  // A filtered film is a complete response, not a partial outage.
+  let excluded = 0;
   const detail = async (item: (typeof candidates)[number]) => {
     stats?.start('detail');
     try {
@@ -861,7 +970,8 @@ export async function searchBridge(
       if (stats) stats.detailSucceeded++;
       return result;
     } catch (error) {
-      failure(error, 'detail');
+      if (excludedMovie(error)) excluded++;
+      else failure(error, 'detail');
       return null;
     } finally {
       stats?.end();
@@ -894,7 +1004,7 @@ export async function searchBridge(
       )
     ).filter((item): item is SearchResult => Boolean(item));
   }
-  if (options.includeUnplayable)
+  if (options.includeUnplayable && site.bridgeProvider !== 'supplement')
     results.push(
       ...ranked
         .slice(DETAIL_FANOUT)
@@ -907,7 +1017,7 @@ export async function searchBridge(
     results.length &&
     (!options.signal?.aborted || options.signal.reason?.name === 'TimeoutError')
   ) {
-    const partial = results.length < candidates.length;
+    const partial = results.length + excluded < candidates.length;
     setCachedSearchPage(
       cacheKey,
       query,

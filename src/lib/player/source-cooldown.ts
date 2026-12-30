@@ -1,3 +1,5 @@
+import { compareBridgeGroups } from '../tvbox/bridge-policy';
+
 const COOLDOWN_STORAGE_KEY = 'decotv_source_cooldown_v1';
 export const DEFAULT_SOURCE_COOLDOWN_MS = 10 * 60 * 1000; // 10 分钟
 
@@ -125,17 +127,20 @@ export function recordPlaybackOutcome(
   }
 }
 
-export function sortByPlaybackHistory<T extends { source: string }>(
-  sources: T[],
-  now = Date.now(),
-): T[] {
+export function sortByPlaybackHistory<
+  T extends { source: string; bridge_supplement?: boolean },
+>(sources: T[], now = Date.now()): T[] {
   const scored = sources.map((item) => {
     const data = recentOutcomes(item.source, now);
     const failures = data.filter((t) => t < 0).length;
     return { item, penalty: failures / (data.length + 2) };
   });
   return sortSourcesWithCooldown(
-    scored.sort((a, b) => a.penalty - b.penalty).map((entry) => entry.item),
+    scored
+      .sort(
+        (a, b) => a.penalty - b.penalty || compareBridgeGroups(a.item, b.item),
+      )
+      .map((entry) => entry.item),
     now,
   );
 }

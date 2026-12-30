@@ -14,7 +14,12 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
-import { cmsStandbys, searchPolicy } from '@/lib/tvbox/search-policy';
+import type { TvboxTarget } from '@/lib/tvbox/bridge-client';
+import {
+  cmsStandbys,
+  searchBridgeGroups,
+  searchPolicy,
+} from '@/lib/tvbox/search-policy';
 import {
   BRIDGE_SEARCH_BUDGET_MS,
   getBridgeSites,
@@ -128,49 +133,117 @@ export async function GET(request: NextRequest) {
   const searchPromises = searchCms();
   // Bridge identity lookup, queuing, search and detail fan-out run in parallel
   // within one deadline. Fast CMS responses must not shorten that budget.
-  let resolvedBridgeSites: typeof cmsSites = [];
+  const resolvedBridgeSites: typeof cmsSites = [];
   const bridgeController = new AbortController();
   let bridgeTimedOut = false;
   let bridgeDone = false;
+  const visibleResults = (cms: Awaited<ReturnType<typeof searchCms>>) => {
+    const apiSites = [...cmsSites, ...resolvedBridgeSites];
+    const successResults = cms.flatMap((result) =>
+      result.status === 'fulfilled' ? result.value : [],
+    );
+    let flattenedResults = [...successResults, ...bridgeResults.flat()].filter(
+      (item) => item?.id,
+    );
+    // 去重：根据 source 和 id 去重
+    const uniqueResultsMap = new Map<string, any>();
+    flattenedResults.forEach((item) => {
+      const key = `${item.source}|${item.id}`;
+      if (!uniqueResultsMap.has(key)) {
+        uniqueResultsMap.set(key, item);
+      }
+    });
+    flattenedResults = Array.from(uniqueResultsMap.values());
+
+    // 🔒 成人内容过滤逻辑
+    // shouldFilterAdult=true 表示启用过滤(过滤成人内容)
+    // shouldFilterAdult=false 表示禁用过滤(显示所有内容)
+    if (shouldFilterAdult) {
+      flattenedResults = flattenedResults.filter((result) => {
+        const typeName = result.type_name || '';
+        const sourceKey = result.source_key || result.source;
+
+        // 检查视频源是否标记为成人资源
+        const source = apiSites.find((s) => s.key === sourceKey);
+        if (source && source.is_adult) {
+          return false; // 过滤掉标记为成人资源的源
+        }
+
+        // 检查分类名称是否包含敏感关键词
+        return !yellowWords.some((word: string) => typeName.includes(word));
+      });
+    }
+
+    // 🎯 智能排序：按相关性对搜索结果排序（使用规范化关键词）
+    flattenedResults = rankSearchResults(
+      flattenedResults,
+      normalizedQuery || query,
+    );
+
+    flattenedResults = filterSearchResultsByResolution(
+      flattenedResults,
+      resolutionFilter,
+    );
+
+    return flattenedResults;
+  };
   const bridgeWork = bridgeActive
     ? (async () => {
         const startedAt = Date.now();
         const bridgeBudgetSignal = AbortSignal.timeout(BRIDGE_SEARCH_BUDGET_MS);
-        const bridgeSignal = AbortSignal.any([
+        const budget = AbortSignal.any([
           signal,
           bridgeController.signal,
           bridgeBudgetSignal,
         ]);
-        const sites = (
-          await getBridgeSites(username, {
-            playback: policy.playback,
-            provider: policy.provider,
-          })
-        ).filter(
-          (site) => !(shouldFilterAdult || policy.playback) || !site.is_adult,
-        );
-        resolvedBridgeSites = sites;
-        if (!sites.length || bridgeSignal.aborted) {
-          if (bridgeBudgetSignal.aborted && !signal.aborted) {
-            bridgeTimedOut = true;
+        const runGroup = async (
+          target: TvboxTarget,
+          bridgeSignal: AbortSignal,
+        ) => {
+          const sites = (
+            await getBridgeSites(username, {
+              playback: policy.playback,
+              provider: policy.provider,
+              target,
+            })
+          ).filter(
+            (site) => !(shouldFilterAdult || policy.playback) || !site.is_adult,
+          );
+          resolvedBridgeSites.push(...sites);
+          if (!sites.length || bridgeSignal.aborted) {
+            if (bridgeBudgetSignal.aborted && !signal.aborted) {
+              bridgeTimedOut = true;
+            }
+            return;
           }
-          return;
-        }
-        const remainingBudget =
-          BRIDGE_SEARCH_BUDGET_MS - (Date.now() - startedAt);
-        if (remainingBudget <= 0) {
-          bridgeTimedOut = true;
-          return;
-        }
-        const perSiteSignal = AbortSignal.any([
-          bridgeSignal,
-          AbortSignal.timeout(remainingBudget),
-        ]);
-        await Promise.allSettled(
-          sites
-            .flatMap((site) => searchSite(site, perSiteSignal))
-            .map((promise) =>
-              promise.then((items) => bridgeResults.push(items)),
+          const remainingBudget =
+            BRIDGE_SEARCH_BUDGET_MS - (Date.now() - startedAt);
+          if (remainingBudget <= 0) {
+            bridgeTimedOut = true;
+            return;
+          }
+          const perSiteSignal = AbortSignal.any([
+            bridgeSignal,
+            AbortSignal.timeout(remainingBudget),
+          ]);
+          await Promise.allSettled(
+            sites
+              .flatMap((site) => searchSite(site, perSiteSignal))
+              .map((promise) =>
+                promise.then((items) => {
+                  if (!perSiteSignal.aborted) bridgeResults.push(items);
+                }),
+              ),
+          );
+        };
+        await searchBridgeGroups(
+          policy,
+          budget,
+          runGroup,
+          () =>
+            !policy.shouldFallback(
+              visibleResults([]).filter((item) => !item.bridge_supplement),
+              normalizedQuery,
             ),
         );
         if (bridgeBudgetSignal.aborted && !signal.aborted) {
@@ -212,57 +285,6 @@ export async function GET(request: NextRequest) {
         }
       }
     }
-    const visibleResults = (cms: typeof results) => {
-      const apiSites = [...cmsSites, ...resolvedBridgeSites];
-      const successResults = cms.flatMap((result) =>
-        result.status === 'fulfilled' ? result.value : [],
-      );
-      let flattenedResults = [
-        ...successResults,
-        ...bridgeResults.flat(),
-      ].filter((item) => item?.id);
-      // 去重：根据 source 和 id 去重
-      const uniqueResultsMap = new Map<string, any>();
-      flattenedResults.forEach((item) => {
-        const key = `${item.source}|${item.id}`;
-        if (!uniqueResultsMap.has(key)) {
-          uniqueResultsMap.set(key, item);
-        }
-      });
-      flattenedResults = Array.from(uniqueResultsMap.values());
-
-      // 🔒 成人内容过滤逻辑
-      // shouldFilterAdult=true 表示启用过滤(过滤成人内容)
-      // shouldFilterAdult=false 表示禁用过滤(显示所有内容)
-      if (shouldFilterAdult) {
-        flattenedResults = flattenedResults.filter((result) => {
-          const typeName = result.type_name || '';
-          const sourceKey = result.source_key || result.source;
-
-          // 检查视频源是否标记为成人资源
-          const source = apiSites.find((s) => s.key === sourceKey);
-          if (source && source.is_adult) {
-            return false; // 过滤掉标记为成人资源的源
-          }
-
-          // 检查分类名称是否包含敏感关键词
-          return !yellowWords.some((word: string) => typeName.includes(word));
-        });
-      }
-
-      // 🎯 智能排序：按相关性对搜索结果排序（使用规范化关键词）
-      flattenedResults = rankSearchResults(
-        flattenedResults,
-        normalizedQuery || query,
-      );
-
-      flattenedResults = filterSearchResultsByResolution(
-        flattenedResults,
-        resolutionFilter,
-      );
-
-      return flattenedResults;
-    };
     let flattenedResults = visibleResults(results);
     if (
       !signal.aborted &&

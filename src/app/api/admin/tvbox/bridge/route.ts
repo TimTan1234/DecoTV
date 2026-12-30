@@ -9,7 +9,9 @@ import {
   BridgeError,
   bridgeHealth,
   bridgeSettings,
+  currentBridgeIdentity,
   fetchBridgeRegistry,
+  supplementSettings,
 } from '@/lib/tvbox/bridge-client';
 import {
   bridgeApprovalChanged,
@@ -22,6 +24,7 @@ import { TvboxRequestError } from '@/lib/tvbox/snapshots';
 import {
   bridgeSiteKey,
   bridgeStageSnapshot,
+  supplementApiSite,
 } from '@/lib/tvbox/source-adapters';
 
 export const runtime = 'nodejs';
@@ -99,7 +102,12 @@ export async function GET(request: NextRequest) {
       request.signal,
       AbortSignal.timeout(10000),
     ]);
-    const health = await bridgeHealth(signal);
+    const pinned = supplementSettings();
+    const [health, extra] = await Promise.all([
+      bridgeHealth(signal),
+      pinned ? currentBridgeIdentity('supplement') : null,
+    ]);
+    const series = supplementApiSite(config, extra);
     let remote;
     let remoteError;
     try {
@@ -116,6 +124,17 @@ export async function GET(request: NextRequest) {
       adminVersion: current?.updatedAt ?? '',
       approval: approvalState(current, remote),
       health,
+      ...(pinned && {
+        supplement: {
+          name: series?.name || '剧集补充源',
+          key: series?.key,
+          status: !saved?.enabled
+            ? 'disabled'
+            : series
+              ? 'ready'
+              : 'unavailable',
+        },
+      }),
       remote,
       remoteError,
       applying: managedApplyRunning() || remoteError === 'applying',

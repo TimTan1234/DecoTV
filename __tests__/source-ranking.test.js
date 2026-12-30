@@ -202,3 +202,25 @@ describe('自动换源', () => {
     ).toBe(1);
   });
 });
+
+it('prefers primary TVBox for comparable streams without sacrificing sustained playback', () => {
+  const main = { source: 'bridge_0000000000000001', bridge_supplement: false };
+  const extra = { source: 'bridge_0000000000000002', bridge_supplement: true };
+  const good = {
+    status: 'ok',
+    playable: true,
+    quality: '1080p',
+    speedKBps: 1200,
+    startupTimeMs: 1350,
+  };
+  expect(
+    comparePlaybackMetrics(good, { ...good, speedKBps: 1500 }, main, extra),
+  ).toBeLessThan(0);
+  expect(comparePlaybackMetrics(good, good, { source: 'cms' }, extra)).toBe(0);
+  expect(
+    comparePlaybackMetrics({ ...good, speedKBps: 100 }, good, main, extra),
+  ).toBeGreaterThan(0);
+  expect(
+    comparePlaybackMetrics({ ...good, startupTimeMs: 3900 }, good, main, extra),
+  ).toBeGreaterThan(0);
+});

@@ -75,6 +75,28 @@ site without a jar override. Only one matching runtime API and exact class
 key may appear alongside the built-in Douban entry. Both names and keys
 undergo classification. Either side can disable search. Only unmanaged legacy registries supplying their own types may omit the pin when using a config file. Missing types then stay blocked.
 
+## Optional isolated series source
+
+Use [compose.series.yml](compose.series.yml) as an additional overlay for a separately reviewed, **single-site** plugin. The existing Bridge must be enabled in TVBox-first mode. The add-on follows the owner's automatic selection switch and user/group source restrictions. It has no subscription writer. A change to its configuration or plugin requires a new review and deployment.
+
+1. Use Docker Engine with [isolated bridge gateway mode](https://docs.docker.com/engine/network/port-publishing/#gateway-modes). Set `SERIES_ADAPTER_IMAGE` and `SERIES_MEOW_IMAGE` to pinned images and `SERIES_DIR` to an absolute **host directory outside the repository**. Keep secrets readable only by the operator. The template expects the paired Meow backend with classes and libraries under `/app`.
+2. Place only the reviewed `approved/spider.jar` and `approved/config.json` in the read-only mount. Use the single-site contract above with `/approved/spider.jar` as the local plugin path. Copy [series-egress.mjs](series-egress.mjs) into the root of `SERIES_DIR`. The three files must be readable by UID 65532.
+3. Create the following files in `SERIES_DIR`. Use a fresh random 32-byte token encoded in hex, a unique configuration ID, and the exact reviewed site ID. Do not reuse primary credentials.
+
+| File          | Contents                                                                                                                                                                                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `site.env`    | `BRIDGE_PLUGIN_SHA256` and `BRIDGE_CONFIG_SHA256` for the approved files.                                                                                                                                                                                    |
+| `egress.env`  | `SERIES_HTTPS_HOSTS` with a comma-separated list of exact public host names needed for search, details and resolution.                                                                                                                                       |
+| `adapter.env` | `BRIDGE_CONFIG_ID`, `BRIDGE_REVISION` (a positive integer), `BRIDGE_APPROVED_SOURCES` (one class key), `BRIDGE_TOKEN`.                                                                                                                                       |
+| `core.env`    | `TVBOX_SUPPLEMENT_URL=http://tvbox-series-adapter:8080`, `TVBOX_SUPPLEMENT_CONFIG_ID`, `TVBOX_SUPPLEMENT_REVISION`, `TVBOX_SUPPLEMENT_SOURCE_ID`, `TVBOX_SUPPLEMENT_TOKEN` matching the adapter, and `TVBOX_SUPPLEMENT_IDENTITY` from the reviewed registry. |
+
+4. Initially leave `core.env` empty. With all overlays in order, run `docker compose config -q` and start only `tvbox-series-egress`, `tvbox-series-meow` and `tvbox-series-adapter`. Inspect the adapter's authenticated `/v1/health` and `/v1/sources?configId=...` inside its container. Confirm `pluginVerified`, unmanaged mode, the revision and exactly one playable source. Pin the returned `sha256:...` identity in `core.env` after verifying the approved bytes and testing the site. Keep the port private.
+5. Verify the plugin has only the isolated private network and no default route. The adapter joins two internal networks. Only the gateway has an outbound route. Check that each service is healthy, then recreate only `decotv-core` with the overlays. Confirm the additional status on the TVBox administration page. For rollback, restore the previous Core configuration and image, recreate Core, then stop the three extra services.
+
+The gateway accepts CONNECT to approved hosts on port 443, checks every IPv4 answer and connects to one checked address. The [JVM proxy settings](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/net/doc-files/net-properties.html) route compatible clients through it. Direct connections from the plugin have no external route. The gateway does not inspect encrypted contents or authenticate the remote application. Native code can execute in the plugin's temporary directory. These controls limit access and resource use, and operators still need to review the plugin. Never publish service ports or give the plugin host files, credentials or a Docker socket.
+
+Ordinary searches give the primary sites up to 900 ms before starting a supplemental lookup. A quick miss starts it immediately. A primary match skips or cancels that extra work. The player can receive a backup in the background for missing episodes or failed media. Both groups share the six-second TVBox budget. Explicit movie searches skip the supplement. A series must have at least two distinct, explicitly numbered episodes. The player prefers primary sources when quality and start time are comparable. CMS fallback remains capped at five.
+
 ## Subscription-managed sites (P0)
 
 The owner pastes a TVBox subscription in DecoTV and confirms the plugin

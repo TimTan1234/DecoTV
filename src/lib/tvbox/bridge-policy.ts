@@ -8,6 +8,15 @@ export const BRIDGE_EPISODE_PATH = '/api/tvbox/episode';
 export const isBridgeSourceKey = (key?: string) =>
   /^bridge_[\da-f]{16}$/.test(key || '');
 
+type SourceRank = { source: string; bridge_supplement?: boolean };
+
+/** Only break ties between the two TVBox groups. CMS participates in
+ * the separate fallback round and keeps its existing quality ranking. */
+export function compareBridgeGroups(a?: SourceRank, b?: SourceRank) {
+  if (!isBridgeSourceKey(a?.source) || !isBridgeSourceKey(b?.source)) return 0;
+  return Number(!!a?.bridge_supplement) - Number(!!b?.bridge_supplement);
+}
+
 /** A Bridge episode reference is never media: it must be resolved, never cached or played as-is. */
 export function isBridgeEpisodeUrl(raw?: string) {
   if (!raw) return false;

@@ -118,6 +118,8 @@ export interface SearchResult {
    * re-checks it on every automatic probe, so a stale value can only exclude.
    */
   bridge_auto?: boolean;
+  /** Deployer-pinned series backup. Never outrank healthy primary sources. */
+  bridge_supplement?: boolean;
   private_audio_streams?: Array<{
     index: number;
     display_title?: string;

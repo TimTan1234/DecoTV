@@ -16,7 +16,7 @@ export interface ApiSite {
   tvboxManaged?: boolean;
   /** Set only for approved TVBox Bridge sources; `api` is then an opaque bridge:// identity. */
   bridgeSourceId?: string;
-  bridgeProvider?: 'legado';
+  bridgeProvider?: 'legado' | 'supplement';
   bridgeRevision?: number;
   bridgeIdentity?: string;
   /** Owner allowed this Bridge site in automatic source selection. */

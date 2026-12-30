@@ -134,5 +134,7 @@ export async function findApiSite(
     (c) => c.key === key && isExpansionCandidate(c),
   );
   if (candidate) return toApiSite(candidate);
-  return (await getBridgeSites(username)).find((site) => site.key === key);
+  return (await getBridgeSites(username, { key })).find(
+    (site) => site.key === key,
+  );
 }

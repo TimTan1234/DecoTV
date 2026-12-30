@@ -23,13 +23,18 @@ import {
   MAX_SEARCH_SOURCES,
   selectTopQualitySources,
 } from '@/lib/source-heartbeat';
+import type { TvboxTarget } from '@/lib/tvbox/bridge-client';
 import {
   BridgeSearchStats,
   createFirstDetailGate,
   PLAYBACK_BRIDGE_BUDGET_MS,
 } from '@/lib/tvbox/playback-search';
 import { CMS_STANDBY_LIMIT } from '@/lib/tvbox/search-mode';
-import { cmsStandbys, searchPolicy } from '@/lib/tvbox/search-policy';
+import {
+  cmsStandbys,
+  searchBridgeGroups,
+  searchPolicy,
+} from '@/lib/tvbox/search-policy';
 import {
   BRIDGE_SEARCH_BUDGET_MS,
   getBridgeSites,
@@ -407,7 +412,9 @@ export async function GET(request: NextRequest) {
             }
           }
         } finally {
-          completedSources += 1;
+          // In TVBox-first mode count the whole group when its deadline
+          // expires, including a late site that ignores cancellation.
+          if (!policy.first || !site.bridgeSourceId) completedSources += 1;
         }
       };
 
@@ -421,52 +428,71 @@ export async function GET(request: NextRequest) {
             ? PLAYBACK_BRIDGE_BUDGET_MS
             : BRIDGE_SEARCH_BUDGET_MS,
         );
-        const signal = AbortSignal.any([searchSignal, deadline]);
-        const available = await untilAborted(
-          getBridgeSites(username, {
-            playback: playbackRequest,
-            provider: policy.provider,
-          }),
-          signal,
-        );
-        bridgeDiagnostics.identityMs = Date.now() - started;
-        bridgeDiagnostics.timedOut = deadline.aborted;
-        if (!available || signal.aborted || streamClosed) return;
-        const eligible = available.filter(
-          (site) => !(playbackRequest || shouldFilterAdult) || !site.is_adult,
-        );
-        const sites = playbackRequest
-          ? eligible.slice(
-              0,
-              Math.max(
+        const budget = AbortSignal.any([searchSignal, deadline]);
+        let announced = 0;
+        const runGroup = async (target: TvboxTarget, signal: AbortSignal) => {
+          const available = await untilAborted(
+            getBridgeSites(username, {
+              playback: playbackRequest,
+              provider: policy.provider,
+              target,
+            }),
+            signal,
+          );
+          if (target === 'primary')
+            bridgeDiagnostics.identityMs = Date.now() - started;
+          bridgeDiagnostics.timedOut = deadline.aborted;
+          if (!available || signal.aborted || streamClosed) return;
+          const eligible = available.filter(
+            (site) => !(playbackRequest || shouldFilterAdult) || !site.is_adult,
+          );
+          const sites = playbackRequest
+            ? eligible.slice(
                 0,
-                maxSites - (policy.first ? CMS_STANDBY_LIMIT : apiSites.length),
-              ),
+                Math.max(
+                  0,
+                  maxSites -
+                    announced -
+                    (policy.first ? CMS_STANDBY_LIMIT : apiSites.length),
+                ),
+              )
+            : eligible;
+          if (!sites.length) return;
+          if (playbackRequest || policy.first) {
+            // Announce late-discovered sites before searching so expansion skips
+            // them even while their first-round requests are still in flight.
+            announced += sites.length;
+            const event = {
+              type: 'bridge_sites',
+              totalSources: apiSites.length + announced,
+              ...(playbackRequest && { sites: sites.map(siteIdentity) }),
+            };
+            if (
+              !safeEnqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
             )
-          : eligible;
-        if (!sites.length) return;
-        if (playbackRequest || policy.first) {
-          // Announce late-discovered sites before searching so expansion skips
-          // them even while their first-round requests are still in flight.
-          const event = {
-            type: 'bridge_sites',
-            totalSources: apiSites.length + sites.length,
-            ...(playbackRequest && { sites: sites.map(siteIdentity) }),
-          };
-          if (
-            !safeEnqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
-          )
-            return;
-        }
-        const gate = playbackRequest
-          ? createFirstDetailGate(sites.length)
-          : undefined;
-        await untilAborted(
-          Promise.allSettled(
-            sites.map((site) => runSiteSearch(site, signal, gate)),
-          ),
-          signal,
+              return;
+          }
+          const gate = playbackRequest
+            ? createFirstDetailGate(sites.length)
+            : undefined;
+          await untilAborted(
+            Promise.allSettled(
+              sites.map((site) => runSiteSearch(site, signal, gate)),
+            ),
+            signal,
+          );
+        };
+        await searchBridgeGroups(
+          policy,
+          budget,
+          runGroup,
+          () =>
+            !policy.shouldFallback(
+              allResults.filter((item) => !item.bridge_supplement),
+              normalizedQuery,
+            ),
         );
+        if (policy.first) completedSources += announced;
         bridgeDiagnostics.timedOut = deadline.aborted;
       };
       if (firstRoundBridge) searchPromises.push(searchBridgeSites());

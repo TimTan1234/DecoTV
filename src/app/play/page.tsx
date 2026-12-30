@@ -992,7 +992,12 @@ function PlayPageClient() {
             ? setTimeout(() => round.abort(), standby ? 9000 : 7500)
             : undefined;
           const offset = standby ? 0 : undefined;
-          const url = searchBudget.url(query.trim(), offset, videoYear);
+          const url = searchBudget.url(
+            query.trim(),
+            offset,
+            videoYear,
+            searchType,
+          );
           try {
             const response = await untilAborted(
               fetch(url, {

@@ -1854,7 +1854,7 @@ export function useSourceProbing({
     }
 
     const rankedResults = [...selectableResults].sort((a, b) =>
-      comparePlaybackMetrics(a.testResult, b.testResult),
+      comparePlaybackMetrics(a.testResult, b.testResult, a.source, b.source),
     );
 
     // 按实测指标选，冷却中的源排到最后；不再按失败次数重排同档源，
@@ -3036,7 +3036,12 @@ export function useSourceProbing({
                     assessLine(source, result, true, currentVideo.currentTime),
                   )
                   .sort((a, b) =>
-                    comparePlaybackMetrics(a.result, b.result),
+                    comparePlaybackMetrics(
+                      a.result,
+                      b.result,
+                      a.source,
+                      b.source,
+                    ),
                   )[0];
                 if (!best) return;
                 switchTargetRef.current = {
@@ -3463,9 +3468,12 @@ export function useSourceProbing({
         const tvbox = searchBudgetRef?.current.tvbox;
         const priority = (candidate: SearchResult) =>
           isPreferred(candidate)
-            ? 4
-            : (tvbox && isBridgeSourceKey(candidate.source) ? 2 : 0) +
-              Number(!initialKeys.has(getSourceProbeKey(candidate)));
+            ? 6
+            : (tvbox && isBridgeSourceKey(candidate.source)
+                ? candidate.bridge_supplement
+                  ? 2
+                  : 4
+                : 0) + Number(!initialKeys.has(getSourceProbeKey(candidate)));
         const pending = new Map<string, ReturnType<typeof validateTarget>>();
         while (valid()) {
           // A manually chosen target is the only Bridge source allowed

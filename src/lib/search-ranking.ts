@@ -9,6 +9,7 @@
  * 5. 年份加分：最新的作品加分（最多+10分）
  */
 
+import { compareBridgeGroups } from './tvbox/bridge-policy';
 import { SearchResult } from './types';
 
 /**
@@ -164,6 +165,8 @@ export function rankSearchResults(
         return yearB - yearA;
       }
 
+      const group = compareBridgeGroups(a.result, b.result);
+      if (group) return group;
       // 年份也相同时，按标题字母顺序
       return (a.result.title || '').localeCompare(b.result.title || '');
     });

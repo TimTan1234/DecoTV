@@ -34,6 +34,11 @@ type Status = {
       is_adult?: boolean;
     }[];
   };
+  supplement?: {
+    name: string;
+    key?: string;
+    status: 'disabled' | 'ready' | 'unavailable';
+  };
   remoteError?: string;
   applying?: boolean;
   managedError?: string;
@@ -266,6 +271,33 @@ export default function TvboxBridge({
               {!saved?.autoRecovery &&
                 '当前未允许自动选源，播放页只能手动选用 TVBox。'}
             </p>
+          )}
+          {status.supplement && (
+            <div className='space-y-1 rounded border border-[var(--border-subtle)] p-3 text-sm'>
+              <div className='flex flex-wrap items-center gap-2'>
+                <span className='font-medium'>{status.supplement.name}</span>
+                <span
+                  className={
+                    status.supplement.status === 'ready'
+                      ? 'text-emerald-500'
+                      : 'text-amber-500'
+                  }
+                >
+                  {status.supplement.status === 'disabled'
+                    ? '已随 Bridge 停用'
+                    : status.supplement.status === 'ready'
+                      ? '独立 Bridge 已就绪'
+                      : '暂不可用，主线路照常搜索'}
+                </span>
+                {status.supplement.key && (
+                  <Evidence stages={status.stages?.[status.supplement.key]} />
+                )}
+              </div>
+              <p className='text-[var(--ink-secondary)]'>
+                仅补充剧集，由服务器单独配置。自动选源跟随 Bridge
+                设置，刷新主订阅不会替换此源。
+              </p>
+            </div>
           )}
           {status.localMode && (
             <p className='text-sm text-amber-500'>

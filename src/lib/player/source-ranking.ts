@@ -1,4 +1,5 @@
 import { compatibleDuration, matchEpisode } from './episode-match';
+import { compareBridgeGroups } from '../tvbox/bridge-policy';
 import type { VideoSourceTestResult } from '../utils';
 import { normalizeResolutionLevel } from '../video-quality';
 
@@ -133,6 +134,8 @@ export function playbackPriority(
 export function comparePlaybackMetrics(
   a: VideoSourceTestResult | undefined,
   b: VideoSourceTestResult | undefined,
+  sourceA?: { source: string; bridge_supplement?: boolean },
+  sourceB?: { source: string; bridge_supplement?: boolean },
 ): number {
   if (isVerifiedPlaybackResult(a) && isVerifiedPlaybackResult(b)) {
     const hasLiveEvidence = Boolean(
@@ -172,6 +175,11 @@ export function comparePlaybackMetrics(
     return startupDifference;
   }
 
+  // Only prefer the primary when the evidence, quality and start times
+  // are comparable. Never keep a stalling line ahead of a usable backup.
+  const order = compareBridgeGroups(sourceA, sourceB);
+  if (order) return order;
+
   const speedDifference = (b.speedKBps || 0) - (a.speedKBps || 0);
   if (speedDifference !== 0) return speedDifference;
 
@@ -201,7 +209,8 @@ export function isSustainableQuality(
     low >= required &&
     (result.playbackProgressRate === undefined ||
       result.playbackProgressRate >= 0.85) &&
-    (result.stallCount === undefined || result.stallCount < 2 ||
+    (result.stallCount === undefined ||
+      result.stallCount < 2 ||
       (result.stallDurationSeconds || 0) < 3) &&
     (result.fragmentFailureRate === undefined ||
       result.fragmentFailureRate < 0.2)
@@ -214,7 +223,12 @@ export function isSustainableQuality(
  * 和当前源（或彼此）媒体指纹相同的线路是同一服务器上的同一视频，只保留一个。
  */
 export function rankBackupSources<
-  T extends { source: string; id: string; episodes: string[] },
+  T extends {
+    source: string;
+    id: string;
+    episodes: string[];
+    bridge_supplement?: boolean;
+  },
 >(
   sources: T[],
   results: Map<string, VideoSourceTestResult>,
@@ -263,7 +277,7 @@ export function rankBackupSources<
   const seen = new Set<string>();
   return [...tier]
     .sort((a, b) =>
-      comparePlaybackMetrics(results.get(key(a)), results.get(key(b))),
+      comparePlaybackMetrics(results.get(key(a)), results.get(key(b)), a, b),
     )
     .filter((item) => {
       const fingerprint = results.get(key(item))?.mediaFingerprint;

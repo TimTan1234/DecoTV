@@ -47,7 +47,12 @@ export function pickTopSources(
   return sources
     .filter((source) => isVerifiedPlaybackResult(results.get(keyOf(source))))
     .sort((a, b) =>
-      comparePlaybackMetrics(results.get(keyOf(a)), results.get(keyOf(b))),
+      comparePlaybackMetrics(
+        results.get(keyOf(a)),
+        results.get(keyOf(b)),
+        a,
+        b,
+      ),
     )
     .slice(0, limit);
 }

@@ -1,9 +1,14 @@
-import { bridgeSettings } from './bridge-client';
+import {
+  bridgeSettings,
+  supplementSettings,
+  type TvboxTarget,
+} from './bridge-client';
 import { CMS_STANDBY_LIMIT, tvboxFirstEnabled } from './search-mode';
 import { legadoApiSites } from './source-adapters';
 import type { AdminConfig } from '../admin.types';
 import type { ApiSite } from '../config';
 import { matchesPlayTarget } from '../player/match-target';
+import { untilAborted } from '../player/playback-session';
 import { getExpansionSources, hasTitleMatch } from '../search-expansion';
 import { rankSourcesByQuality } from '../source-heartbeat';
 import { collidesWithSources } from '../source-pool';
@@ -91,6 +96,12 @@ export function searchPolicy(
     fallbackOnly,
     provider,
     bridgeActive,
+    supplement:
+      first &&
+      !expand &&
+      tvbox &&
+      params.get('stype') !== 'movie' &&
+      Boolean(supplementSettings()),
     manualExpansion: {
       sources: manualCount,
       suggested: false,
@@ -111,4 +122,43 @@ export function searchPolicy(
       return !usable.length || !hasTitleMatch(usable, query);
     },
   };
+}
+
+/**
+ * Give the managed sites a head start. A quick miss starts the supplement
+ * immediately, a stalled primary cannot consume its whole budget. Both share
+ * the original deadline. Ordinary searches can finish on a primary hit. The
+ * player also needs a spare for a missing episode or a failed media probe, so
+ * it consumes additional results in the background on the same primary stream.
+ */
+export async function searchBridgeGroups(
+  policy: Pick<ReturnType<typeof searchPolicy>, 'supplement' | 'playback'>,
+  signal: AbortSignal,
+  run: (target: TvboxTarget, signal: AbortSignal) => Promise<void>,
+  hasMatch: () => boolean,
+) {
+  if (signal.aborted) return;
+  const main = untilAborted(run('primary', signal), signal).catch(
+    () => undefined,
+  );
+  if (!policy.supplement) return main;
+  const cancel = new AbortController();
+  const extraSignal = AbortSignal.any([signal, cancel.signal]);
+  const complete = main.then(() => {
+    if (!policy.playback && hasMatch()) cancel.abort();
+  });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const headStart = new Promise<void>((resolve) => {
+    timeout = setTimeout(resolve, 900);
+  });
+  await untilAborted(Promise.race([complete, headStart]), signal);
+  clearTimeout(timeout);
+  if (extraSignal.aborted) return;
+  // The primary may already have streamed a match while waiting for another
+  // site's details. Don't start a new ordinary lookup in that case either.
+  if (!policy.playback && hasMatch()) return complete;
+  await Promise.allSettled([
+    complete,
+    untilAborted(run('supplement', extraSignal), extraSignal),
+  ]);
 }

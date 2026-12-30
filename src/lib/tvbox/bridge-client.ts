@@ -73,6 +73,55 @@ export function bridgeSettings() {
   };
 }
 
+export type TvboxTarget = 'primary' | 'supplement';
+
+/** One read-only, operator-pinned series source. Never inherit credentials
+ * or a config namespace from the subscription-managed Bridge. */
+export function supplementSettings() {
+  if (process.env.TVBOX_SEARCH_MODE === 'parallel') return null;
+  const main = bridgeSettings();
+  const raw = process.env.TVBOX_SUPPLEMENT_URL?.trim();
+  const token = process.env.TVBOX_SUPPLEMENT_TOKEN;
+  const configId = process.env.TVBOX_SUPPLEMENT_CONFIG_ID?.trim();
+  const sourceId = process.env.TVBOX_SUPPLEMENT_SOURCE_ID?.trim();
+  const identity = process.env.TVBOX_SUPPLEMENT_IDENTITY?.trim();
+  const revision = Number(process.env.TVBOX_SUPPLEMENT_REVISION);
+  if (
+    !main ||
+    !raw ||
+    !token ||
+    !/^[!-~]{32,256}$/.test(token) ||
+    token === main.token ||
+    !configId ||
+    !/^[\w.-]{1,128}$/.test(configId) ||
+    configId === main.configId ||
+    configId === 'legado-v1' ||
+    !sourceId ||
+    !/^\w{1,128}$/.test(sourceId) ||
+    !identity ||
+    !/^sha256:[a-f0-9]{64}$/.test(identity) ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1
+  )
+    return null;
+  try {
+    const url = new URL(raw);
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== '/' ||
+      url.origin === new URL(main.url).origin
+    )
+      return null;
+    return { url: url.origin, token, configId, sourceId, identity, revision };
+  } catch {
+    return null;
+  }
+}
+
 export type BridgeHealth = {
   ready: boolean;
   version?: string;
@@ -81,7 +130,11 @@ export type BridgeHealth = {
 };
 
 /** What an approval binds to: the adapter's revision label and its verifiable digest. */
-export type BridgeIdentity = { revision: number; identity: string };
+export type BridgeIdentity = {
+  revision: number;
+  identity: string;
+  supplement?: RegistrySource;
+};
 
 type Counters = {
   overload: number;
@@ -104,25 +157,41 @@ type State = {
 };
 const globalBridge = globalThis as typeof globalThis & {
   decotvTvboxBridgeV2?: State;
+  decotvSupplementBridge?: State;
 };
-const state = (globalBridge.decotvTvboxBridgeV2 ??= {
-  // Keep detail fan-out from displacing pending searches. A 17-site burst
-  // can issue two query spellings or up to 51 details for a single spelling.
-  lanes: {
-    search: createHttpLane(4, 32),
-    detail: createHttpLane(3, 54),
-    play: createHttpLane(2, 8),
-  },
-  failures: 0,
-  openUntil: 0,
-  identityBackoff: { failures: 0, nextRetryAt: 0 },
-  counters: { overload: 0, cancelled: 0, upstream: 0, transport: 0 },
-});
-state.identityBackoff ??= { failures: 0, nextRetryAt: 0 };
+function createState(supplement = false): State {
+  return {
+    // Keep detail fan-out from displacing pending searches. A 17-site burst
+    // can issue two query spellings or up to 51 details for a single spelling.
+    lanes: supplement
+      ? {
+          search: createHttpLane(2, 6),
+          detail: createHttpLane(2, 8),
+          play: createHttpLane(2, 6),
+        }
+      : {
+          search: createHttpLane(4, 32),
+          detail: createHttpLane(3, 54),
+          play: createHttpLane(2, 8),
+        },
+    failures: 0,
+    openUntil: 0,
+    identityBackoff: { failures: 0, nextRetryAt: 0 },
+    counters: { overload: 0, cancelled: 0, upstream: 0, transport: 0 },
+  };
+}
+const primary = (globalBridge.decotvTvboxBridgeV2 ??= createState());
+const supplement = (globalBridge.decotvSupplementBridge ??= createState(true));
+const selectState = (target: TvboxTarget) =>
+  target === 'supplement' ? supplement : primary;
+const settingsFor = (
+  target: TvboxTarget,
+): ReturnType<typeof supplementSettings> | ReturnType<typeof bridgeSettings> =>
+  target === 'supplement' ? supplementSettings() : bridgeSettings();
 
 /** Local overload, caller cancellation, upstream site faults and Bridge transport faults, counted apart. */
-export function bridgeCounters(): Counters {
-  return { ...state.counters };
+export function bridgeCounters(target: TvboxTarget = 'primary'): Counters {
+  return { ...selectState(target).counters };
 }
 
 /**
@@ -130,11 +199,14 @@ export function bridgeCounters(): Counters {
  * Bridge-level 503/429 and our own deadline open it. A single plugin site
  * failing (502/504 from the adapter) is tracked per site instead.
  */
-export function bridgeCircuitOpen(now = Date.now()) {
-  return now < state.openUntil;
+export function bridgeCircuitOpen(
+  now = Date.now(),
+  target: TvboxTarget = 'primary',
+) {
+  return now < selectState(target).openUntil;
 }
 
-function noteTransportFailure() {
+function noteTransportFailure(state: State) {
   state.counters.transport += 1;
   state.failures += 1;
   if (state.failures >= FAILURES_TO_OPEN) {
@@ -143,7 +215,7 @@ function noteTransportFailure() {
   }
 }
 
-function noteSuccess() {
+function noteSuccess(state: State) {
   state.failures = 0;
   state.openUntil = 0;
 }
@@ -183,10 +255,24 @@ async function call(
   path: string,
   body: Record<string, unknown> | undefined,
   { signal, timeoutMs, onQueue }: Options,
+  target: TvboxTarget = 'primary',
 ): Promise<unknown> {
-  const settings = bridgeSettings();
+  const settings = settingsFor(target);
   if (!settings) throw new BridgeError('not-configured', stage);
-  if (stage !== 'health' && stage !== 'sources' && bridgeCircuitOpen())
+  const state = selectState(target);
+  if (
+    'sourceId' in settings &&
+    body &&
+    (body.sourceId !== settings.sourceId ||
+      body.revision !== settings.revision ||
+      body.identity !== settings.identity)
+  )
+    throw new BridgeError('not-approved', stage, false, 403);
+  if (
+    stage !== 'health' &&
+    stage !== 'sources' &&
+    bridgeCircuitOpen(Date.now(), target)
+  )
     throw new BridgeError('unavailable', stage, true, 503);
   const deadline = AbortSignal.timeout(timeoutMs);
   const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -246,7 +332,7 @@ async function call(
           ? error.code.slice(0, 64)
           : `http-${response.status}`;
       if (response.status === 503 || response.status === 429)
-        noteTransportFailure();
+        noteTransportFailure(state);
       else if (response.status >= 500) state.counters.upstream += 1;
       // The adapter enforces identity on every call; drop our cached view so
       // the next lookup re-reads it instead of retrying a stale approval.
@@ -267,7 +353,7 @@ async function call(
           : undefined,
       );
     }
-    noteSuccess();
+    noteSuccess(state);
     return data;
   } catch (error) {
     if (error instanceof BridgeError) throw error;
@@ -276,7 +362,7 @@ async function call(
       state.counters.cancelled += 1;
       throw signal.reason;
     }
-    noteTransportFailure();
+    noteTransportFailure(state);
     throw new BridgeError(
       deadline.aborted ? 'timeout' : 'network',
       stage,
@@ -290,6 +376,7 @@ async function call(
 export async function bridgeHealth(
   signal?: AbortSignal,
 ): Promise<BridgeHealth> {
+  const state = primary;
   const cached = state.health;
   if (cached && Date.now() - cached.at < HEALTH_TTL_MS) return cached.value;
   let value: BridgeHealth;
@@ -357,14 +444,19 @@ export type RegistryManaged = {
  * the adapter derives from its plugin, configuration and site list; it must
  * be present, because approvals bind to it.
  */
-export async function fetchBridgeRegistry(signal?: AbortSignal) {
-  const settings = bridgeSettings();
+export async function fetchBridgeRegistry(
+  signal?: AbortSignal,
+  target: TvboxTarget = 'primary',
+) {
+  const settings = settingsFor(target);
+  const state = selectState(target);
   const data = record(
     await call(
       'sources',
       `/sources?${new URLSearchParams({ configId: settings?.configId || '' })}`,
       undefined,
       { signal, timeoutMs: 8000 },
+      target,
     ),
   );
   if (
@@ -427,7 +519,28 @@ export async function fetchBridgeRegistry(signal?: AbortSignal) {
       adult: entry.adult,
     });
   }
-  const value = { revision, identity };
+  const value: BridgeIdentity = { revision, identity };
+  // The secondary service is never a second managed subscription. Require an
+  // exact one-site contract and the identity approved at deployment.
+  if (settings && 'sourceId' in settings) {
+    if (
+      data.pluginVerified !== true ||
+      record(data.managed)?.enabled !== false ||
+      record(data.managed)?.active !== false ||
+      identity !== settings.identity ||
+      revision !== settings.revision ||
+      !Array.isArray(data.sources) ||
+      data.sources.length !== 1 ||
+      sources.length !== 1 ||
+      sources[0].id !== settings.sourceId ||
+      sources[0].reason ||
+      sources[0].reasonCode
+    ) {
+      state.identity = undefined;
+      throw new BridgeError('identity-mismatch', 'sources', false, 409);
+    }
+    value.supplement = sources[0];
+  }
   if (settings) {
     state.identity = { at: Date.now(), value, url: settings.url };
     state.identityBackoff = { failures: 0, nextRetryAt: 0 };
@@ -583,19 +696,24 @@ export async function applyBridgeConfig(body: {
  * cached identity exceeds IDENTITY_MAX_STALE_MS, and backing off exponentially
  * when the Bridge is unreachable so offline Bridges never cause request storms.
  */
-export async function currentBridgeIdentity(): Promise<BridgeIdentity | null> {
-  const settings = bridgeSettings();
+export async function currentBridgeIdentity(
+  target: TvboxTarget = 'primary',
+): Promise<BridgeIdentity | null> {
+  const state = selectState(target);
+  const settings = settingsFor(target);
   if (!settings) return null;
   const now = Date.now();
   const cached =
     state.identity?.url === settings.url ? state.identity : undefined;
   const refresh = () =>
     (state.identityPending ??= fetchBridgeRegistry(
-      AbortSignal.timeout(IDENTITY_TIMEOUT_MS),
+      AbortSignal.timeout(target === 'supplement' ? 1500 : IDENTITY_TIMEOUT_MS),
+      target,
     )
       .then((registry) => ({
         revision: registry.revision,
         identity: registry.identity,
+        ...(registry.supplement && { supplement: registry.supplement }),
       }))
       .catch(() => {
         const failures = state.identityBackoff.failures + 1;
@@ -614,8 +732,13 @@ export async function currentBridgeIdentity(): Promise<BridgeIdentity | null> {
       }));
   if (cached) {
     const age = now - cached.at;
-    if (age < IDENTITY_TTL_MS) return cached.value;
-    if (age < IDENTITY_MAX_STALE_MS) {
+    const matches =
+      !('sourceId' in settings) ||
+      (cached.value.identity === settings.identity &&
+        cached.value.revision === settings.revision &&
+        cached.value.supplement?.id === settings.sourceId);
+    if (matches && age < IDENTITY_TTL_MS) return cached.value;
+    if (target === 'primary' && age < IDENTITY_MAX_STALE_MS) {
       if (now >= state.identityBackoff.nextRetryAt) void refresh();
       return cached.value;
     }
@@ -628,14 +751,15 @@ export async function currentBridgeIdentity(): Promise<BridgeIdentity | null> {
 }
 
 /** Forget cached identity, health and backoff, e.g. after an owner changes approvals. */
-export function resetBridgeIdentity() {
+export function resetBridgeIdentity(target: TvboxTarget = 'primary') {
+  const state = selectState(target);
   state.identity = undefined;
   state.health = undefined;
   state.identityBackoff = { failures: 0, nextRetryAt: 0 };
 }
 
 type Scoped = {
-  provider?: 'legado';
+  provider?: 'legado' | 'supplement';
   sourceId: string;
   revision: number;
   identity: string;
@@ -725,11 +849,11 @@ export const bridgeApi = {
   search: (body: Scoped & { query: string; page: number }, options: Options) =>
     body.provider === 'legado'
       ? callLegado('search', body, options)
-      : call('search', '/search', body, options),
+      : call('search', '/search', body, options, body.provider),
   detail: (body: Scoped & { videoId: string }, options: Options) =>
     body.provider === 'legado'
       ? callLegado('detail', body, options)
-      : call('detail', '/detail', body, options),
+      : call('detail', '/detail', body, options, body.provider),
   play: (
     body: Scoped & {
       videoId: string;
@@ -741,5 +865,5 @@ export const bridgeApi = {
   ) =>
     body.provider === 'legado'
       ? callLegado('play', body, options)
-      : call('play', '/play', body, options),
+      : call('play', '/play', body, options, body.provider),
 };

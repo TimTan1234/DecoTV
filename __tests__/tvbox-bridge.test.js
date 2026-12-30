@@ -2815,3 +2815,489 @@ describe('TVBox first on Bridge deployments', () => {
     expect((await response.json()).map((site) => site.key)).toEqual(expected);
   });
 });
+
+describe('isolated, pinned TVBox series supplement', () => {
+  const { supplementSettings } = require('@/lib/tvbox/bridge-client');
+  const extraUrl = 'http://series.test:8080';
+  const token = 'only-used-by-the-series-service-00001';
+  const configId = 'secondary-1';
+  const identity = 'sha256:' + 'b'.repeat(64);
+  const key = bridgeSiteKey(configId, 'demo');
+  const site = {
+    sourceId: 'demo',
+    name: 'Series',
+    capabilities: { search: true, detail: true, play: true },
+  };
+  const entry = (overrides = {}) =>
+    makeJsonResponse({
+      configId,
+      revision: 3,
+      identity,
+      pluginVerified: true,
+      sources: [site],
+      managed: { active: false, enabled: false },
+      ...overrides,
+    });
+  const scope = {
+    provider: 'supplement',
+    revision: 3,
+    identity,
+    sourceId: 'demo',
+  };
+  const origin = 'http://localhost:3000';
+  const listing = (s) => ({
+    title: 'Fixture',
+    id: '1',
+    year: '2024',
+    source: s.key,
+    source_name: s.name,
+    episodes: ['first', 'second'],
+    episodes_titles: ['1', '2'],
+  });
+  const keys = () => searchFromApi.mock.calls.map(([s]) => s.key);
+  const search = async (kind, flags = '') => {
+    const ws = kind === 'stream';
+    const url =
+      origin + '/api/search' + (ws ? '/ws' : '') + '?q=Fixture' + flags;
+    const res = await (ws ? searchWsRouteGET : searchRouteGET)(makeReq(url));
+    expect(res.status).toBe(200);
+    if (!ws) return res.json();
+    const events = (await res.text())
+      .trim()
+      .split('\n\n')
+      .map((s) => JSON.parse(s.slice(6)));
+    expect(events.at(-1).type).toBe('complete');
+    return { events, results: events.flatMap((e) => e.results || []) };
+  };
+  beforeEach(() => {
+    delete process.env.TVBOX_SEARCH_MODE;
+    Object.assign(process.env, {
+      TVBOX_SUPPLEMENT_URL: extraUrl,
+      TVBOX_SUPPLEMENT_TOKEN: token,
+      TVBOX_SUPPLEMENT_CONFIG_ID: configId,
+      TVBOX_SUPPLEMENT_IDENTITY: identity,
+      TVBOX_SUPPLEMENT_SOURCE_ID: site.sourceId,
+      TVBOX_SUPPLEMENT_REVISION: '3',
+    });
+    db.TvboxBridgeConfig.autoRecovery = true;
+    const extra = globalThis.decotvSupplementBridge;
+    extra.failures = extra.openUntil = 0;
+    resetBridgeIdentity('supplement');
+    fetchMock.mockImplementation(async () => entry());
+  });
+
+  test.each([
+    ['TOKEN', ''],
+    ['URL', BRIDGE_URL],
+    ['URL', extraUrl + '/other'],
+    ['CONFIG_ID', CONFIG_ID],
+    ['SOURCE_ID', ''],
+    ['IDENTITY', 'auto'],
+    ['REVISION', '0'],
+    ['URL', 'https://a:b@series.test'],
+  ])(
+    'incomplete/conflicting deployment cannot activate via %s (%#)',
+    async (name, value) => {
+      process.env['TVBOX_SUPPLEMENT_' + name] = value;
+      expect(supplementSettings()).toBeNull();
+      expect((await getBridgeSites(OWNER)).map((s) => s.key)).toEqual([
+        DEMO_KEY,
+      ]);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    { pluginVerified: false },
+    { revision: 4 },
+    { identity: IDENTITY },
+    { configId: CONFIG_ID },
+    { managed: { enabled: true, active: false } },
+    { sources: [site, { ...site, sourceId: 'another' }] },
+    { sources: [{ ...site, unavailableReason: 'disabled' }] },
+    { sources: [{ ...site, sourceId: 'unexpected' }] },
+    { sources: [{ ...site, adult: 'yes' }] },
+    { sources: [{ ...site, capabilities: { search: true } }] },
+  ])('rejects drift without losing the managed sites (%#)', async (invalid) => {
+    fetchMock.mockResolvedValueOnce(entry(invalid));
+    expect((await getBridgeSites(OWNER)).map((s) => s.key)).toEqual([DEMO_KEY]);
+    expect(await currentBridgeIdentity()).toEqual({
+      revision: 1,
+      identity: IDENTITY,
+    });
+  });
+
+  test('an identical class on two adapters cannot cross credentials, cached results or episode scope', async () => {
+    const [main, secondary] = await getBridgeSites(OWNER);
+    expect(main.key).toBe(DEMO_KEY);
+    expect(secondary).toMatchObject({
+      key,
+      bridgeProvider: 'supplement',
+      bridgeAuto: true,
+    });
+    expect(key).not.toBe(DEMO_KEY);
+    const makeLine = (lineId, n) => ({
+      lineId,
+      episodes: Array.from({ length: n }, (_, i) => ({
+        episodeId: 'e' + (i + 1),
+        title: '第' + (i + 1) + '集',
+      })),
+    });
+    const item = { title: 'Unique Test Series', videoId: 'same-id' };
+    const lines = [
+      makeLine('long', 18),
+      makeLine('main', 12),
+      makeLine('mirror', 12),
+    ];
+    for (const source of [secondary, main]) {
+      fetchMock
+        .mockResolvedValueOnce(makeJsonResponse({ items: [item] }))
+        .mockResolvedValueOnce(makeJsonResponse({ video: item, lines }));
+      const [result] = await searchBridge(source, item.title);
+      expect(result.episodes).toHaveLength(source === main ? 18 : 12);
+      expect(Boolean(result.bridge_supplement)).toBe(source === secondary);
+      expect(parseBridgeEpisodeReference(result.episodes[0])).toMatchObject({
+        ok: true,
+        source: source.key,
+        lineId: source === main ? 'long' : 'main',
+      });
+      if (source === secondary) {
+        fetchMock.mockResolvedValueOnce(
+          makeJsonResponse({
+            type: 'hls',
+            url: 'https://cdn.example/test.m3u8',
+          }),
+        );
+        expect(
+          (
+            await resolveBridgeEpisode(result.episodes[0], {
+              username: OWNER,
+              origin,
+            })
+          ).resolved,
+        ).toBe(true);
+        db.TvboxBridgeConfig.enabled = false;
+        expect(
+          (
+            await resolveBridgeEpisode(result.episodes[0], {
+              username: OWNER,
+              origin,
+            })
+          ).resolved,
+        ).toBe(false);
+        db.TvboxBridgeConfig.enabled = true;
+      }
+    }
+    expect(fetchMock.mock.calls.map(([u]) => new URL(u).pathname)).toEqual([
+      '/v1/sources',
+      '/v1/search',
+      '/v1/detail',
+      '/v1/play',
+      '/v1/search',
+      '/v1/detail',
+    ]);
+    for (const [i, [u, opts]] of fetchMock.mock.calls.entries()) {
+      expect(new URL(u).origin).toBe(i < 4 ? extraUrl : BRIDGE_URL);
+      expect(opts.headers.authorization).toBe(
+        'Bearer ' + (i < 4 ? token : BRIDGE_TOKEN),
+      );
+      if (opts.body)
+        expect(JSON.parse(opts.body).configId).toBe(
+          i < 4 ? configId : CONFIG_ID,
+        );
+    }
+  });
+
+  test('does not send other site IDs or identities to the supplemental plugin', async () => {
+    for (const change of [
+      { sourceId: 'other' },
+      { identity: IDENTITY },
+      { revision: 1 },
+    ]) {
+      await expect(
+        bridgeApi.search(
+          { ...scope, ...change, query: 'Demo', page: 1 },
+          { timeoutMs: 1000 },
+        ),
+      ).rejects.toMatchObject({ code: 'not-approved' });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('a failed transport opens only the supplemental circuit, and primary resolution never waits on it', async () => {
+    fetchMock.mockRejectedValue(new Error('offline'));
+    const before = bridgeCounters();
+    for (let i = 0; i < 3; i++) {
+      await expect(
+        bridgeApi.detail({ ...scope, videoId: 'x' }, { timeoutMs: 1000 }),
+      ).rejects.toMatchObject({ code: 'network' });
+    }
+    expect(bridgeCircuitOpen(Date.now(), 'supplement')).toBe(true);
+    expect(bridgeCircuitOpen()).toBe(false);
+    expect(bridgeCounters()).toEqual(before);
+    expect((await findApiSite(DEMO_KEY, OWNER)).key).toBe(DEMO_KEY);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  test('direct supplemental lookup survives primary registry outage and rechecks per-user permission', async () => {
+    resetBridgeIdentity();
+    fetchMock.mockImplementation(async (url) => {
+      if (url.startsWith(BRIDGE_URL)) throw new Error('offline');
+      return entry();
+    });
+    expect((await findApiSite(key, OWNER)).key).toBe(key);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((await getBridgeSites(OWNER)).map((s) => s.key)).toEqual([key]);
+    getUserEnabledApiKeys.mockReturnValue(new Set([DEMO_KEY]));
+    expect(await findApiSite(key, OWNER)).toBeUndefined();
+    getUserEnabledApiKeys.mockReturnValue(null);
+    db.TvboxBridgeConfig.autoRecovery = false;
+    expect(await getBridgeSites(OWNER, { playback: true })).toEqual([]);
+    expect((await findApiSite(key, OWNER)).bridgeAuto).toBe(false);
+    db.TvboxBridgeConfig.enabled = false;
+    expect(await findApiSite(key, OWNER)).toBeUndefined();
+  });
+
+  test.each([
+    ['正片'],
+    ['中字', '特别版'],
+    ['第1集', '第1集'],
+    ['预告', '第1集'],
+    ['', ''],
+  ])(
+    'does not treat a film or ambiguous list as series (%#)',
+    async (...labels) => {
+      const s = await findApiSite(key, OWNER);
+      fetchMock.mockResolvedValueOnce(
+        makeJsonResponse({
+          video: { title: 'Film' },
+          lines: [
+            {
+              lineId: 'one',
+              episodes: labels.map((title, i) => ({
+                title,
+                episodeId: 'n' + i,
+              })),
+            },
+          ],
+        }),
+      );
+      await expect(
+        getBridgeDetail(s, encodeBridgeVideoId('film')),
+      ).rejects.toMatchObject({ code: 'not-series' });
+    },
+  );
+
+  test.each(['json', 'stream'])(
+    '%s uses the main group first, the supplement on a miss and only then 5 CMS',
+    async (kind) => {
+      searchFromApi.mockImplementation(async (s) => [listing(s)]);
+      await search(kind, '&stype=tv');
+      expect(keys()).toEqual([DEMO_KEY]);
+      expect(fetchMock).not.toHaveBeenCalled();
+      searchFromApi.mockClear();
+      searchFromApi.mockImplementation(async (s) =>
+        s.key === key ? [listing(s)] : [],
+      );
+      const success = await search(kind, '&stype=tv');
+      expect(keys()).toEqual([DEMO_KEY, key]);
+      expect(success.results.map((r) => r.source)).toEqual([key]);
+      expect(getAvailableApiSites).not.toHaveBeenCalled();
+      searchFromApi.mockClear();
+      getAvailableApiSites.mockResolvedValue(
+        Array.from({ length: 8 }, (_, i) => ({
+          key: 'standby-' + i,
+          name: 'fallback ' + i,
+          api: 'https://s' + i + '.example/',
+        })),
+      );
+      searchFromApi.mockResolvedValue([]);
+      await search(kind, '&stype=tv');
+      expect(keys().slice(0, 2)).toEqual([DEMO_KEY, key]);
+      expect(new Set(keys().slice(2)).size).toBe(5);
+      searchFromApi.mockClear();
+      await search(kind, '&stype=movie');
+      expect(keys()).not.toContain(key);
+      expect(keys()).toHaveLength(6);
+    },
+  );
+
+  test('player keeps a spare in the TVBox stream, never dispatches CMS inside that phase', async () => {
+    searchFromApi.mockImplementation(async (s) => [listing(s)]);
+    const result = await search('stream', '&phase=primary&playback=1&stype=tv');
+    expect(result.results.map((r) => r.source)).toEqual([DEMO_KEY, key]);
+    expect(
+      result.events
+        .filter((e) => e.type === 'bridge_sites')
+        .map((e) => e.totalSources),
+    ).toEqual([1, 2]);
+    expect(getAvailableApiSites).not.toHaveBeenCalled();
+  });
+
+  test('the owner sees a separate status without any secondary pins or credentials in the response', async () => {
+    const url = origin + '/api/admin/tvbox/bridge';
+    expect(
+      (await bridgeAdminGET(makeReq(url, { username: 'other-user' }))).status,
+    ).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockImplementation(async (u) => {
+      if (u.startsWith(extraUrl)) return entry();
+      if (u.endsWith('/health'))
+        return makeJsonResponse({ ready: true, pluginVerified: true });
+      return makeJsonResponse({
+        configId: CONFIG_ID,
+        revision: 1,
+        identity: IDENTITY,
+        sources: [site],
+      });
+    });
+    const res = await bridgeAdminGET(makeReq(url));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.supplement).toEqual({ status: 'ready', name: 'Series', key });
+    expect(data.saved.sources.map((s) => s.key)).toEqual([DEMO_KEY]);
+    for (const value of [extraUrl, token, configId, identity])
+      expect(JSON.stringify(data)).not.toContain(value);
+    db.TvboxBridgeConfig.enabled = false;
+    expect(
+      (await (await bridgeAdminGET(makeReq(url))).json()).supplement.status,
+    ).toBe('disabled');
+  });
+
+  test('a cached supplemental registry cannot mask drift on refresh or after a pin change', async () => {
+    const cache = globalThis.decotvSupplementBridge;
+    expect((await findApiSite(key, OWNER)).key).toBe(key);
+    cache.identity.at = Date.now() - IDENTITY_TTL_MS - 1;
+    fetchMock.mockResolvedValueOnce(entry({ identity: IDENTITY }));
+    expect(await findApiSite(key, OWNER)).toBeUndefined();
+    expect(cache.identity).toBeUndefined();
+    expect(await findApiSite(key, OWNER)).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    resetBridgeIdentity('supplement');
+    expect((await findApiSite(key, OWNER)).key).toBe(key);
+    process.env.TVBOX_SUPPLEMENT_REVISION = '10';
+    expect(await findApiSite(key, OWNER)).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  test('parallel deployments leave the additional service disabled', async () => {
+    process.env.TVBOX_SEARCH_MODE = 'parallel';
+    expect(supplementSettings()).toBeNull();
+    expect((await getBridgeSites(OWNER)).map((s) => s.key)).toEqual([DEMO_KEY]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('skip unrelated titles but keep a series behind a same-name movie without recording an outage', async () => {
+    const { BridgeSearchStats } = require('@/lib/tvbox/playback-search');
+    const { bridgeStageSnapshot } = require('@/lib/tvbox/source-adapters');
+    const source = await findApiSite(key, OWNER);
+    const title = 'Series With Multiple Versions';
+    const movie = { videoId: 'm', title },
+      series = { videoId: 'tv', title };
+    const items = [
+      { videoId: 'noise', title: 'Unrelated', year: '2024' },
+      movie,
+      series,
+    ];
+    const details = (video, labels) =>
+      makeJsonResponse({
+        video,
+        lines: [
+          {
+            lineId: 'line',
+            episodes: labels.map((title, i) => ({ episodeId: 'e' + i, title })),
+          },
+        ],
+      });
+    fetchMock
+      .mockResolvedValueOnce(makeJsonResponse({ items }))
+      .mockResolvedValueOnce(details(movie, ['正片']))
+      .mockResolvedValueOnce(details(series, ['第01集', '第02集']));
+    const playbackBridge = {
+      year: '2024',
+      stats: new BridgeSearchStats(),
+      firstDetailDone: jest.fn(),
+      emit: jest.fn(),
+    };
+    const result = await searchBridge(source, title, { playbackBridge });
+    expect(result.map((r) => r.id)).toEqual([
+      encodeBridgeVideoId(series.videoId),
+    ]);
+    expect(playbackBridge.emit).toHaveBeenCalledTimes(1);
+    expect(playbackBridge.stats.partialReason).toBeUndefined();
+    expect(bridgeStageSnapshot()[key].detail.ok).toBe(true);
+    await searchBridge(source, title, { playbackBridge });
+    expect(playbackBridge.stats.cacheStatus).toBe('hit');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  test('a stalled primary leaves time for the supplement and an ordinary primary hit cancels it', async () => {
+    jest.useFakeTimers();
+    const { searchBridgeGroups } = require('@/lib/tvbox/search-policy');
+    const seen = [];
+    let finish,
+      match = false;
+    const wait = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const run = (group, signal) => {
+      seen.push({ group, signal });
+      return group === 'primary' ? wait : new Promise(() => {});
+    };
+    const request = searchBridgeGroups(
+      { playback: false, supplement: true },
+      new AbortController().signal,
+      run,
+      () => match,
+    );
+    await jest.advanceTimersByTimeAsync(899);
+    expect(seen.map((s) => s.group)).toEqual(['primary']);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(seen.map((s) => s.group)).toEqual(['primary', 'supplement']);
+    expect(seen[1].signal.aborted).toBe(false);
+    match = true;
+    finish();
+    await request;
+    expect(seen[1].signal.aborted).toBe(true);
+    expect(seen[0].signal.aborted).toBe(false);
+  });
+
+  test('streamed main hits skip the ordinary extra lookup even when another main site hangs', async () => {
+    jest.useFakeTimers();
+    const { searchBridgeGroups } = require('@/lib/tvbox/search-policy');
+    const controller = new AbortController();
+    const run = jest.fn(() => new Promise(() => {}));
+    const search = searchBridgeGroups(
+      { playback: false, supplement: true },
+      controller.signal,
+      run,
+      () => true,
+    );
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(run).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await search;
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('an aborted player round closes both groups even if a backend ignores the deadline', async () => {
+    jest.useFakeTimers();
+    const { searchBridgeGroups } = require('@/lib/tvbox/search-policy');
+    const controller = new AbortController();
+    const run = jest.fn(() => new Promise(() => {}));
+    const args = [
+      { playback: true, supplement: true },
+      controller.signal,
+      run,
+      () => true,
+    ];
+    const search = searchBridgeGroups(...args);
+    await jest.advanceTimersByTimeAsync(1000);
+    controller.abort();
+    await search;
+    await searchBridgeGroups(...args);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});
